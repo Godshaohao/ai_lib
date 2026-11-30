@@ -291,6 +291,102 @@ class ManifestPluginsAndEdaScriptsTests(unittest.TestCase):
             self.assertIn('导出 PT (.csh)', html)
             self.assertIn('导出 Innovus (.csh)', html)
 
+    def test_selective_db_lef_script_export_and_corner_console_preview(self):
+        from ai_lib_qor.application.path_refresh import refresh_all
+        from ai_lib_qor.checks.plugins.liberty_corner_coverage import preview_corner_acceptance
+        from ai_lib_qor.reporting.eda_scripts import render_eda_script
+        from ai_lib_qor.workbench.path_app import create_path_app
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            raw, work = root / 'raw', root / 'work'
+            v1 = raw / 'V1/MEM_IP/20261120_v1'
+            for rel, body in (
+                ('LEF/macro_a.lef', _LEF),
+                ('LEF/macro_b.lef', _LEF),
+                ('LIB/mem_tt_25c.lib', _LIB),
+                ('LIB/mem_ss_125c.lib', _LIB),
+                ('DB/mem_tt_25c.db', 'binary-db-tt'),
+                ('DB/mem_ss_125c.db', 'binary-db-ss'),
+            ):
+                fp = v1 / rel
+                fp.parent.mkdir(parents=True, exist_ok=True)
+                fp.write_text(body, encoding='utf-8')
+
+            (work).mkdir(parents=True)
+            (work / 'path_sources.json').write_text(json.dumps({
+                'raw_root': str(raw),
+                'update_formal': False,
+            }), encoding='utf-8')
+            (work / 'corner_acceptance.json').write_text(json.dumps({
+                'groups': {'std_sram': ['tt+25c', 'ss+125c', 'ff+n40c']},
+                'ip_groups': {'MEM_IP': 'std_sram'},
+            }), encoding='utf-8')
+            refresh_all(work)
+
+            # 1. Read-only corner preview reports 2/3 matched and 1 missing (ff+n40c)
+            prev = preview_corner_acceptance(
+                work, 'V1', 'MEM_IP', None, ['LIB/mem_tt_25c.lib', 'LIB/mem_ss_125c.lib'],
+            )
+            self.assertEqual(prev['status'], 'MISSING')
+            self.assertEqual((prev['required_matched'], prev['required_total']), (2, 3))
+            self.assertEqual(prev['missing_corners'], ['ff+n40c'])
+
+            # 2. Selective db/lef rendering filters exact subset and rejects invalid paths
+            sel = render_eda_script(
+                work, 'V1', 'MEM_IP', 'rev_0001',
+                template='innovus_check',
+                selected_db=['DB/mem_ss_125c.db'],
+                selected_lef=['LEF/macro_b.lef'],
+            )
+            self.assertEqual(sel['counts']['DB'], 1)
+            self.assertEqual(sel['counts']['LEF'], 1)
+            self.assertEqual(len(sel['available_files']['DB']), 2)
+            self.assertEqual(len(sel['available_files']['LEF']), 2)
+            self.assertIn('mem_ss_125c.db', sel['content'])
+            self.assertNotIn('mem_tt_25c.db', sel['content'])
+            self.assertIn('macro_b.lef', sel['content'])
+            self.assertNotIn('macro_a.lef', sel['content'])
+
+            with self.assertRaises(ValueError):
+                render_eda_script(work, 'V1', 'MEM_IP', 'rev_0001', selected_lef=['LEF/not_in_rev.lef'])
+
+            # 3. API & Web Console integration
+            app = create_path_app(work)
+            self.addCleanup(app.extensions['jobs'].shutdown)
+            client = app.test_client()
+
+            r_sel = client.get(
+                '/api/v1/scripts/export?vendor=V1&library=MEM_IP&revision=rev_0001'
+                '&template=innovus_check&filter_db=1&db=DB/mem_tt_25c.db&filter_lef=1&lef=LEF/macro_a.lef'
+            )
+            self.assertEqual(r_sel.status_code, 200)
+            self.assertEqual(r_sel.json['counts']['DB'], 1)
+            self.assertEqual(r_sel.json['counts']['LEF'], 1)
+            self.assertIn('macro_a.lef', r_sel.json['content'])
+            self.assertNotIn('macro_b.lef', r_sel.json['content'])
+
+            r_empty = client.get(
+                '/api/v1/scripts/export?vendor=V1&library=MEM_IP&revision=rev_0001&template=pt_check&filter_db=1'
+            )
+            self.assertEqual(r_empty.status_code, 200)
+            self.assertEqual(r_empty.json['counts']['DB'], 0)
+
+            r_bad = client.get(
+                '/api/v1/scripts/export?vendor=V1&library=MEM_IP&revision=rev_0001&template=pt_check&db=../etc/passwd'
+            )
+            self.assertEqual(r_bad.status_code, 400)
+
+            r_lib = client.get('/path/library?vendor=V1&library=MEM_IP')
+            self.assertEqual(r_lib.status_code, 200)
+            html = r_lib.get_data(as_text=True)
+            self.assertIn('Corner 缺 1 项', html)
+            self.assertIn('6/6', html)
+            self.assertIn('修改规则与策略', html)
+            self.assertIn('id="script-export-modal"', html)
+            self.assertIn('选择 .db / .lef 导出 (.csh)…', html)
+            self.assertIn('LIBERTY_CORNER_COVERAGE', html)
+
 
 if __name__ == '__main__':
     unittest.main()

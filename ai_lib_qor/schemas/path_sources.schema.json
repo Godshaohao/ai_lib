@@ -143,7 +143,9 @@
         },
         "max_workers": {"type": "integer", "minimum": 1, "maximum": 32},
         "index_page_size": {"type": "integer", "minimum": 10, "maximum": 500},
-        "json_inventory_page_size": {"type": "integer", "minimum": 10, "maximum": 500}
+        "json_inventory_page_size": {"type": "integer", "minimum": 10, "maximum": 500},
+        "catalog_sqlite": {"type": ["boolean", "null"]},
+        "catalog_db_path": {"type": ["string", "null"]}
       }
     },
     "libraries": {

@@ -319,6 +319,101 @@ class ExcelReportsTests(unittest.TestCase):
         wb_web = openpyxl.load_workbook(BytesIO(resp.data), data_only=True)
         self.assertEqual(wb_web.sheetnames, ['00-全库总览', '01-待处理与风险清单'])
 
+    def test_excel_p0_fixes_rule_summary_nature_formal_callout_and_timeline_status_fills(self):
+        """Verify Phase A Excel upgrades: single-rev rule summary & defect/evolution nature,
+        formal_excel FAIL red callout + cover links, and timeline status fills."""
+        from ai_lib_qor.reporting.formal_excel import render_formal_excel
+        from ai_lib_qor.reporting.timeline_excel import render_timeline_excel
+
+        # 1) Single-rev: Sheet 00 rule summary table, Sheet 01 rule title, Sheet 03 nature col, Sheet 06 no filler col
+        res = run_revision(self.work, 'ACME', 'sram_macro', 'rev_0002', baseline='rev_0001', render=True)
+        wb_v = openpyxl.load_workbook(res['excel'], data_only=True)
+        sh0_vals = [
+            str(cell) for row in wb_v['00-决策概览'].iter_rows(values_only=True)
+            for cell in row if cell is not None
+        ]
+        self.assertTrue(any('按规则检查结论一览' in v for v in sh0_vals))
+        self.assertTrue(any('LEF_LIBERTY_PIN_MATCH' in v for v in sh0_vals))
+
+        sh1_headers = [c for c in next(wb_v['01-风险与检查'].iter_rows(min_row=4, max_row=4, values_only=True)) if c is not None]
+        self.assertEqual(sh1_headers[-1], '规则名称')
+
+        sh3_headers = [c for c in next(wb_v['03-对象与接口差异'].iter_rows(min_row=4, max_row=4, values_only=True)) if c is not None]
+        self.assertEqual(sh3_headers[-1], '处理性质')
+        sh3_rows = list(wb_v['03-对象与接口差异'].iter_rows(min_row=5, values_only=True))
+        natures = {r[10] for r in sh3_rows if len(r) > 10}
+        self.assertIn('缺陷·待修复', natures)
+        self.assertIn('演进·跨版变更', natures)
+
+        sh6_headers = [c for c in next(wb_v['06-Liberty单元明细'].iter_rows(min_row=5, max_row=5, values_only=True)) if c is not None]
+        self.assertNotIn('覆盖说明', sh6_headers)
+        self.assertEqual(sh6_headers[-1], '共享池证据')
+
+        # 2) Formal Excel: FAIL callout uses red fill (FEE2E2, never blue), cover directory has 3 links
+        formal_report = {
+            'schema_version': 'formal_check_result.path.v1',
+            'vendor': 'ACME',
+            'library': 'sram_macro',
+            'business_ip': 'SRAM_A',
+            'ip_type': 'SRAM',
+            'run_id': 'fc_test_001',
+            'run_at': '2026-11-29T00:00:00Z',
+            'state': 'SUCCEEDED',
+            'nl_version': 'NL3.0',
+            'snapshot_observed_at': '2026-11-29T00:00:00Z',
+            'observation_status': 'COMPLETE',
+            'summary': {
+                'total_files': 1, 'parsed_files': 1, 'failed_files': 0,
+                'not_checked_files': 0, 'failed_checks': 1, 'inconclusive_checks': 0,
+            },
+            'checks': [{
+                'check_id': 'LIB_DB_PAIRING',
+                'result': 'FAIL',
+                'coverage': 'COMPLETE',
+                'scope_file_keys': ['lib/a.lib'],
+                'detail': '缺少对应 .db',
+                'findings': [{
+                    'view': 'LIBERTY', 'path': 'lib/a.lib', 'object_type': 'FILE_PAIR',
+                    'object_name': 'a', 'diff_type': 'MISSING_DB',
+                    'old_value': 'lib/a.lib', 'new_value': '无对应 .db', 'detail': '缺失 .db',
+                }],
+            }],
+            'files': [{
+                'view': 'LIBERTY', 'path': 'lib/a.lib', 'link_path': 'NL/a.lib',
+                'source_match': 'MATCHED_RAW', 'status': 'PARSED', 'note': '仅信号接口（未解析 PVT/PG/时序）',
+                'resolved_path': '/raw/a.lib',
+            }],
+            'facts_evidence': {},
+        }
+        formal_xlsx = self.root / 'formal_fail.xlsx'
+        render_formal_excel(formal_report, formal_xlsx)
+        wb_f = openpyxl.load_workbook(formal_xlsx, data_only=False)
+        ws0 = wb_f['00-NL体检总览']
+        self.assertIn('FEF2F2', str(ws0['A4'].fill.start_color.rgb or ''))
+        ws0_links = [c.hyperlink.target for row in ws0.iter_rows() for c in row if c.hyperlink]
+        self.assertEqual(len(ws0_links), 3)
+        ws1 = wb_f['01-规则与风险清单']
+        self.assertIn('缺少 .db', [str(r[5]) for r in ws1.iter_rows(min_row=5, values_only=True) if len(r) > 5])
+
+        # 3) Timeline Excel: real build_timeline_model + revision columns carry semantic status fills
+        from ai_lib_qor.reporting.timeline_excel import build_timeline_model
+        run_revision(self.work, 'ACME', 'sram_macro', 'rev_0001', render=False)
+        tl_model = build_timeline_model(self.work, 'ACME', 'sram_macro')
+        tl_xlsx = self.root / 'timeline_semantic.xlsx'
+        render_timeline_excel(tl_model, tl_xlsx)
+        wb_t = openpyxl.load_workbook(tl_xlsx, data_only=False)
+        wst = wb_t['00-版本演进时间线']
+        verdict_row_idx = next(
+            r for r in range(5, wst.max_row + 1)
+            if str(wst.cell(r, 1).value or '') == '质检结论'
+        )
+        # rev_0001 (col 2) is PARTIAL (amber FEF3C7), rev_0002 (col 3) is FAIL (red FEE2E2)
+        self.assertIn('FEF3C7', str(wst.cell(verdict_row_idx, 2).fill.start_color.rgb or ''))
+        self.assertIn('FEE2E2', str(wst.cell(verdict_row_idx, 3).fill.start_color.rgb or ''))
+        # Sheet 02 includes Chinese rule title column
+        ws_iss_headers = [c for c in next(wb_t['02-规则与异常流水'].iter_rows(min_row=4, max_row=4, values_only=True)) if c is not None]
+        self.assertIn('规则名称', ws_iss_headers)
+
 
 if __name__ == '__main__':
     unittest.main()

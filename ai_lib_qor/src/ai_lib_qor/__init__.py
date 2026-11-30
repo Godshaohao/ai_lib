@@ -13,6 +13,10 @@ def _wire_default_hooks() -> None:
         from ai_lib_qor.reporting.check_renderer import render_excel_from_check
         return render_excel_from_check(work, vendor, library, check_filename, excel_path=excel_path)
 
+    def _render_excel_from_formal_check(work, vendor, library, check_filename, excel_path=None):
+        from ai_lib_qor.reporting.check_renderer import render_excel_from_formal_check
+        return render_excel_from_formal_check(work, vendor, library, check_filename, excel_path=excel_path)
+
     def _render_overall_excel_from_saved(work, vendor, library, overall_filename, excel_path=None):
         from ai_lib_qor.reporting.check_renderer import render_overall_excel_from_saved
         return render_overall_excel_from_saved(work, vendor, library, overall_filename, excel_path=excel_path)
@@ -31,6 +35,7 @@ def _wire_default_hooks() -> None:
 
     register_hook('sources.post_inventory', _legacy_post_inventory)
     register_hook('reporting.render_excel_from_check', _render_excel_from_check)
+    register_hook('reporting.render_excel_from_formal_check', _render_excel_from_formal_check)
     register_hook('reporting.render_overall_excel_from_saved', _render_overall_excel_from_saved)
     register_hook('reporting.render_overall_excel_rows', _render_overall_excel_rows)
 

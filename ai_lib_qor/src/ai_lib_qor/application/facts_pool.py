@@ -1,34 +1,110 @@
 """Content-addressed FileFacts pool storage & read-only check bundle hydration."""
+from collections import OrderedDict
 import gzip
 import json
 import os
 from pathlib import Path
+import threading
 import uuid
 import zlib
 
 from ai_lib_qor.sources.layout import library_folder
-from ai_lib_qor.versions.store import validate
+from ai_lib_qor.versions.store import read_json, read_json_readonly, validate
+
+_VERIFIED_POOL_LOCK = threading.Lock()
+_VERIFIED_POOL_STATS: OrderedDict = OrderedDict()
+_VERIFIED_POOL_MAX = 4096
 
 
-def write_pool_atomic(path, payload):
-    """Write an immutable content-addressed gzipped JSON fact object atomically."""
+def _resolve_pool_target(folder: Path, pool_rel: str) -> Path:
+    if not isinstance(pool_rel, str) or not pool_rel or pool_rel.startswith('/') or '..' in Path(pool_rel).parts:
+        raise ValueError('事实共享池路径无效')
+    facts_dir = folder / 'facts'
+    if facts_dir.is_symlink():
+        raise ValueError('事实共享池目录不能为软链接')
+    target = folder / pool_rel
+    if target.is_symlink() or not target.is_file() or not target.resolve().is_relative_to(folder.resolve()):
+        raise ValueError('事实共享池文件不存在或越界')
+    return target
+
+
+def verify_pool_blob(folder: Path, pool_rel: str) -> bool:
+    """Fast stat-cached gzip integrity check without instantiating large JSON ASTs in RAM."""
+    try:
+        target = _resolve_pool_target(folder, pool_rel)
+        st = target.stat()
+    except (OSError, ValueError):
+        return False
+    stat_key = (str(target), st.st_ino, st.st_size, st.st_mtime_ns)
+    with _VERIFIED_POOL_LOCK:
+        if stat_key in _VERIFIED_POOL_STATS:
+            _VERIFIED_POOL_STATS.move_to_end(stat_key)
+            return True
+    try:
+        first_byte = b''
+        with gzip.open(target, 'rb') as gz:
+            while True:
+                chunk = gz.read(65536)
+                if not chunk:
+                    break
+                if not first_byte:
+                    stripped = chunk.lstrip()
+                    if stripped:
+                        first_byte = stripped[:1]
+        if first_byte != b'{':
+            return False
+    except (OSError, EOFError, gzip.BadGzipFile, zlib.error):
+        return False
+    with _VERIFIED_POOL_LOCK:
+        _VERIFIED_POOL_STATS[stat_key] = True
+        _VERIFIED_POOL_STATS.move_to_end(stat_key)
+        while len(_VERIFIED_POOL_STATS) > _VERIFIED_POOL_MAX:
+            _VERIFIED_POOL_STATS.popitem(last=False)
+    return True
+
+
+def stage_pool_blob(path: Path, payload: dict) -> Path | None:
+    """Compress and stage a pool blob to a hidden temp file on disk immediately to avoid holding all dicts in RAM."""
     if path.is_symlink():
         raise ValueError('事实共享池文件不能为软链接')
     if path.is_file():
-        return
+        return None
     blob = gzip.compress(
         json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode('utf-8'),
         compresslevel=6,
     )
-    tmp = path.parent / f'.{path.name}.{uuid.uuid4().hex}.tmp'
+    tmp = path.parent / f'.{path.name}.{uuid.uuid4().hex}.staging.tmp'
     try:
         with tmp.open('wb') as stream:
             stream.write(blob)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(tmp, path)
-    finally:
+        return tmp
+    except Exception:
         tmp.unlink(missing_ok=True)
+        raise
+
+
+def commit_staged_pool_blob(staged_path: Path | None, final_path: Path) -> None:
+    """Atomically publish a disk-staged pool blob under locked(folder), or discard if already present."""
+    if final_path.is_symlink():
+        raise ValueError('事实共享池文件不能为软链接')
+    if staged_path is None:
+        return
+    try:
+        if final_path.is_file():
+            staged_path.unlink(missing_ok=True)
+            return
+        if staged_path.is_file():
+            os.replace(staged_path, final_path)
+    finally:
+        staged_path.unlink(missing_ok=True)
+
+
+def write_pool_atomic(path, payload):
+    """Write an immutable content-addressed gzipped JSON fact object atomically."""
+    staged = stage_pool_blob(path, payload)
+    commit_staged_pool_blob(staged, path)
 
 
 def read_pool(folder, pool_rel):
@@ -150,24 +226,47 @@ def slice_index_for_report(index: dict, report: dict) -> dict:
     return out
 
 
-def load_check_bundle(work, vendor, library, check_filename):
-    """Read-only loader: reconstruct complete report + facts + point-in-time index bundle solely from saved JSON."""
+def load_check_bundle(work, vendor, library, check_filename, *, live_index=None, hydrate_facts: bool = True):
+    """Read-only loader: reconstruct complete report + facts + point-in-time index bundle solely from saved JSON.
+
+    When `hydrate_facts=False`, content-addressed pool blobs are verified for gzip integrity via stat-cached
+    streaming checks without decompressing full AST dicts into RAM (used by summary/HTML check views).
+    """
     from .path_query import PathDataQuery, build_track_index_view
     folder = library_folder(work, vendor, library)
-    live_index = PathDataQuery(work).index(vendor, library)
+    if live_index is None:
+        live_index = PathDataQuery(work).index(vendor, library)
     check_path = resolve_check_file(folder, check_filename)
-    report = json.loads(check_path.read_text(encoding='utf-8'))
-    validate(report, 'check_result_path')
+    report = (
+        read_json(check_path, 'check_result_path')
+        if hydrate_facts
+        else read_json_readonly(check_path, 'check_result_path')
+    )
     if (report['vendor'], report['library']) != (vendor, library):
         raise ValueError('检查结果与当前库归属不一致')
-    if report.get('business_ip'):
-        live_index, _, _ = build_track_index_view(folder, vendor, library, live_index, report['business_ip'])
+    if report.get('business_ip') and live_index.get('business_ip') != report['business_ip']:
+        rc = report.get('report_context') or {}
+        has_partition_digest = isinstance(rc, dict) and bool(rc.get('partition_digest'))
+        live_index, _, _ = build_track_index_view(
+            folder,
+            vendor,
+            library,
+            live_index,
+            report['business_ip'],
+            work=work,
+            filter_by_membership=has_partition_digest,
+        )
     index = slice_index_for_report(live_index, report)
 
     facts_map = {}
     pool_cache = {}
     for ref_id, fact_obj in (report.get('facts_evidence') or {}).items():
         if isinstance(fact_obj, dict):
+            if not hydrate_facts and fact_obj.get('storage') == 'CONTENT_ADDRESSED_POOL' and fact_obj.get('view'):
+                if verify_pool_blob(folder, fact_obj.get('pool_file') or ''):
+                    facts_map[ref_id] = fact_obj
+                    facts_map[Path(ref_id).name] = fact_obj
+                continue
             try:
                 hydrated = hydrate_fact(folder, fact_obj, pool_cache)
             except (OSError, ValueError, TypeError, KeyError):

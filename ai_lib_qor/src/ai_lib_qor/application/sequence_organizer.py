@@ -130,6 +130,12 @@ def get_organizer_state(work, vendor: str, library: str, *, include_files: bool 
                 ip_list.append(extra_ip)
 
         auto_trace = (part.get('auto_trace') or {}) if isinstance(part, dict) else {}
+        selections_map = (part.get('selections') or {}) if isinstance(part, dict) else {}
+        ver_to_ips: dict[str, list[str]] = {}
+        for ip_k, v_list in tracks_raw.items():
+            for v_k in v_list:
+                if v_k in delivery_meta and v_k not in excluded:
+                    ver_to_ips.setdefault(v_k, []).append(ip_k)
         nr = active.get('needs_review') or {'conflicts': [], 'unassigned': []}
         conflict_map = {
             c['version']: c for c in (nr.get('conflicts') or []) if isinstance(c, dict) and c.get('version')
@@ -156,6 +162,11 @@ def get_organizer_state(work, vendor: str, library: str, *, include_files: bool 
                 meta['in_revisions'] = st['version_revisions'].get(ver, [])
                 meta['is_evolved'] = ver in st['processed_versions']
                 meta['trace'] = auto_trace.get(ver)
+                shared_ips = ver_to_ips.get(ver, [ip])
+                sel = selections_map.get(ip, {}).get(ver)
+                meta['is_mixed'] = len(shared_ips) > 1 or isinstance(sel, list)
+                meta['shared_tracks'] = list(shared_ips)
+                meta['selected_file_count'] = len(sel) if isinstance(sel, list) else meta['file_count']
                 items.append(meta)
             tracks_out[ip] = items
 
@@ -523,9 +534,14 @@ def apply_sequence_plan(
             ip_list = list(ip_cfg['ip_list'])
             existing_part = load_partition(root, vendor, library)
             old_tracks = (existing_part.get('tracks') or {}) if existing_part else {}
+            old_selections = deepcopy((existing_part.get('selections') or {}) if existing_part else {})
+            old_shared = deepcopy((existing_part.get('shared_files') or {}) if existing_part else {})
+            old_multi = deepcopy((existing_part.get('multi_track_files') or {}) if existing_part else {})
+            old_ignored = deepcopy((existing_part.get('ignored_files') or {}) if existing_part else {})
 
             clean_tracks: dict[str, list[str]] = {ip: [] for ip in ip_list}
             seen_assigned: set[str] = set()
+            ver_tracks_seen: dict[str, list[str]] = {}
             for ip, vers in tracks.items():
                 if not isinstance(ip, str) or not SAFE.fullmatch(ip) or '__' in ip:
                     raise ValueError(f'业务 IP 名称无效: {ip}')
@@ -534,6 +550,7 @@ def apply_sequence_plan(
                 if not isinstance(vers, list):
                     raise ValueError(f'轨道 {ip} 版本列表格式无效')
                 bucket: list[str] = []
+                seen_in_ip: set[str] = set()
                 for raw_v in vers:
                     v = str(raw_v).strip()
                     if not v:
@@ -542,11 +559,39 @@ def apply_sequence_plan(
                         raise ValueError(f'轨道 {ip} 包含不存在的版本: {v}')
                     if v in excluded_set:
                         raise ValueError(f'版本 {v} 不能同时位于轨道 {ip} 和排除列表中')
-                    if v in seen_assigned:
-                        raise ValueError(f'版本 {v} 不能重复出现在多个轨道中')
+                    if v in seen_in_ip:
+                        raise ValueError(f'轨道 {ip} 包含重复版本: {v}')
+                    seen_in_ip.add(v)
+                    ver_tracks_seen.setdefault(v, []).append(ip)
                     seen_assigned.add(v)
                     bucket.append(v)
                 clean_tracks[ip] = bucket
+
+            # If a mixed delivery's slice was moved 1-to-1 from an old track to a new track, transfer its explicit selection.
+            for v, v_ips in ver_tracks_seen.items():
+                if len(v_ips) > 1:
+                    old_v_ips = [t_ip for t_ip, vmap in old_selections.items() if isinstance(vmap.get(v), list)]
+                    removed_ips = [t_ip for t_ip in old_v_ips if t_ip not in v_ips]
+                    added_ips = [t_ip for t_ip in v_ips if not isinstance(old_selections.get(t_ip, {}).get(v), list)]
+                    if len(removed_ips) == 1 and len(added_ips) == 1:
+                        old_selections.setdefault(added_ips[0], {})[v] = list(old_selections[removed_ips[0]][v])
+
+            # Allow a version in multiple tracks only when explicit file-level selections exist for every participating track.
+            for v, v_ips in ver_tracks_seen.items():
+                if len(v_ips) > 1:
+                    if any(not isinstance(old_selections.get(t_ip, {}).get(v), list) for t_ip in v_ips):
+                        raise ValueError(f'版本 {v} 不能重复出现在多个轨道中')
+
+            # Prune selections/shared/multi_track entries for versions removed from tracks
+            new_selections: dict[str, dict[str, str | list[str]]] = {}
+            for ip, vers in clean_tracks.items():
+                vset = set(vers)
+                vmap = {v: sel for v, sel in (old_selections.get(ip) or {}).items() if v in vset}
+                if vmap:
+                    new_selections[ip] = vmap
+            new_shared = {v: fl for v, fl in old_shared.items() if v in seen_assigned}
+            new_multi = {v: fm for v, fm in old_multi.items() if v in seen_assigned}
+            new_ignored = {v: fl for v, fl in old_ignored.items() if v in seen_assigned}
 
             # Determine which tracks had their previously-evolved versions altered (removed or reordered).
             for ip, new_vers in clean_tracks.items():
@@ -616,8 +661,9 @@ def apply_sequence_plan(
                 save_path_config(root, cfg, already_locked=True)
 
                 # 2. Write updated libraries/<vendor>/<library>/ip_partition.json
+                has_file_level = bool(new_selections or new_shared or new_multi or new_ignored)
                 part_payload = {
-                    'schema_version': 'ip_partition.v1',
+                    'schema_version': 'ip_partition.v2' if has_file_level else 'ip_partition.v1',
                     'vendor': vendor,
                     'library': library,
                     'ip_type': ip_cfg.get('ip_type'),
@@ -630,6 +676,14 @@ def apply_sequence_plan(
                     'auto_trace': auto_trace,
                     'updated_at': now_ts,
                 }
+                if new_selections:
+                    part_payload['selections'] = new_selections
+                if new_shared:
+                    part_payload['shared_files'] = new_shared
+                if new_multi:
+                    part_payload['multi_track_files'] = new_multi
+                if new_ignored:
+                    part_payload['ignored_files'] = new_ignored
                 save_partition_payload(root, vendor, library, part_payload)
 
             # 3. Losslessly archive any requested unaccepted tracks BEFORE running L2+L3

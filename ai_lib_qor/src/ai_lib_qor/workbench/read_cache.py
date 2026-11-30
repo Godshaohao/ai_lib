@@ -21,13 +21,64 @@ def _safe_stat_sig(path: Path):
         return None
 
 
+def compute_sidebar_signature(work: Path) -> tuple:
+    """Lightweight directory-only signature for the global library list (~O(V) stats instead of O(L*14))."""
+    libs_root = work / 'libraries'
+    parts = [_safe_stat_sig(libs_root)]
+    if libs_root.is_dir():
+        v_sigs = []
+        try:
+            with os.scandir(libs_root) as v_it:
+                for v_ent in sorted(v_it, key=lambda e: e.name):
+                    if v_ent.is_symlink() or not v_ent.is_dir(follow_symlinks=False):
+                        continue
+                    v_sigs.append((v_ent.name, _safe_stat_sig(Path(v_ent.path))))
+        except OSError:
+            pass
+        parts.append(tuple(v_sigs))
+    return ('sidebar', tuple(parts))
+
+
+def compute_library_signature(work: Path, vendor: str, library: str) -> tuple:
+    """Fast O(1) stat-based fingerprint scoped to ONE library + workspace config (~18 stats total)."""
+    lp = work / 'libraries' / vendor / library
+    return (
+        'lib',
+        vendor,
+        library,
+        _safe_stat_sig(work / 'path_sources.json'),
+        _safe_stat_sig(work / 'corner_acceptance.json'),
+        _safe_stat_sig(work / 'formal_observations.tsv'),
+        _safe_stat_sig(work / f'ip_partition_{library}.json'),
+        _safe_stat_sig(lp),
+        _safe_stat_sig(lp / 'delivery'),
+        _safe_stat_sig(lp / 'formal'),
+        _safe_stat_sig(lp / 'effective'),
+        _safe_stat_sig(lp / 'log'),
+        _safe_stat_sig(lp / 'facts'),
+        _safe_stat_sig(lp / 'ip_partition.json'),
+        _safe_stat_sig(lp / 'file_index.json'),
+        _safe_stat_sig(lp / '.file_index_manifest.json'),
+        _safe_stat_sig(lp / 'auto_effective_state.json'),
+        _safe_stat_sig(lp / 'log' / '.auto_effective_state.json'),
+        _safe_stat_sig(lp / 'log' / 'runs.jsonl'),
+        _safe_stat_sig(lp / 'log' / 'acceptance_events.jsonl'),
+    )
+
+
 def compute_work_signature(work: Path) -> tuple:
-    """Compute a fast, deterministic stat-based fingerprint of all mutable state under `work`."""
+    """Compute a fast, deterministic stat-based fingerprint of all mutable state under `work`.
+
+    Deliberately excludes bare `work` directory mtime so SQLite WAL/SHM churn on derived
+    `catalog.sqlite3` does not falsely invalidate authoritative overview read caches;
+    all authoritative root files (`path_sources.json`, `refresh_history.jsonl`,
+    `corner_acceptance.json`, legacy `ip_partition_*.json`) and `libraries/` are tracked directly.
+    """
     parts = [
-        _safe_stat_sig(work),
         _safe_stat_sig(work / 'path_sources.json'),
         _safe_stat_sig(work / 'refresh_history.jsonl'),
         _safe_stat_sig(work / 'corner_acceptance.json'),
+        _safe_stat_sig(work / 'formal_observations.tsv'),
     ]
     # Include legacy work/ip_partition_*.json files if present (covers in-place edits).
     try:
@@ -93,6 +144,12 @@ class WorkbenchReadCache:
 
     def signature(self) -> tuple:
         return compute_work_signature(self.work)
+
+    def sidebar_signature(self) -> tuple:
+        return compute_sidebar_signature(self.work)
+
+    def library_signature(self, vendor: str, library: str) -> tuple:
+        return compute_library_signature(self.work, vendor, library)
 
     def get_or_compute(self, logical_key, fn, *, sig: tuple | None = None):
         cur_sig = sig if sig is not None else self.signature()

@@ -212,7 +212,7 @@ class LibertyParseFilterTests(unittest.TestCase):
             cv_html = client.get('/path/check/view', query_string={
                 'vendor': 'V1', 'library': 'BIG_STD', 'name': Path(res['check']).name,
             }).get_data(as_text=True)
-            self.assertIn('Liberty 抽样策略', cv_html)
+            self.assertIn('Liberty 筛选解析', cv_html)
             self.assertIn('已解析 2 / 6 个', cv_html)
 
             lib_html = client.get('/path/library?vendor=V1&library=BIG_STD').get_data(as_text=True)

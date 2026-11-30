@@ -99,7 +99,7 @@ class FormalReportConsistencyTests(unittest.TestCase):
         self.assertEqual(set(data['unavailable_facts']), {ref for ref, _ in evidence})
         page = self.client.get('/path/check/view', query_string={**self.scope, 'name': check.name})
         self.assertEqual(page.status_code, 200)
-        self.assertIn('证据不可用', page.text)
+        self.assertIn('解析缓存不可用', page.text)
         self.assertIn('证据不可用', self.matrix_lef(check))
         rerun = json.loads(self.check().read_text())
         self.assertEqual(rerun['state'], 'PARTIAL')

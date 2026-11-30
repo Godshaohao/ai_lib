@@ -150,6 +150,8 @@ def _record_acceptance(work, vendor, library, revision, *, action: str, actor: s
             event['track_id'] = f'{vendor}/{library}::{ip}'
         _append_event(folder, event)
         update_pointer(folder, _accepted_pointer_name(ip), str(target_path.relative_to(folder)))
+    from .catalog_projection import sync_library_projection
+    sync_library_projection(work, vendor, library)
     out = {
         'state': 'ACCEPTED' if action == 'ACCEPT' else 'ROLLED_BACK',
         'vendor': vendor,

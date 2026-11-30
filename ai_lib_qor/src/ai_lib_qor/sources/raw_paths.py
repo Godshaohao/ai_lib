@@ -3,6 +3,8 @@ import csv
 from os import PathLike
 from pathlib import Path
 
+from .layout import ensure_csv_field_limit
+
 
 def source_directories(value):
     if not value:
@@ -33,6 +35,7 @@ def read_raw_observations(folder):
         raise ValueError('RAW 观察记录不能为软链接')
     records = {}
     if observation.is_file():
+        ensure_csv_field_limit()
         with observation.open(encoding='utf-8', newline='') as stream:
             for row in csv.reader(stream, delimiter='\t'):
                 if len(row) not in (5, 6):

@@ -204,6 +204,124 @@ class StorageOptimizationTests(unittest.TestCase):
         res_dedup2 = build_from_roots(self.raw, self.nl, self.work, update_raw=False, update_formal=True, update_index=False)
         self.assertTrue(res_dedup2.get('formal_observation_deduplicated'))
 
+    def test_friendly_export_download_names_preserve_on_disk_names(self):
+        from ai_lib_qor.workbench.routes_pages import _friendly_export_name
+
+        # Unit coverage for multi-track & baseline variants
+        self.assertEqual(
+            _friendly_export_name(
+                'T3N_PHY',
+                'check__DDR5_PHY__rev_0002_20261126_2.xlsx',
+                ext='.xlsx',
+                report={'revision': 'rev_0002', 'baseline': 'rev_0001', 'business_ip': 'DDR5_PHY', 'run_at': '2026-11-26T10:00:00Z'},
+            ),
+            'T3N_PHY__DDR5_PHY__rev_0002__vs_rev_0001_20261126_2.xlsx',
+        )
+        self.assertEqual(
+            _friendly_export_name(
+                'T3N_PHY',
+                'check__DDR5_PHY__rev_0002_20261126.html',
+                ext='.html',
+                report={'revision': 'rev_0002', 'baseline': '__prev_file__', 'business_ip': 'DDR5_PHY', 'run_at': '2026-11-26T10:00:00Z'},
+            ),
+            'T3N_PHY__DDR5_PHY__rev_0002__prev_file_20261126.html',
+        )
+        self.assertEqual(
+            _friendly_export_name('T3N_PHY', 'overall__DDR5_PHY__20261126.html', ext='.html', business_ip='DDR5_PHY'),
+            'overall__T3N_PHY__DDR5_PHY__20261126.html',
+        )
+        self.assertEqual(
+            _friendly_export_name('T3N_PHY', 'timeline__DDR5_PHY.xlsx', ext='.xlsx', business_ip='DDR5_PHY'),
+            'timeline__T3N_PHY__DDR5_PHY.xlsx',
+        )
+        self.assertEqual(
+            _friendly_export_name('T3N_PHY', 'effective_operations__DDR5_PHY.tsv', ext='.tsv'),
+            'effective_operations__T3N_PHY__DDR5_PHY.tsv',
+        )
+
+        # End-to-end HTTP headers preserve original disk names
+        chk = run_revision(self.work, 'v', 'lib', 'rev_0001', baseline=None, render=False)
+        check_path = Path(chk['check'])
+        xlsx_name = check_path.with_suffix('.xlsx').name
+        overall = run_library(self.work, 'v', 'lib', revisions=['rev_0001'], rerun=False)
+        overall_json_name = Path(overall['overall']).name
+        overall_xlsx_name = Path(overall['excel']).name
+
+        app = create_path_app(self.work)
+        client = app.test_client()
+
+        r_xlsx = client.get('/path/artifact', query_string={'vendor': 'v', 'library': 'lib', 'name': xlsx_name})
+        self.assertEqual(r_xlsx.status_code, 200)
+        cd_xlsx = r_xlsx.headers.get('Content-Disposition', '')
+        r_xlsx.close()
+        self.assertIn('lib__rev_0001__static_', cd_xlsx)
+        self.assertIn('.xlsx', cd_xlsx)
+        # Disk name stays canonical
+        self.assertTrue((check_path.parent / xlsx_name).is_file())
+        self.assertTrue(check_path.name.startswith('check_lib_rev_0001_'))
+
+        r_json = client.get('/path/artifact', query_string={'vendor': 'v', 'library': 'lib', 'name': check_path.name})
+        self.assertEqual(r_json.status_code, 200)
+        self.assertIn('lib__rev_0001__static_', r_json.headers.get('Content-Disposition', ''))
+        r_json.close()
+
+        r_html = client.get('/path/check/export.html', query_string={'vendor': 'v', 'library': 'lib', 'name': check_path.name})
+        self.assertEqual(r_html.status_code, 200)
+        self.assertIn('lib__rev_0001__static_', r_html.headers.get('Content-Disposition', ''))
+        self.assertIn('.html', r_html.headers.get('Content-Disposition', ''))
+        r_html.close()
+
+        r_ov_xlsx = client.get('/path/artifact', query_string={'vendor': 'v', 'library': 'lib', 'name': overall_xlsx_name})
+        self.assertEqual(r_ov_xlsx.status_code, 200)
+        self.assertIn('overall__lib__', r_ov_xlsx.headers.get('Content-Disposition', ''))
+        r_ov_xlsx.close()
+
+        r_ov_html = client.get('/path/overall/export.html', query_string={'vendor': 'v', 'library': 'lib', 'name': overall_json_name})
+        self.assertEqual(r_ov_html.status_code, 200)
+        self.assertIn('overall__lib__', r_ov_html.headers.get('Content-Disposition', ''))
+        self.assertIn('.html', r_ov_html.headers.get('Content-Disposition', ''))
+        r_ov_html.close()
+
+        r_tl = client.get('/path/artifact', query_string={'vendor': 'v', 'library': 'lib', 'name': 'timeline.xlsx'})
+        self.assertEqual(r_tl.status_code, 200)
+        self.assertIn('timeline__lib.xlsx', r_tl.headers.get('Content-Disposition', ''))
+        r_tl.close()
+
+        r_idx = client.get('/path/artifact', query_string={'vendor': 'v', 'library': 'lib', 'name': 'file_index.json'})
+        self.assertEqual(r_idx.status_code, 200)
+        self.assertIn('file_index__lib.json', r_idx.headers.get('Content-Disposition', ''))
+        r_idx.close()
+
+        r_audit = client.get('/path/artifact', query_string={'vendor': 'v', 'library': 'lib', 'name': 'effective_operations.tsv'})
+        self.assertEqual(r_audit.status_code, 200)
+        self.assertIn('effective_operations__lib.tsv', r_audit.headers.get('Content-Disposition', ''))
+        r_audit.close()
+
+    def test_storage_boundary_guidance_in_ui_and_cli(self):
+        from ai_lib_qor.application.path_storage import storage_stats
+        from ai_lib_qor.cli import format_table
+
+        app = create_path_app(self.work)
+        client = app.test_client()
+
+        r_overview = client.get('/')
+        self.assertEqual(r_overview.status_code, 200)
+        html_overview = r_overview.get_data(as_text=True)
+        self.assertIn('权威不可变', html_overview)
+        self.assertIn('可清理缓存', html_overview)
+        self.assertIn('切勿整目录删除 log/', html_overview)
+
+        r_lib = client.get('/path/library', query_string={'vendor': 'v', 'library': 'lib'})
+        self.assertEqual(r_lib.status_code, 200)
+        html_lib = r_lib.get_data(as_text=True)
+        self.assertIn('存储与目录职责边界', html_lib)
+        self.assertIn('切勿整目录清理 <code>log/</code>', html_lib)
+        self.assertIn('cache-clean', html_lib)
+
+        table = format_table('storage-stats', storage_stats(self.work))
+        self.assertIn('log/ 目录包含权威检查结果', table)
+        self.assertIn('cache-clean', table)
+
 
 if __name__ == '__main__':
     unittest.main()

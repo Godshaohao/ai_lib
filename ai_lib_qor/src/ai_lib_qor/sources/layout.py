@@ -1,8 +1,29 @@
-"""Safe flat library paths and v1 evidence sidecars."""
+"""Safe flat library paths, v1 evidence sidecars, and safe TSV/CSV field capacity."""
+import csv
 from pathlib import Path
 import re
+import sys
 
 SAFE = re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z')
+CSV_FIELD_SIZE_LIMIT = 256 * 1024 * 1024  # 256 MiB for large TSV audit JSON columns
+
+
+def ensure_csv_field_limit(min_limit: int = CSV_FIELD_SIZE_LIMIT) -> int:
+    """Raise stdlib csv.field_size_limit to at least `min_limit` safely on 32/64-bit platforms."""
+    target = min(int(min_limit), sys.maxsize)
+    cur = csv.field_size_limit()
+    if cur >= target:
+        return cur
+    while target > cur:
+        try:
+            csv.field_size_limit(target)
+            return target
+        except OverflowError:
+            target //= 2
+    return cur
+
+
+ensure_csv_field_limit()
 
 
 def library_folder(work, vendor, library):

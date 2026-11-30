@@ -134,7 +134,7 @@ class WorkspaceActivityReadinessTests(unittest.TestCase):
                 r_api = client.get('/api/v1/activity?days=30')
             self.assertEqual(r_page.status_code, 200)
             html = r_page.get_data(as_text=True)
-            self.assertIn('动态与就绪', html)
+            self.assertIn('工作台总览', html)
             self.assertIn('id="app-sidebar"', html)
             self.assertIn('id="sidebar-toggle-btn"', html)
             self.assertIn('id="raw-act-seg"', html)
@@ -151,8 +151,8 @@ class WorkspaceActivityReadinessTests(unittest.TestCase):
             self.assertEqual(r_libs.status_code, 200)
             libs_html = r_libs.get_data(as_text=True)
             self.assertIn('id="domain-head-activity" class="domain-head-block" hidden', libs_html)
-            self.assertIn('id="sync-center-section" class="card scroll-anchor" aria-label="三层数据刷新中心" hidden', libs_html)
-            self.assertIn('id="libraries-section" class="card scroll-anchor" aria-label="来源库清单" >', libs_html)
+            self.assertIn('id="sync-center-section" class="card scroll-anchor" aria-label="数据同步与设置中心" hidden', libs_html)
+            self.assertIn('id="libraries-section" class="card scroll-anchor" aria-label="IP 库清单" >', libs_html)
 
             # Focused ?view=config decouples KPI & sync buttons and supports save_only=1 without scanning RAW
             r_cfg = client.get('/?view=config')
@@ -196,6 +196,165 @@ class WorkspaceActivityReadinessTests(unittest.TestCase):
             payload = r_api.get_json()
             self.assertEqual(payload['readiness']['raw_status'], 'READY')
             self.assertEqual(payload['counts']['raw_deliveries'], 3)
+
+    def test_dual_time_basis_delivery_vs_archived_sqlite_and_json_parity(self):
+        from ai_lib_qor.application.catalog_projection import rebuild_catalog
+        from ai_lib_qor.application.path_query import workspace_activity_and_readiness
+        from ai_lib_qor.application.path_refresh import refresh_l1, refresh_status
+        from ai_lib_qor.workbench.path_app import create_path_app
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            raw, work = root / 'raw', root / 'work'
+            work.mkdir()
+
+            now_dt = datetime.now(timezone.utc).replace(microsecond=0)
+            recent_d1 = (now_dt - timedelta(days=2)).strftime('%Y%m%d')
+            recent_d2 = (now_dt - timedelta(days=3)).strftime('%Y%m%d')
+            recent_v1 = f'{recent_d1}_v2'
+            recent_v2 = f'{recent_d2}_r1'
+            recent_iso1 = (now_dt - timedelta(days=2)).strftime('%Y-%m-%d')
+
+            # Historical library imported today: old 2025-06-20 delivery + recent delivery (2 days ago)
+            d_old = raw / 'V1/LIB_HIST/20250620_v1/LEF/a.lef'
+            d_recent = raw / f'V1/LIB_HIST/{recent_v1}/LEF/a.lef'
+            # Brand-new library with recent delivery (3 days ago)
+            d_new = raw / f'V2/LIB_FRESH/{recent_v2}/LEF/b.lef'
+            # Non-dated library with old directory_mtime
+            d_nodate = raw / 'V3/LIB_NODATE/V01/LEF/c.lef'
+            for p in (d_old, d_recent, d_new, d_nodate):
+                p.parent.mkdir(parents=True)
+                p.write_text(_lef(8), encoding='utf-8')
+
+            old_dir_ts = (now_dt - timedelta(days=45)).timestamp()
+            os.utime(raw / 'V3/LIB_NODATE/V01', (old_dir_ts, old_dir_ts))
+
+            (work / 'path_sources.json').write_text(json.dumps({
+                'raw_root': str(raw),
+                'update_formal': False,
+            }), encoding='utf-8')
+            refresh_l1(work, raw_root=raw, raw=True, formal=False)
+            # All delivery JSONs have today's st_mtime (simulating initial workspace scan)
+            today_ts = (now_dt - timedelta(hours=1)).timestamp()
+            for p in work.rglob('delivery_*.json'):
+                os.utime(p, (today_ts, today_ts))
+            rebuild_catalog(work)
+            st = refresh_status(work, limit=5)
+
+            # 1) SQLite projection vs pure-JSON fallback must agree 100% on BOTH bases
+            for env_flag in ('1', '0'):
+                with patch.dict(os.environ, {'AI_LIB_QOR_CATALOG_SQLITE': env_flag}):
+                    act_deliv = workspace_activity_and_readiness(work, days=7, time_basis='delivery', now=now_dt, refresh_info=st)
+                    act_arch = workspace_activity_and_readiness(work, days=7, time_basis='archived', now=now_dt, refresh_info=st)
+                    act_all = workspace_activity_and_readiness(work, days=None, time_basis='delivery', now=now_dt, refresh_info=st)
+
+                # Under delivery basis: 2025-06-20 & 45-day-old V01 are excluded from 7-day window!
+                # LIB_HIST has an old 2025 version -> NOT a new library; only LIB_FRESH is new.
+                self.assertEqual(act_deliv['time_basis'], 'delivery')
+                self.assertEqual(act_deliv['counts']['raw_deliveries'], 2, f'sqlite={env_flag}')
+                self.assertEqual(act_deliv['counts']['new_libraries'], 1, f'sqlite={env_flag}')
+                self.assertEqual(act_deliv['counts']['new_library_deliveries'], 1, f'sqlite={env_flag}')
+                self.assertEqual(act_deliv['counts']['existing_library_deliveries'], 1, f'sqlite={env_flag}')
+                by_v = {r['version']: r for r in act_deliv['raw_changes']}
+                self.assertEqual(set(by_v), {recent_v1, recent_v2})
+                self.assertFalse(by_v[recent_v1]['is_new_library'])
+                self.assertTrue(by_v[recent_v2]['is_new_library'])
+                self.assertEqual(by_v[recent_v1]['event_at'], recent_iso1)
+                self.assertEqual(by_v[recent_v1]['event_time_source'], 'version_date')
+
+                # Under archived basis: all 4 freshly scanned deliveries (3 libs) appear in 7-day window
+                self.assertEqual(act_arch['time_basis'], 'archived')
+                self.assertEqual(act_arch['counts']['raw_deliveries'], 4, f'sqlite={env_flag}')
+                self.assertEqual(act_arch['counts']['new_libraries'], 3, f'sqlite={env_flag}')
+                self.assertEqual(act_arch['counts']['new_library_deliveries'], 4, f'sqlite={env_flag}')
+                self.assertEqual(act_arch['counts']['existing_library_deliveries'], 0, f'sqlite={env_flag}')
+
+                # All-history mode returns all 4 deliveries sorted by delivery_ts descending, V01 falls back to directory_mtime
+                self.assertEqual(act_all['counts']['raw_deliveries'], 4, f'sqlite={env_flag}')
+                all_by_v = {r['version']: r for r in act_all['raw_changes']}
+                self.assertEqual(all_by_v['V01']['event_time_source'], 'directory_mtime')
+                self.assertEqual(act_all['raw_changes'][0]['version'], recent_v1)
+                self.assertEqual(act_all['raw_changes'][-1]['version'], '20250620_v1')
+
+            # 2) Web routes default to delivery basis, support basis=archived & days=all, and API validates basis
+            app = create_path_app(work)
+            self.addCleanup(app.extensions['jobs'].shutdown, wait=True)
+            client = app.test_client()
+
+            r_def = client.get('/?days=7')
+            self.assertEqual(r_def.status_code, 200)
+            html_def = r_def.get_data(as_text=True)
+            self.assertIn('按交付日期', html_def)
+            self.assertIn('按发现入库', html_def)
+            self.assertIn('所属新增库 (1)', html_def)
+            self.assertIn('已有库增量 (1)', html_def)
+            raw_tbl_def = html_def.split('id="recent-raw-table"', 1)[1].split('</table>', 1)[0]
+            self.assertIn(recent_v1, raw_tbl_def)
+            self.assertIn(recent_v2, raw_tbl_def)
+            self.assertNotIn('20250620_v1', raw_tbl_def)
+
+            r_arch = client.get('/?days=7&basis=archived')
+            self.assertEqual(r_arch.status_code, 200)
+            html_arch = r_arch.get_data(as_text=True)
+            self.assertIn('工作台新扫入库与交付', html_arch)
+            raw_tbl_arch = html_arch.split('id="recent-raw-table"', 1)[1].split('</table>', 1)[0]
+            self.assertIn('20250620_v1', raw_tbl_arch)
+
+            r_all = client.get('/?days=all&basis=delivery')
+            self.assertEqual(r_all.status_code, 200)
+            html_all = r_all.get_data(as_text=True)
+            self.assertIn('历史覆盖', html_all)
+            self.assertIn('交付记录', html_all)
+            self.assertNotIn('新增库 <strong>0</strong>', html_all)
+
+            r_api_deliv = client.get('/api/v1/activity?days=7&basis=delivery')
+            self.assertEqual(r_api_deliv.status_code, 200)
+            self.assertEqual(r_api_deliv.get_json()['counts']['raw_deliveries'], 2)
+            r_api_bad = client.get('/api/v1/activity?days=7&basis=invalid')
+            self.assertEqual(r_api_bad.status_code, 400)
+
+    def test_archived_basis_immune_to_cross_machine_copy_via_refresh_history(self):
+        from ai_lib_qor.application.catalog_projection import rebuild_catalog
+        from ai_lib_qor.application.path_query import workspace_activity_and_readiness
+        from ai_lib_qor.application.path_refresh import refresh_l1, refresh_status
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            raw, work = root / 'raw', root / 'work'
+            work.mkdir()
+            d_v1 = raw / 'V1/LIB_COPY/20260901_v1/LEF/a.lef'
+            d_v1.parent.mkdir(parents=True)
+            d_v1.write_text(_lef(6), encoding='utf-8')
+            (work / 'path_sources.json').write_text(json.dumps({
+                'raw_root': str(raw),
+                'update_formal': False,
+            }), encoding='utf-8')
+            refresh_l1(work, raw_root=raw, raw=True, formal=False)
+
+            # Simulate original L1 discovery happened 20 days ago, recorded in refresh_history.jsonl,
+            # then work/ was copied via `cp -r` today (jumping delivery_*.json st_mtime to today!)
+            hist_path = work / 'refresh_history.jsonl'
+            lines = [json.loads(x) for x in hist_path.read_text(encoding='utf-8').splitlines() if x.strip()]
+            for e in lines:
+                e['at'] = '2026-11-06T08:00:00Z'
+            hist_path.write_text('\n'.join(json.dumps(e) for e in lines) + '\n', encoding='utf-8')
+
+            now_dt = datetime(2026, 11, 26, 12, 0, 0, tzinfo=timezone.utc)
+            copy_ts = (now_dt - timedelta(minutes=5)).timestamp()
+            for p in work.rglob('delivery_*.json'):
+                os.utime(p, (copy_ts, copy_ts))
+
+            rebuild_catalog(work)
+            st = refresh_status(work, limit=5)
+
+            for env_flag in ('1', '0'):
+                with patch.dict(os.environ, {'AI_LIB_QOR_CATALOG_SQLITE': env_flag}):
+                    act7 = workspace_activity_and_readiness(work, days=7, time_basis='archived', now=now_dt, refresh_info=st)
+                    act30 = workspace_activity_and_readiness(work, days=30, time_basis='archived', now=now_dt, refresh_info=st)
+                # Despite st_mtime jumping to 5 minutes ago, refresh_history pins discovery to 20 days ago!
+                self.assertEqual(act7['counts']['raw_deliveries'], 0, f'sqlite={env_flag}')
+                self.assertEqual(act30['counts']['raw_deliveries'], 1, f'sqlite={env_flag}')
+                self.assertEqual(act30['raw_changes'][0]['archived_at'], '2026-11-06T08:00:00Z', f'sqlite={env_flag}')
 
 
 if __name__ == '__main__':

@@ -30,7 +30,7 @@ def register_action_routes(app, ctx):
                     save_path_config(work, {**load_path_config(work), **options}, already_locked=True)
                 session['path_notice'] = {
                     'title': '工作区配置已保存',
-                    'details': '目录路径、解析跳过视图、A+ 折叠窗口与 .lib 抽样策略已生效（未触发目录扫描，可按需手动刷新）。',
+                    'details': '目录路径、忽略视图、演进保留窗口与 Liberty 筛选策略已保存（未扫描外部目录，可按需手动同步）。',
                     'warnings': [],
                 }
                 return redirect(url_for('overview', view='config'))
@@ -40,13 +40,13 @@ def register_action_routes(app, ctx):
                 with locked(work):
                     save_path_config(work, {**load_path_config(work), **options}, already_locked=True)
             title = '更新完成' if settings else {
-                'l1': 'L1 来源刷新完成', 'l2': 'L2 有效版本推进完成',
-                'l3': 'L3 索引刷新完成', 'all': '三层自动同步完成',
+                'l1': '外部来源扫描完成', 'l2': '有效版本更新完成',
+                'l3': '文件索引更新完成', 'all': '全部数据同步完成',
             }[layer]
             if res.get('effective_failed'):
-                title = f"有效版本推进失败（{res['effective_failed']} 个库）"
+                title = f"有效版本更新失败（{res['effective_failed']} 个库）"
             elif res.get('indexes_failed'):
-                title = f"索引刷新失败（{res['indexes_failed']} 个库）"
+                title = f"文件索引更新失败（{res['indexes_failed']} 个库）"
             elif res.get('status') == 'SKIPPED':
                 title = '同步选项均已关闭'
             elif res['warnings']:
@@ -55,13 +55,14 @@ def register_action_routes(app, ctx):
             details = []
             for name, stage in stages.items():
                 if stage.get('status') == 'SKIPPED':
-                    details.append(f'{name} 已关闭')
+                    stage_zh = {'L1': '外部来源扫描', 'L2': '有效版本更新', 'L3': '文件索引更新'}.get(name, name)
+                    details.append(f'{stage_zh}已关闭')
                 elif name == 'L1':
-                    details.append(f"L1 新增交付 {stage['delivery_created']} · 新增快照 {stage['formal_created']}")
+                    details.append(f"新增交付 {stage['delivery_created']} · 新增 Formal (NL) 快照 {stage['formal_created']}")
                 elif name == 'L2':
-                    details.append(f"L2 初始化 {stage['initialized']} · 新版本 {stage['effective_published']} · 待处理 {stage['effective_pending']} · 失败 {stage['effective_failed']}")
+                    details.append(f"首次建版 {stage['initialized']} · 新增有效版 {stage['effective_published']} · 待处理 {stage['effective_pending']} · 失败 {stage['effective_failed']}")
                 else:
-                    details.append(f"L3 更新索引 {stage['indexes_updated']} · 跳过重建 {stage['indexes_skipped_rebuild']} · 失败 {stage['indexes_failed']}")
+                    details.append(f"更新索引 {stage['indexes_updated']} · 跳过重建 {stage['indexes_skipped_rebuild']} · 失败 {stage['indexes_failed']}")
             session['path_notice'] = {'title': title, 'details': ' · '.join(details), 'warnings': res['warnings'][:8]}
         except (OSError, ValueError, KeyError, TypeError) as exc:
             session['path_notice'] = {'title': '刷新未完成', 'details': str(exc), 'warnings': []}
@@ -91,10 +92,17 @@ def register_action_routes(app, ctx):
             if unassigned:
                 u_vers = [u['version'] if isinstance(u, dict) else str(u) for u in unassigned[:6]]
                 warnings.append(f"未归类 {len(unassigned)} 个版本：{', '.join(u_vers)}")
-            newly_cnt = len(res.get('newly_assigned') or []) if isinstance(res.get('newly_assigned'), list) else int(res.get('newly_assigned') or 0)
+            newly_raw = res.get('newly_assigned') or []
+            if isinstance(newly_raw, list):
+                newly_cnt = len({x.get('version') for x in newly_raw if isinstance(x, dict) and x.get('version')})
+                mixed_new_cnt = len({x.get('version') for x in newly_raw if isinstance(x, dict) and x.get('stage') == 'file_level_mixed'})
+            else:
+                newly_cnt = int(newly_raw or 0)
+                mixed_new_cnt = 0
+            mixed_note = f'（含 {mixed_new_cnt} 个混装交付按文件拆轨）' if mixed_new_cnt else ''
             session['path_notice'] = {
                 'title': '业务 IP 分轨完成' + (f'（待复核 {nr_count} 项）' if nr_count else ''),
-                'details': f"已保留人工确认轨道，自动匹配 {newly_cnt} 个新版本；轨道分布：{track_desc}",
+                'details': f"已保留人工确认轨道，自动匹配 {newly_cnt} 个新版本{mixed_note}；轨道分布：{track_desc}",
                 'warnings': warnings,
             }
         except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -113,6 +121,40 @@ def register_action_routes(app, ctx):
             render_timeline_excel_for_scope,
         )
         vendor, library, _ = scope()
+        if request.form.get('kind') == 'formal':
+            from ai_lib_qor.application.formal_checks import run_formal_check
+            from ai_lib_qor.reporting.check_renderer import render_excel_from_formal_check
+            nl_ver = (request.form.get('nl_version') or '').strip() or None
+            snap_id = (request.form.get('snapshot_id') or '').strip() or None
+            base_snap_id = (request.form.get('baseline_snapshot_id') or '').strip() or None
+            business_ip = (request.form.get('ip') or request.form.get('business_ip') or '').strip() or None
+            lazy_excel = request.form.get('lazy_excel') == '1'
+            try:
+                result = run_formal_check(
+                    work,
+                    vendor,
+                    library,
+                    nl_version=nl_ver,
+                    snapshot_id=snap_id,
+                    baseline_snapshot_id=base_snap_id,
+                    business_ip=business_ip,
+                    render=not lazy_excel,
+                    single_renderer=render_excel_from_formal_check,
+                )
+                session['path_notice'] = {
+                    'title': 'Formal (NL) 快照检查完成' if result['state'] == 'SUCCEEDED' else 'Formal (NL) 快照检查部分完成',
+                    'details': (
+                        '本次 Formal (NL) 检查与已保存结果一致，已直接复用既有报告。'
+                        if result.get('reused')
+                        else f"已完成 {result['nl_version']} ({result['snapshot_id']}) 静态检查（独立于有效版本与版本签核）。"
+                    ),
+                    'warnings': [],
+                }
+                return redirect(url_for('formal_check_view_page', vendor=vendor, library=library, name=Path(result['check']).name))
+            except (OSError, ValueError, KeyError, TypeError) as exc:
+                session['path_notice'] = {'title': 'Formal (NL) 检查未完成', 'details': str(exc), 'warnings': []}
+                return redirect(url_for('library_page', vendor=vendor, library=library, _anchor='checks-formal'))
+
         revision = request.form.get('revision', '')
         baseline = request.form.get('baseline') or None
         business_ip = (request.form.get('ip') or request.form.get('business_ip') or '').strip() or None
@@ -141,7 +183,7 @@ def register_action_routes(app, ctx):
                 'details': (
                     '本次检查与已保存结果完全一致，已复用既有报告并刷新演进时间线。'
                     if result.get('reused')
-                    else excel_note + ('未检查版本在报告中标为「未检查」。' if aggregate else '')
+                    else excel_note + ('尚未检查的版本在报告中标为「尚未检查」。' if aggregate else '')
                 ),
                 'warnings': [],
             }
@@ -167,9 +209,9 @@ def register_action_routes(app, ctx):
         version = request.form.get('version') or None
         try:
             result = build_facts(work, vendor, library, view, path, revision=revision, version=version)
-            session['path_notice'] = {'title': '结构明细文件已生成', 'details': Path(result['path']).name, 'artifact': Path(result['path']).name, 'warnings': []}
+            session['path_notice'] = {'title': '文件解析明细已生成', 'details': Path(result['path']).name, 'artifact': Path(result['path']).name, 'warnings': []}
         except (OSError, ValueError, KeyError, TypeError) as exc:
-            session['path_notice'] = {'title': '未能生成结构明细文件', 'details': str(exc), 'warnings': []}
+            session['path_notice'] = {'title': '未能生成文件解析明细', 'details': str(exc), 'warnings': []}
         return redirect(url_for('index_page', vendor=vendor, library=library))
 
     @app.post('/path/effective/preview')
@@ -315,12 +357,12 @@ def register_action_routes(app, ctx):
             track_suffix = f'（轨道 {business_ip}）' if business_ip else ''
             if action == 'rollback':
                 res = rollback_acceptance(work, vendor, library, revision, actor='web', reason=reason, business_ip=business_ip)
-                session['path_notice'] = {'title': '人工采纳已回退', 'details': f"已将采纳版本回退至 {res['revision']}{track_suffix}（原采纳：{res.get('previous_accepted') or '无'}）", 'warnings': []}
+                session['path_notice'] = {'title': '版本签核已回退', 'details': f"已将签核版本回退至 {res['revision']}{track_suffix}（原签核：{res.get('previous_accepted') or '无'}）", 'warnings': []}
             else:
                 res = accept_revision(work, vendor, library, revision, actor='web', reason=reason, business_ip=business_ip)
-                session['path_notice'] = {'title': '已记录人工采纳', 'details': f"已将 {res['revision']}{track_suffix} 设为当前采纳版本（与最新有效版本独立维护）", 'warnings': []}
+                session['path_notice'] = {'title': '已完成版本签核', 'details': f"已将 {res['revision']}{track_suffix} 设为当前签核版本（与最新有效版本独立维护）", 'warnings': []}
         except (OSError, ValueError, KeyError, TypeError) as exc:
-            session['path_notice'] = {'title': '采纳未完成', 'details': str(exc), 'warnings': []}
+            session['path_notice'] = {'title': '签核未完成', 'details': str(exc), 'warnings': []}
         params = {'vendor': vendor, 'library': library, 'revision': revision}
         if business_ip:
             params['ip'] = business_ip
@@ -337,7 +379,7 @@ def register_action_routes(app, ctx):
             set_unadopted_ignored(work, vendor, library, view, rel_path, ignored=ignored)
             session['path_notice'] = {
                 'title': '已忽略未纳入文件提醒' if ignored else '已恢复未纳入文件提醒',
-                'details': f'{view}:{rel_path}（不影响 Effective 版本成员）',
+                'details': f'{view}:{rel_path}（不影响有效版本文件清单）',
                 'warnings': [],
             }
         except (OSError, ValueError, KeyError, TypeError) as exc:

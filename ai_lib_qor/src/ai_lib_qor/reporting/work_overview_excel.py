@@ -32,7 +32,7 @@ def _index_label(status):
     return {'FRESH': '已同步', 'STALE': '待刷新', 'MISSING': '缺失', 'UNVERIFIED': '待核验'}.get(status, status)
 
 
-def render_work_overview_excel(work, output, *, overwrite=False):
+def render_work_overview_excel(work, output, *, overwrite=False, storage_cache=None):
     """Render a read-only cross-library overview Excel workbook from saved work/ data."""
     work_path = Path(work).resolve(strict=True)
     out_path = Path(output)
@@ -43,7 +43,7 @@ def render_work_overview_excel(work, output, *, overwrite=False):
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
     status = refresh_status(work_path, limit=5)
-    st = storage_stats(work_path)
+    st = storage_stats(work_path, cache=storage_cache)
     bytes_by_lib = {(x['vendor'], x['library']): x['total_bytes'] for x in st.get('libraries', [])}
     query = PathDataQuery(work_path)
     libs = status.get('libraries', [])

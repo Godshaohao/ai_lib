@@ -340,3 +340,110 @@ def run_liberty_corner_coverage(ctx: dict) -> dict:
         })
 
     return {'checks': checks}
+
+
+def preview_corner_acceptance(
+    work,
+    vendor: str,
+    library: str,
+    business_ip: str | None,
+    lib_paths: list[str],
+    *,
+    params: dict | None = None,
+) -> dict:
+    """Read-only preview of LIBERTY_CORNER_COVERAGE against already-saved effective .lib member paths."""
+    lib_list = sorted(str(p) for p in (lib_paths or []) if p)
+    pdict = params if isinstance(params, dict) else {}
+    try:
+        table, source_label = _load_corner_table({'work': work}, pdict)
+    except (OSError, ValueError, TypeError) as exc:
+        return {
+            'configured': True,
+            'source_label': pdict.get('table_file') or 'corner_acceptance.json',
+            'error': str(exc),
+            'matched_groups': [],
+            'required_total': 0,
+            'required_matched': 0,
+            'missing_corners': [],
+            'corners': [],
+            'lib_count': len(lib_list),
+            'status': 'ERROR',
+        }
+
+    if table is None:
+        return {
+            'configured': False,
+            'source_label': None,
+            'error': None,
+            'matched_groups': [],
+            'required_total': 0,
+            'required_matched': 0,
+            'missing_corners': [],
+            'corners': [],
+            'lib_count': len(lib_list),
+            'status': 'UNCONFIGURED',
+        }
+
+    matched_groups, _ = resolve_ip_corner_groups(
+        table,
+        vendor=vendor,
+        library=library,
+        business_ip=business_ip,
+    )
+    if not matched_groups:
+        return {
+            'configured': True,
+            'source_label': source_label,
+            'error': None,
+            'matched_groups': [],
+            'required_total': 0,
+            'required_matched': 0,
+            'missing_corners': [],
+            'corners': [],
+            'lib_count': len(lib_list),
+            'status': 'UNMAPPED',
+        }
+
+    groups_def = table.get('groups') or {}
+    corners_out = []
+    req_total = 0
+    req_matched = 0
+    missing_req = []
+    for gname in matched_groups:
+        if gname not in groups_def:
+            continue
+        for cspec in _extract_group_corners(groups_def[gname]):
+            matched = [p for p in lib_list if _corner_matches_path(p, cspec)]
+            min_cnt = cspec['min_count']
+            is_opt = cspec['optional']
+            ok = len(matched) >= min_cnt
+            if not is_opt:
+                req_total += 1
+                if ok:
+                    req_matched += 1
+                else:
+                    missing_req.append(cspec['label'])
+            corners_out.append({
+                'group': gname,
+                'id': cspec['id'],
+                'label': cspec['label'],
+                'optional': is_opt,
+                'min_count': min_cnt,
+                'matched_count': len(matched),
+                'matched_files': matched[:5],
+                'ok': ok,
+            })
+
+    status = 'MISSING' if missing_req else 'READY'
+    return {
+        'configured': True,
+        'source_label': source_label,
+        'error': None,
+        'matched_groups': matched_groups,
+        'required_total': req_total,
+        'required_matched': req_matched,
+        'missing_corners': missing_req,
+        'corners': corners_out,
+        'lib_count': len(lib_list),
+        'status': status,
+    }

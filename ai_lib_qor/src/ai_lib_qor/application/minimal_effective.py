@@ -8,12 +8,13 @@ from pathlib import Path
 import re
 import uuid
 
-from ai_lib_qor.sources.layout import SAFE, archive_files, library_folder, log_file, storage_dir
+from ai_lib_qor.sources.layout import SAFE, archive_files, ensure_csv_field_limit, library_folder, log_file, storage_dir
 from ai_lib_qor.sources.root_inventory import update_pointer
 from ai_lib_qor.sources.timestamps import utc_text
 from ai_lib_qor.versions.store import locked, validate, write_atomic
 
 _WATERMARK_RE = re.compile(r'watermark=(\[[^\]]*\])')
+_UNSET = object()
 
 
 def _norm_business_ip(business_ip):
@@ -140,6 +141,7 @@ def derive_processed_versions(folder, library, *, history=None, business_ip=None
     if audit_path.is_symlink():
         raise ValueError('操作审计不能为软链接')
     if audit_path.is_file():
+        ensure_csv_field_limit()
         with audit_path.open(encoding='utf-8', newline='') as stream:
             for rec in csv.DictReader(stream, delimiter='\t'):
                 status = rec.get('status') or ''
@@ -387,6 +389,7 @@ def _audit_recover(folder, revision, *, business_ip=None):
         raise ValueError('操作审计不能为软链接')
     if not path.is_file():
         return
+    ensure_csv_field_limit()
     with path.open(encoding='utf-8', newline='') as stream:
         rows = [x for x in csv.DictReader(stream, delimiter='\t') if x.get('revision') == revision]
     if rows and rows[-1].get('status') in ('INTENT', 'INTERRUPTED'):
@@ -405,13 +408,16 @@ def _audit_recover(folder, revision, *, business_ip=None):
         )
 
 
-def _save(folder, library, number, row, work, *, actor='local', action='update', refresh_idx=True, watermark_versions=None, business_ip=None):
+def _save(folder, library, number, row, work, *, actor='local', action='update', refresh_idx=True, watermark_versions=None, business_ip=None, parent_row=_UNSET):
     ip = _norm_business_ip(business_ip if business_ip is not None else row.get('business_ip'))
     validate(row, 'effective_path')
     stem = _effective_stem(library, ip)
     target = storage_dir(folder, 'effective') / f'{stem}_{number:03d}.json'
-    history = _history(folder, library, business_ip=ip)
-    parent = history[-1][2] if history else None
+    if parent_row is _UNSET:
+        history = _history(folder, library, business_ip=ip)
+        parent = history[-1][2] if history else None
+    else:
+        parent = parent_row
     before = _flat(parent['views']) if parent else {}
     after = _flat(row['views'])
     changes = [
@@ -443,16 +449,21 @@ def _save(folder, library, number, row, work, *, actor='local', action='update',
     return result
 
 
-def _track_allowed_versions(work, vendor, library, business_ip):
-    """If multi-track partition defines tracks for business_ip, return set of allowed delivery versions (or None)."""
+def _track_membership(work, vendor, library, business_ip):
+    """Return unified TrackMembership for `business_ip`, or None for single-track/unpartitioned."""
     ip = _norm_business_ip(business_ip)
     if ip is None or work is None:
         return None
-    from .ip_partition import load_partition
-    part = load_partition(work, vendor, library)
-    if part is None or ip not in part['tracks']:
+    from .ip_partition import resolve_track_membership
+    return resolve_track_membership(work, vendor, library, ip)
+
+
+def _track_allowed_versions(work, vendor, library, business_ip):
+    """If multi-track partition defines tracks for business_ip, return set of allowed delivery versions (or None)."""
+    membership = _track_membership(work, vendor, library, business_ip)
+    if membership is None:
         return None
-    return set(part['tracks'][ip])
+    return set(membership['allowed_versions'])
 
 
 def initialize_from_formal(
@@ -467,8 +478,10 @@ def initialize_from_formal(
     business_ip=None,
     ip_type=None,
     allowed_versions=None,
+    membership=None,
     _folder_locked=False,
 ):
+    from .ip_partition import is_member_allowed
     ip = _norm_business_ip(business_ip)
     folder = library_folder(work, vendor, library)
     lock_ctx = nullcontext() if _folder_locked else locked(folder)
@@ -481,7 +494,13 @@ def initialize_from_formal(
         if set(formal) != {'version', 'vendor', 'library', 'root', 'observed_at', 'views'} or (formal['vendor'], formal['library']) != (vendor, library):
             raise ValueError('正式快照格式或归属不匹配')
         deliveries = _deliveries(folder, vendor, library)
-        allowed = set(allowed_versions) if allowed_versions is not None else _track_allowed_versions(work, vendor, library, ip)
+        eff_membership = membership if membership is not None else _track_membership(work, vendor, library, ip)
+        if allowed_versions is not None:
+            allowed = set(allowed_versions)
+        elif eff_membership is not None:
+            allowed = set(eff_membership['allowed_versions'])
+        else:
+            allowed = None
         views = {}
         matched = set()
         selected = set(include) if include is not None else None
@@ -502,6 +521,8 @@ def initialize_from_formal(
                     raw = resolved.relative_to(root).as_posix()
                     if raw not in delivery['views'].get(view, []):
                         raise ValueError('正式目标不在对应的交付 View 中')
+                    if eff_membership is not None and not is_member_allowed(eff_membership, version, view, raw):
+                        continue
                     if selected is not None and (view, raw) not in selected:
                         continue
                     if (view, raw) in matched:
@@ -535,6 +556,7 @@ def initialize_from_deliveries(
     ip_type=None,
     actor='local',
     refresh_idx=True,
+    membership=None,
     _folder_locked=False,
 ):
     """Initialize rev_0001 by chronologically folding one or more ordered delivery versions (A+ non-Formal init).
@@ -543,6 +565,7 @@ def initialize_from_deliveries(
     and inherit untouched paths from earlier versions. All folded versions are recorded in the immutable
     audit watermark so L2 never replays them, while newer tail deliveries evolve naturally into rev_0002+.
     """
+    from .ip_partition import is_member_allowed
     from .path_config import excluded_versions, ignored_unadopted_files
     if not isinstance(versions, (list, tuple)) or not versions or any(not isinstance(v, str) or not v for v in versions):
         raise ValueError('初始化交付版本列表不能为空')
@@ -555,6 +578,7 @@ def initialize_from_deliveries(
         deliveries = _deliveries(folder, vendor, library)
         excluded = excluded_versions(work, vendor, library)
         ignored = ignored_unadopted_files(work, vendor, library)
+        eff_membership = membership if membership is not None else _track_membership(work, vendor, library, ip)
         members: dict[tuple[str, str], str] = {}
         for version in versions:
             if version not in deliveries:
@@ -564,6 +588,8 @@ def initialize_from_deliveries(
             delivery = deliveries[version]
             for view, paths in sorted((delivery.get('views') or {}).items()):
                 for rel in sorted(paths):
+                    if eff_membership is not None and not is_member_allowed(eff_membership, version, view, rel):
+                        continue
                     if (view, rel) not in ignored:
                         members[(view, rel)] = version
         views: dict[str, dict[str, list[str]]] = {}
@@ -620,22 +646,47 @@ def initialize_from_delivery(
     )
 
 
-def _candidate(folder, vendor, library, operations, expected_parent=None, work=None, *, business_ip=None, ip_type=None, allowed_versions=None):
+def _candidate(
+    folder,
+    vendor,
+    library,
+    operations,
+    expected_parent=None,
+    work=None,
+    *,
+    business_ip=None,
+    ip_type=None,
+    allowed_versions=None,
+    membership=None,
+    history=None,
+    deliveries=None,
+    excluded=None,
+):
+    from .ip_partition import is_member_allowed
     ip = _norm_business_ip(business_ip)
     if not isinstance(operations, dict) or set(operations) != {'set', 'remove'} or not isinstance(operations['set'], list) or not isinstance(operations['remove'], list):
         raise ValueError('操作必须包含 set 与 remove 数组')
-    history = _history(folder, library, business_ip=ip)
+    if history is None:
+        history = _history(folder, library, business_ip=ip)
     if not history:
         raise ValueError('需要先初始化有效版本')
     last = history[-1][2]
     if expected_parent is not None and last['revision'] != expected_parent:
         raise ValueError('父版本已变化，请重新预览')
-    deliveries = _deliveries(folder, vendor, library)
+    if deliveries is None:
+        deliveries = _deliveries(folder, vendor, library)
     views = deepcopy(last['views'])
     touched = set()
-    from .path_config import excluded_versions
-    excluded = excluded_versions(work, vendor, library) if work is not None else set()
-    allowed = set(allowed_versions) if allowed_versions is not None else _track_allowed_versions(work, vendor, library, ip)
+    if excluded is None:
+        from .path_config import excluded_versions
+        excluded = excluded_versions(work, vendor, library) if work is not None else set()
+    eff_membership = membership if membership is not None else _track_membership(work, vendor, library, ip)
+    if allowed_versions is not None:
+        allowed = set(allowed_versions)
+    elif eff_membership is not None:
+        allowed = set(eff_membership['allowed_versions'])
+    else:
+        allowed = None
     eff_ip_type = ip_type if ip_type is not None else last.get('ip_type')
     for item in operations['set']:
         if not isinstance(item, dict) or set(item) != {'view', 'version', 'path'}:
@@ -649,6 +700,8 @@ def _candidate(folder, vendor, library, operations, expected_parent=None, work=N
             raise ValueError('来源版本已被排除')
         if allowed is not None and version not in allowed:
             raise ValueError(f'来源版本 {version} 不属于业务 IP 轨道 {ip}')
+        if eff_membership is not None and not is_member_allowed(eff_membership, version, view, path):
+            raise ValueError(f'文件 {view}:{path}（版本 {version}）不属于业务 IP 轨道 {ip}')
         if version not in deliveries or path not in deliveries[version]['views'].get(view, []):
             raise ValueError('所选路径不在对应交付中')
         bucket = views.setdefault(view, {})
@@ -708,7 +761,9 @@ def apply_update(work, vendor, library, operations, *, expected_parent, actor='l
         watermark = _compute_manual_watermark(folder, work, vendor, library, business_ip=ip, allowed_versions=allowed)
         res = _save(folder, library, history[-1][0] + 1, row, work, actor=actor, action='UPDATE', watermark_versions=watermark, business_ip=ip)
         _sync_watermark_cache(folder, watermark, business_ip=ip)
-        return res
+    from .catalog_projection import sync_library_projection
+    sync_library_projection(work, vendor, library)
+    return res
 
 
 def update_effective(work, vendor, library, operations, *, actor='local', business_ip=None):
@@ -727,7 +782,9 @@ def update_effective(work, vendor, library, operations, *, actor='local', busine
         watermark = _compute_manual_watermark(folder, work, vendor, library, business_ip=ip, allowed_versions=allowed)
         res = _save(folder, library, history[-1][0] + 1, row, work, actor=actor, action='UPDATE', watermark_versions=watermark, business_ip=ip)
         _sync_watermark_cache(folder, watermark, business_ip=ip)
-        return res
+    from .catalog_projection import sync_library_projection
+    sync_library_projection(work, vendor, library)
+    return res
 
 
 def preview_delivery(work, vendor, library, version, *, business_ip=None, include_new=True):
@@ -810,4 +867,6 @@ def restore_revision(work, vendor, library, revision, *, expected_parent, actor=
         watermark = _compute_manual_watermark(folder, work, vendor, library, business_ip=ip, allowed_versions=allowed)
         res = _save(folder, library, history[-1][0] + 1, row, work, actor=actor, action='RESTORE:' + revision, watermark_versions=watermark, business_ip=ip)
         _sync_watermark_cache(folder, watermark, business_ip=ip)
-        return res
+    from .catalog_projection import sync_library_projection
+    sync_library_projection(work, vendor, library)
+    return res

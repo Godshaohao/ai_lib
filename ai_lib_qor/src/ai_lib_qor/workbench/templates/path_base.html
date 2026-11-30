@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#f7f8fa">
 <meta name="csrf-token" content="{{ csrf }}">
 <title>{% block title %}AI LIB{% endblock %} · AI LIB 库质量工作台</title>
-<link rel="stylesheet" href="{{ url_for('static', filename='path_workbench.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='path_workbench.css', v=asset_version) }}">
 <script>
 (function(){
   try{
@@ -34,20 +34,18 @@
       </a>
       <nav class="crumb" aria-label="当前位置">
         <span class="crumb-sep" aria-hidden="true">/</span>
-        {% block breadcrumbs %}<span class="crumb-curr">来源总览</span>{% endblock %}
+        {% block breadcrumbs %}<span id="topbar-crumb-curr" class="crumb-curr">工作台总览</span>{% endblock %}
       </nav>
     </div>
     <div class="topbar-right">
-      {% block topbar_right %}
-      {% if all_libraries %}
-      <select id="global-lib-select" class="switcher topbar-lib-switcher" aria-label="快速切换来源库" onchange="switchGlobalLibrary(this.value)">
-        <option value="">切换来源库（共 {{ all_libraries|length }} 个）</option>
-        {% for item in all_libraries %}
-        <option value="{{ item.vendor }}|{{ item.library }}" {% if vendor is defined and library is defined and item.vendor==vendor and item.library==library %}selected{% endif %}>{{ item.vendor }} / {{ item.library }}</option>
-        {% endfor %}
-      </select>
-      {% endif %}
-      {% endblock %}
+      {% block topbar_right %}{% endblock %}
+      <a class="btn ghost btn-sm topbar-help-link {{ 'is-active' if request.endpoint == 'help_page' else '' }}"
+         href="{{ url_for('help_page') }}"
+         {% if request.endpoint == 'help_page' %}aria-current="page"{% endif %}
+         title="查看数据链流程、缩写名词与 Web 操作按钮说明">
+        <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        <span>使用说明</span>
+      </a>
     </div>
   </div>
 </header>
@@ -55,6 +53,7 @@
 {% set _is_overview_page = (request.endpoint == 'overview') %}
 {% set _is_lib_page = (request.endpoint == 'library_page') %}
 {% set _is_index_page = (request.endpoint == 'index_page') %}
+{% set _is_formal_check_page = (request.endpoint == 'formal_check_view_page') %}
 {% set _is_check_subpage = (request.endpoint in ('check_view_page', 'overall_view_page', 'facts_view_page', 'facts_compare_page')) %}
 {% set _has_lib_ctx = (vendor is defined and library is defined and vendor and library) %}
 {% set _cur_domain = active_domain if active_domain is defined else ('activity' if _is_overview_page else '') %}
@@ -66,20 +65,22 @@
       {% set _ctx_ip = business_ip if business_ip is defined else '' %}
       {% set _ctx_rev = revision if revision is defined else '' %}
       {% set _nr_cnt = (organizer_state.needs_review|length) if (organizer_state is defined and organizer_state and organizer_state.needs_review) else 0 %}
+      {% set _broken_nl_cnt = (formal_health.broken_link_count if (formal_health is defined and formal_health and formal_health.broken_link_count) else 0) %}
       <div class="sidebar-group sidebar-ctx-group">
         <a class="sidebar-back-link" href="{{ url_for('overview', view='libraries') }}">
           <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
-          <span>返回来源库资产</span>
+          <span>返回 IP 库清单</span>
         </a>
         <div class="sidebar-ctx-title" title="{{ vendor }} / {{ library }}">
           <span class="sidebar-ctx-vendor" translate="no">{{ vendor }}</span>
           <strong class="sidebar-ctx-lib" translate="no">{{ library }}</strong>
         </div>
         {% set _lib_nav = [
-          ('members',    '有效版本成员', 'M4 6h16M4 12h16M4 18h10', none),
-          ('checks',     '检查与报告',   'M9 11l3 3L22 4M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11', none),
-          ('deliveries', '交付与编排',   'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01', _nr_cnt if _nr_cnt > 0 else none),
-          ('ops',        '采纳与维护',   'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z', none)
+          ('members',    '版本文件清单',       'M4 6h16M4 12h16M4 18h10', none),
+          ('checks',     '质量检查',           'M9 11l3 3L22 4M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11', none),
+          ('formal',     'Formal (NL) 对账',   'M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71', _broken_nl_cnt if _broken_nl_cnt > 0 else none),
+          ('deliveries', '交付顺序与分组',     'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01', _nr_cnt if _nr_cnt > 0 else none),
+          ('ops',        '版本签核与维护',     'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z', none)
         ] %}
         {% for tab_id, tab_label, tab_ico, tab_badge in _lib_nav %}
           {% if _is_lib_page and not (error is defined and error) %}
@@ -92,7 +93,7 @@
             {% if tab_badge is not none %}<span class="sidebar-badge sidebar-badge-warn num">{{ tab_badge }}</span>{% endif %}
           </button>
           {% else %}
-          {% set _sub_active = (_is_check_subpage and tab_id == 'checks') %}
+          {% set _sub_active = ((_is_check_subpage and tab_id == 'checks') or (_is_formal_check_page and tab_id == 'formal')) %}
           <a class="sidebar-item {{ 'active' if _sub_active else '' }}" {% if _sub_active %}aria-current="page"{% endif %} href="{{ url_for('library_page', vendor=vendor, library=library, ip=_ctx_ip, revision=_ctx_rev, baseline=return_baseline|default(none), _anchor=(return_tab if _sub_active and return_tab is defined and return_tab else tab_id)) }}">
             <svg class="ico ico-sm sidebar-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ tab_ico }}"/></svg>
             <span class="sidebar-label">{{ tab_label }}</span>
@@ -107,14 +108,30 @@
           <span class="sidebar-label">文件索引</span>
         </a>
 
-        {% if available_tracks is defined and available_tracks %}
+        {% if available_tracks is defined and available_tracks|length > 1 %}
         <div class="sidebar-subblock">
-          <div class="sidebar-group-label">业务 IP 轨道 ({{ available_tracks|length }})</div>
+          <div class="sidebar-group-label">业务 IP ({{ available_tracks|length }})</div>
+          {% if available_tracks|length > 1 %}
+            {% if _is_lib_page and not (error is defined and error) %}
+            <button type="button"
+                    class="sidebar-item sidebar-all-ips-item"
+                    data-lib-nav="all-ips"
+                    onclick="switchLibTab('all-ips')">
+              <svg class="ico ico-sm sidebar-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+              <span class="sidebar-label">全部业务 IP 总览</span>
+            </button>
+            {% else %}
+            <a class="sidebar-item sidebar-all-ips-item" href="{{ url_for('library_page', vendor=vendor, library=library, ip=_ctx_ip, _anchor='all-ips') }}">
+              <svg class="ico ico-sm sidebar-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+              <span class="sidebar-label">全部业务 IP 总览</span>
+            </a>
+            {% endif %}
+          {% endif %}
           {% for t in available_tracks %}
           <a class="sidebar-lib-item {{ 'active' if t.is_active else '' }}"
              {% if t.is_active %}aria-current="page"{% endif %}
              href="{{ url_for('index_page' if _is_index_page else 'library_page', vendor=vendor, library=library, ip=t.business_ip) }}"
-             title="{{ t.business_ip }} · {{ t.version_count }} 次交付 · {{ t.revision_count }} 版{% if t.accepted_revision %} · 已采纳 {{ t.accepted_revision }}{% endif %}">
+             title="{{ t.business_ip }} · {{ t.version_count }} 次交付 · {{ t.revision_count }} 个有效版{% if t.accepted_revision %} · 已签核 {{ t.accepted_revision }}{% endif %}">
             <span class="sidebar-track-name" translate="no">
               {% if t.accepted_revision %}<span class="track-pill-dot" aria-hidden="true"></span>{% endif %}
               <span class="sidebar-lib-name">{{ t.business_ip }}</span>
@@ -127,24 +144,26 @@
       </div>
       {% endif %}
 
+      {% set _libs_total = all_libraries_total if all_libraries_total is defined else (all_libraries|length if all_libraries else 0) %}
       {% if _has_lib_ctx %}
       <details class="sidebar-more-details">
         <summary class="sidebar-more-summary">
-          <span>工作区与其他库 ({{ all_libraries|length if all_libraries else 0 }})</span>
+          <span>工作区与其他库 ({{ _libs_total }})</span>
           <svg class="ico ico-sm sidebar-more-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
         </summary>
       {% endif %}
 
       <div class="sidebar-group {{ 'sidebar-libs-group' if _has_lib_ctx else '' }}">
-        <div class="sidebar-group-label">工作区</div>
+        <div class="sidebar-group-label">全局导航</div>
+        {% set _ops_warn_cnt = (formal_health.totals.unresolved if (formal_health is defined and formal_health and formal_health.totals and formal_health.totals.unresolved) else 0) %}
         {% set _nav_items = [
-          ('activity',  '总览与动态',   'M3 12h4l3-9 4 18 3-9h4', (activity.counts.raw_deliveries + activity.counts.nl_changes) if activity is defined and activity else none),
-          ('libraries', '来源库资产',   'M4 6h16M4 12h16M4 18h16', all_libraries|length if all_libraries else 0),
-          ('pipeline',  '同步与数据链', 'M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5', json_inventory.counts.total if json_inventory is defined and json_inventory else none),
-          ('config',    '工作区设置',   'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z', none)
+          ('activity',  '工作台总览',     'M3 12h4l3-9 4 18 3-9h4', none, false),
+          ('libraries', 'IP 库清单',      'M4 6h16M4 12h16M4 18h16', _libs_total, false),
+          ('catalog',   '跨库检索',       'M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM21 21l-4.35-4.35', none, false),
+          ('pipeline',  '同步与系统设置', 'M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5', (_ops_warn_cnt if _ops_warn_cnt > 0 else none), true)
         ] %}
-        {% for vid, vlabel, vpath, vcount in _nav_items %}
-          {% set _is_active = (_is_overview_page and _cur_domain == vid) %}
+        {% for vid, vlabel, vpath, vcount, vwarn in _nav_items %}
+          {% set _is_active = (_is_overview_page and (_cur_domain == vid or (vid == 'pipeline' and _cur_domain == 'config'))) %}
           {% if _is_overview_page %}
           <button type="button"
                   class="sidebar-item {{ 'active' if _is_active else '' }}"
@@ -153,32 +172,132 @@
                   onclick="switchOverviewView('{{ vid }}', this)">
             <svg class="ico ico-sm sidebar-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ vpath }}"/></svg>
             <span class="sidebar-label">{{ vlabel }}</span>
-            {% if vcount is not none %}<span class="sidebar-badge num">{{ vcount }}</span>{% endif %}
+            {% if vcount is not none %}<span class="sidebar-badge {{ 'sidebar-badge-warn' if vwarn else '' }} num">{{ vcount }}</span>{% endif %}
           </button>
           {% else %}
           <a class="sidebar-item" href="{{ url_for('overview', view=vid) }}">
             <svg class="ico ico-sm sidebar-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ vpath }}"/></svg>
             <span class="sidebar-label">{{ vlabel }}</span>
-            {% if vcount is not none %}<span class="sidebar-badge num">{{ vcount }}</span>{% endif %}
+            {% if vcount is not none %}<span class="sidebar-badge {{ 'sidebar-badge-warn' if vwarn else '' }} num">{{ vcount }}</span>{% endif %}
           </a>
           {% endif %}
         {% endfor %}
       </div>
 
       {% if all_libraries %}
-      <div class="sidebar-group sidebar-libs-group">
+      <div class="sidebar-group sidebar-libs-group" id="sidebar-libs-section" data-remote-search="{{ '1' if sidebar_compact else '0' }}" data-total="{{ _libs_total }}">
         <div class="sidebar-group-head">
-          <span class="sidebar-group-label">{{ '切换其他库' if _has_lib_ctx else '来源库' }} ({{ all_libraries|length }})</span>
+          <span class="sidebar-group-label">{{ '切换其他库' if _has_lib_ctx else 'IP 库' }} ({{ _libs_total }})</span>
+          <button type="button" id="sidebar-filter-reset" class="sidebar-reset-btn" hidden onclick="resetSidebarLibFilters()">重置</button>
         </div>
-        {% if all_libraries|length > 4 %}
-        <div class="sidebar-search-wrap">
-          <input type="search" id="sidebar-lib-filter" class="sidebar-search" aria-label="筛选侧边栏来源库" placeholder="快速查找库…" autocomplete="off" spellcheck="false" oninput="filterSidebarLibraries(this.value)">
+        {% if _libs_total > 1 %}
+        <div class="sidebar-filter-stack">
+          <input type="search" id="sidebar-lib-filter" class="sidebar-search" aria-label="筛选侧边栏来源库" placeholder="查找库名或供应商…" autocomplete="off" spellcheck="false" {% if sidebar_compact %}data-remote-search="1"{% endif %} oninput="applySidebarLibraryFilters()">
+          {% if (sidebar_vendors|length > 1) or (sidebar_ip_types|length > 1) %}
+          {% if _libs_total <= 8 %}
+          <details class="sidebar-adv-filter">
+            <summary>筛选供应商 / 类型 ▾</summary>
+            <div class="sidebar-filter-selects">
+              {% if sidebar_vendors|length > 1 %}
+              <select id="sidebar-vendor-select" class="sidebar-select" aria-label="按供应商筛选侧边栏来源库" onchange="applySidebarLibraryFilters()">
+                <option value="">全部供应商</option>
+                {% for sv, scnt in sidebar_vendors %}
+                <option value="{{ sv }}">{{ sv }} ({{ scnt }})</option>
+                {% endfor %}
+              </select>
+              {% endif %}
+              {% if sidebar_ip_types|length > 1 %}
+              <select id="sidebar-iptype-select" class="sidebar-select" aria-label="按 IP 类型筛选侧边栏来源库" onchange="applySidebarLibraryFilters()">
+                <option value="">全部类型</option>
+                {% for sit, scnt in sidebar_ip_types %}
+                <option value="{{ sit }}">{{ sit }} ({{ scnt }})</option>
+                {% endfor %}
+              </select>
+              {% endif %}
+            </div>
+          </details>
+          {% else %}
+          <div class="sidebar-filter-selects">
+            {% if sidebar_vendors|length > 1 %}
+            <select id="sidebar-vendor-select" class="sidebar-select" aria-label="按供应商筛选侧边栏来源库" onchange="applySidebarLibraryFilters()">
+              <option value="">全部供应商</option>
+              {% for sv, scnt in sidebar_vendors %}
+              <option value="{{ sv }}">{{ sv }} ({{ scnt }})</option>
+              {% endfor %}
+            </select>
+            {% endif %}
+            {% if sidebar_ip_types|length > 1 %}
+            <select id="sidebar-iptype-select" class="sidebar-select" aria-label="按 IP 类型筛选侧边栏来源库" onchange="applySidebarLibraryFilters()">
+              <option value="">全部类型</option>
+              {% for sit, scnt in sidebar_ip_types %}
+              <option value="{{ sit }}">{{ sit }} ({{ scnt }})</option>
+              {% endfor %}
+            </select>
+            {% endif %}
+          </div>
+          {% endif %}
+          {% endif %}
+          <div id="sidebar-filter-meta" class="sidebar-filter-meta num" aria-live="polite" hidden></div>
         </div>
         {% endif %}
+
+        {% if sidebar_compact %}
+        <!-- 大工作区（>50 库，例如 10 Vendor / 500 库）：默认按供应商目录收拢，点击任一 Vendor 或输入筛选即按需拉取，绝不平铺 500 行 -->
+        <div id="sidebar-vendor-dir" class="sidebar-vendor-dir" aria-label="按供应商目录浏览来源库">
+          {% if _has_lib_ctx %}
+          <a class="sidebar-lib-item active" aria-current="page" href="{{ url_for('library_page', vendor=vendor, library=library) }}" title="当前库：{{ vendor }} / {{ library }}">
+            <span class="sidebar-lib-name" translate="no">{{ library }}</span>
+            <span class="sidebar-lib-vendor" translate="no">{{ vendor }}</span>
+          </a>
+          {% endif %}
+          <div class="sidebar-dir-hint">共 {{ sidebar_vendors|length }} 个供应商 · 点击按供应商展开</div>
+          <ul class="sidebar-lib-list">
+            {% for sv, scnt in sidebar_vendors %}
+            <li>
+              <button type="button" class="sidebar-vendor-row" onclick="selectSidebarVendor({{ sv|tojson|forceescape }})">
+                <span class="sidebar-lib-name" translate="no">{{ sv }}</span>
+                <span class="sidebar-lib-vendor num">{{ scnt }} 库</span>
+              </button>
+            </li>
+            {% endfor %}
+          </ul>
+        </div>
+        <ul id="sidebar-lib-list" class="sidebar-lib-list" hidden></ul>
+        <div class="mt-xs">
+          <a id="sidebar-view-all-link" class="sidebar-item text-xs" href="{{ url_for('overview', view='libraries') }}">在 IP 库清单查看全部 {{ _libs_total }} 个库 →</a>
+        </div>
+        {% elif sidebar_grouped %}
+        <!-- 中等规模工作区（9~50 库且多 Vendor）：按 Vendor 折叠分组，仅默认展开当前库所在 Vendor -->
+        <div id="sidebar-grouped-list" class="sidebar-grouped-list">
+          {% set _cur_v = vendor if (vendor is defined and vendor) else sidebar_vendors[0][0] %}
+          {% for g in all_libraries|groupby('vendor') %}
+          <details class="sidebar-vendor-folder" data-vendor="{{ g.grouper }}" {% if g.grouper == _cur_v %}open{% endif %}>
+            <summary class="sidebar-vendor-summary">
+              <span class="sidebar-vendor-name" translate="no">{{ g.grouper }}</span>
+              <span class="sidebar-lib-vendor num">{{ g.list|length }}</span>
+            </summary>
+            <ul class="sidebar-lib-list">
+              {% for item in g.list %}
+              {% set _lib_active = (vendor is defined and library is defined and item.vendor == vendor and item.library == library) %}
+              <li data-vendor="{{ item.vendor }}" data-iptype="{{ item.ip_type or '' }}" data-search="{{ (item.vendor ~ ' ' ~ item.library ~ ' ' ~ (item.ip_type or ''))|lower }}">
+                <a class="sidebar-lib-item {{ 'active' if _lib_active else '' }}"
+                   {% if _lib_active %}aria-current="page"{% endif %}
+                   href="{{ url_for('library_page', vendor=item.vendor, library=item.library) }}"
+                   title="{{ item.vendor }} / {{ item.library }}">
+                  <span class="sidebar-lib-name" translate="no">{{ item.library }}</span>
+                  {% if item.ip_type %}<span class="sidebar-lib-vendor" translate="no">{{ item.ip_type }}</span>{% endif %}
+                </a>
+              </li>
+              {% endfor %}
+            </ul>
+          </details>
+          {% endfor %}
+        </div>
+        {% else %}
         <ul id="sidebar-lib-list" class="sidebar-lib-list">
           {% for item in all_libraries %}
           {% set _lib_active = (vendor is defined and library is defined and item.vendor == vendor and item.library == library) %}
-          <li data-search="{{ (item.vendor ~ ' ' ~ item.library)|lower }}">
+          <li data-vendor="{{ item.vendor }}" data-iptype="{{ item.ip_type or '' }}" data-search="{{ (item.vendor ~ ' ' ~ item.library ~ ' ' ~ (item.ip_type or ''))|lower }}">
             <a class="sidebar-lib-item {{ 'active' if _lib_active else '' }}"
                {% if _lib_active %}aria-current="page"{% endif %}
                href="{{ url_for('library_page', vendor=item.vendor, library=item.library) }}"
@@ -189,6 +308,7 @@
           </li>
           {% endfor %}
         </ul>
+        {% endif %}
       </div>
       {% endif %}
 
@@ -196,13 +316,6 @@
       </details>
       {% endif %}
     </nav>
-    <div class="sidebar-footer">
-      <button type="button" class="sidebar-collapse-link" onclick="toggleSidebar(false)">
-        <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
-        <span>收起侧栏</span>
-        <kbd class="kbd-hint" aria-hidden="true">[</kbd>
-      </button>
-    </div>
   </aside>
 
   <main id="main-content" class="shell" tabindex="-1">
@@ -215,9 +328,9 @@
         <span id="job-elapsed" class="muted mono num text-xs" translate="no">0.0s</span>
       </div>
       <div class="toolbar-group">
-        <button type="button" id="job-cancel-btn" class="danger-ghost btn-xs" onclick="requestCancelActiveJob()">终止任务</button>
-        <button type="button" id="job-reload-btn" class="btn-xs" hidden onclick="window.location.reload()">刷新结果</button>
-        <button type="button" id="job-minimize-btn" class="secondary btn-xs" onclick="minimizeJobPanel()">收起</button>
+        <button type="button" id="job-cancel-btn" class="danger-ghost btn-xs" title="将在当前步骤完成后安全停止，不影响已归档数据" onclick="requestCancelActiveJob()">终止任务</button>
+        <button type="button" id="job-reload-btn" class="btn-xs" hidden onclick="window.location.reload()">重新加载页面</button>
+        <button type="button" id="job-minimize-btn" class="secondary btn-xs" title="收起面板不会中断后台执行" onclick="minimizeJobPanel()">收起</button>
         <button type="button" id="job-close-btn" class="ghost btn-xs" hidden onclick="closeJobPanel()">关闭</button>
       </div>
     </div>
@@ -231,7 +344,6 @@
         <summary>执行日志</summary>
         <ol id="job-events-list" class="job-events"></ol>
       </details>
-      <div class="job-footnote">收起面板不会中断执行；终止将在当前步骤完成后安全停止，不影响已归档数据。</div>
     </div>
   </section>
 
@@ -263,8 +375,8 @@
   {% block content %}{% endblock %}
 
   <footer class="footer">
-    <span>工作目录：<span class="mono" translate="no">{{ work_root }}</span></span>
-    <span><span translate="no">AI LIB</span> · 只读浏览 · 变更均留痕审计 · <a href="{{ url_for('api_overview') }}" target="_blank" rel="noopener noreferrer">JSON 接口</a></span>
+    <span translate="no">AI LIB</span>
+    <a href="{{ url_for('api_overview') }}" target="_blank" rel="noopener noreferrer">JSON 接口</a>
   </footer>
 </main>
 </div>
@@ -280,6 +392,6 @@
 
 <button type="button" id="job-reopen-btn" class="job-reopen" hidden onclick="reopenJobPanel()">查看任务进度</button>
 <div class="pending" id="pending" hidden role="status" aria-live="polite">正在处理，请稍候…</div>
-<script src="{{ url_for('static', filename='path_workbench.js') }}"></script>
+<script src="{{ url_for('static', filename='path_workbench.js', v=asset_version) }}"></script>
 </body>
 </html>

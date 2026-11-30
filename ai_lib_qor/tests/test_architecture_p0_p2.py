@@ -414,7 +414,7 @@ class ArchitectureP0P2Tests(unittest.TestCase):
             app = create_path_app(work)
             client = app.test_client()
             html = client.get('/path/library', query_string={'vendor': 'v', 'library': 'lib'}).get_data(as_text=True)
-            self.assertIn('发现未纳入当前有效集的交付文件', html)
+            self.assertIn('新交付中有未纳入当前版的文件', html)
             api_lib = client.get('/api/v1/library', query_string={'vendor': 'v', 'library': 'lib'}).get_json()
             self.assertEqual(api_lib['unadopted_new_files']['count'], 1)
 
@@ -1344,7 +1344,7 @@ class ArchitectureP0P2Tests(unittest.TestCase):
             lib_resp = client.get('/path/library', query_string={'vendor': 'v', 'library': 'lib', 'revision': 'rev_0001'})
             self.assertEqual(lib_resp.status_code, 200)
             lib_html = lib_resp.get_data(as_text=True)
-            self.assertIn('未执行有效检查 / 无结论', lib_html)
+            self.assertIn('未执行有效检查 / 无法判定', lib_html)
             self.assertNotIn('data-quality="SCOPE_PASS"', lib_html)
 
             # 3. Check lookup & overall verdict helper

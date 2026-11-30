@@ -27,12 +27,27 @@ _STATUS_EXACT = {
     '已同步': 'ok',
     '可解析视图同名齐全': 'ok',
     'P4 · 采纳': 'ok',
+    '完整观察': 'ok',
+    '已对齐': 'ok',
+    '通过': 'ok',
     # Red / Fail / Error / Drift / Removed
     'FAIL': 'fail',
     '质检失败': 'fail',
     'FAILED': 'fail',
     '执行失败': 'fail',
     '解析失败': 'fail',
+    '部分断链': 'fail',
+    '缺陷·待修复': 'fail',
+    '缺失 Corner': 'fail',
+    '缺少 .db': 'fail',
+    '重名 .lib': 'fail',
+    '重名 .db': 'fail',
+    'Pin 方向不一致': 'fail',
+    'LEF 变体冲突': 'fail',
+    '跨版本软链冲突': 'fail',
+    '缺信号 Pin': 'fail',
+    '多出信号 Pin': 'fail',
+    '缺失 Cell': 'fail',
     '移除': 'fail',
     'REMOVED': 'fail',
     '漂移': 'fail',
@@ -52,6 +67,11 @@ _STATUS_EXACT = {
     # Amber / Partial / Warning / Changed / Diff / Pending
     'PARTIAL': 'warn',
     'INCONCLUSIVE': 'warn',
+    '无结论': 'warn',
+    '多余 .db': 'warn',
+    '候选 LEF 不唯一': 'warn',
+    '重复别名链接': 'warn',
+    '重复链接冲突': 'warn',
     '部分覆盖 / 无结论': 'warn',
     '未执行有效检查 / 无结论': 'warn',
     '部分完成': 'warn',
@@ -91,6 +111,12 @@ _STATUS_EXACT = {
     'P2 · 待检': 'warn',
     # Blue / Info / Current / Latest / Inherited
     '最新计算': 'info',
+    '最新有效版': 'info',
+    '演进·跨版变更': 'info',
+    '候选 LEF（Pin 一致）': 'info',
+    '历史有效版': 'muted',
+    '暂无观察': 'muted',
+    'NO_OBSERVATION': 'muted',
     '当前有效': 'info',
     '首版纳入': 'info',
     'PARTIAL_MATCH': 'info',
@@ -141,15 +167,66 @@ def status_tone(value):
         return 'warn'
     if s.startswith('差异 ('):
         return 'fail'
-    if s.startswith('一致 ('):
+    if s.startswith('一致 (') or s.startswith('通过 ('):
         return 'ok'
+    if s.startswith('无结论 ') or s.startswith('部分'):
+        return 'warn'
     if '漂移' in s or '失败' in s or 'FAIL' in s:
         return 'fail'
     if '一致' in s and '不一致' not in s and '未验证' not in s:
         return 'ok'
-    if '待刷新' in s or '待核验' in s or '未采纳' in s or '待检查' in s or '无法确认' in s or '已采纳 rev_' in s:
+    if '待刷新' in s or '待核验' in s or '未采纳' in s or '待检查' in s or '无法确认' in s or '已采纳 rev_' in s or '无结论' in s:
         return 'warn'
     return None
+
+
+PLUGIN_DIFF_TYPE_ZH = {
+    'MISSING_DB': '缺少 .db',
+    'ORPHAN_DB': '多余 .db',
+    'DUPLICATE_LIB_STEM': '重名 .lib',
+    'DUPLICATE_DB_STEM': '重名 .db',
+    'MISSING_CORNER': '缺失 Corner',
+    'MISSING_CELL': '缺失 Cell',
+    'MISSING_PIN': '缺信号 Pin',
+    'EXTRA_PIN': '多出信号 Pin',
+    'DIRECTION_MISMATCH': 'Pin 方向不一致',
+    'PIN_CONSISTENT_VARIANT': '候选 LEF（Pin 一致）',
+    'VARIANT_PIN_CONFLICT': 'LEF 变体冲突',
+    'AMBIGUOUS_LEF': '候选 LEF 不唯一',
+    'VERSION_CONFLICT': '跨版本软链冲突',
+    'DUPLICATE_ALIAS': '重复别名链接',
+    'DUPLICATE_TARGET': '重复链接冲突',
+}
+
+
+def short_rule_title_excel(desc: str, rule_id: str = '') -> str:
+    """Trim parenthetical implementation suffixes for crisp Excel rule labels."""
+    text = str(desc or rule_id or '').strip()
+    for sep in ('（支持', '（清单级', '（按 ', '（仅'):
+        idx = text.find(sep)
+        if idx > 4:
+            text = text[:idx].strip()
+    return text or str(rule_id or '')
+
+
+def compact_parse_note_excel(note: str, status: str = '') -> str:
+    """Suppress verbose routine '仅覆盖 MACRO_NAME...' notes on clean PARSED rows."""
+    text = str(note or '').strip()
+    if not text:
+        return ''
+    st = str(status or '').upper()
+    if st == 'PARSED':
+        if '部分' in text or 'PARTIAL' in text:
+            return '部分解析'
+        return ''
+    if st in ('NOT_CHECKED', 'SKIPPED', 'UNSUPPORTED'):
+        if '抽样' in text or '过滤' in text or 'liberty_parse_filter' in text:
+            return 'Liberty 抽样未选'
+        if '跳过' in text or 'skip_parse_views' in text:
+            return '按策略跳过解析'
+        if '不支持' in text:
+            return '暂不支持解析'
+    return text
 
 
 def safe_cell(value):

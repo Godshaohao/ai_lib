@@ -171,7 +171,7 @@ class PrevFileAndTimelineTests(unittest.TestCase):
             self.assertIn('id="timeline-matrix-table"', html)
             self.assertIn('有效版 #1 (rev_0001)', html)
             self.assertIn('有效版 #2 (rev_0002)', html)
-            self.assertIn('首版仅静态核验，其余以上一有效版本为基线', html)
+            self.assertIn('每版一列，列内显示实际对比方式', html)
 
             # A finished job links to its immutable report with the submitted scope.
             response = client.post('/api/v1/jobs/check', data={

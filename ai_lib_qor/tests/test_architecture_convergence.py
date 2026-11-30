@@ -128,7 +128,7 @@ class ArchitectureConvergenceTests(unittest.TestCase):
             'action': 'accept', 'revision': 'rev_0002', 'reason': '升级采纳',
         }, follow_redirects=True)
         self.assertEqual(r_acc.status_code, 200)
-        self.assertIn('已人工采纳 rev_0002', r_acc.get_data(as_text=True))
+        self.assertIn('已签核 rev_0002', r_acc.get_data(as_text=True))
 
         rb = rollback_acceptance(self.work, 'V1', 'lib_a', 'rev_0001', actor='qa-lead', reason='回退至稳定版')
         self.assertEqual(rb['state'], 'ROLLED_BACK')

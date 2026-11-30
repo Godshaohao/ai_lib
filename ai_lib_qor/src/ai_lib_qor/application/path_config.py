@@ -1,5 +1,6 @@
 """Configuration for the path-based work directory (Schema-validated global & per-library overrides)."""
 from copy import deepcopy
+import json
 import os
 from pathlib import Path
 
@@ -714,31 +715,132 @@ def _clean_ip_list_input(raw_list) -> list[str]:
     return out
 
 
+def _find_ip_type_entry(mapping, ip_type: str | None):
+    if not isinstance(mapping, dict) or not ip_type:
+        return None, None
+    wanted = ip_type.strip().casefold()
+    for k, v in mapping.items():
+        if isinstance(k, str) and k.strip().casefold() == wanted:
+            return k, v
+    return None, None
+
+
+def _default_corner_table() -> dict:
+    return {
+        'schema_version': 'corner_acceptance.v1',
+        '_note': '每项 Corner 支持两个符号: + 表示同时包含(AND), | 表示任选其一(OR); ip_groups 支持业务 IP 名或 * 通配符。',
+        'groups': {},
+        'ip_groups': {},
+    }
+
+
+def load_corner_table_config(work) -> dict:
+    """Read-only loader & Schema validator for `work/corner_acceptance.json` (zero RAW scan)."""
+    root = Path(work).resolve()
+    cp = root / 'corner_acceptance.json'
+    if cp.is_symlink():
+        return {
+            'exists': False,
+            'path': 'corner_acceptance.json',
+            'table': _default_corner_table(),
+            'summary': {'group_count': 0, 'ip_mapping_count': 0},
+            'error': 'corner_acceptance.json 不能为软链接',
+        }
+    if not cp.is_file():
+        return {
+            'exists': False,
+            'path': 'corner_acceptance.json',
+            'table': _default_corner_table(),
+            'summary': {'group_count': 0, 'ip_mapping_count': 0},
+            'error': None,
+        }
+    try:
+        raw = json.loads(cp.read_text(encoding='utf-8'))
+        validate(raw, 'corner_acceptance')
+    except (OSError, ValueError, TypeError) as exc:
+        return {
+            'exists': True,
+            'path': 'corner_acceptance.json',
+            'table': _default_corner_table(),
+            'summary': {'group_count': 0, 'ip_mapping_count': 0},
+            'error': str(exc),
+        }
+    groups = raw.get('groups') if isinstance(raw.get('groups'), dict) else {}
+    ip_groups = raw.get('ip_groups') if isinstance(raw.get('ip_groups'), dict) else {}
+    ip_rules = raw.get('ip_rules') if isinstance(raw.get('ip_rules'), list) else []
+    return {
+        'exists': True,
+        'path': 'corner_acceptance.json',
+        'table': raw,
+        'summary': {
+            'group_count': len(groups),
+            'ip_mapping_count': len(ip_groups) + len(ip_rules),
+            'groups': sorted(groups.keys()),
+        },
+        'error': None,
+    }
+
+
+def save_corner_table_config(work, table: dict) -> dict:
+    """Validate against corner_acceptance Schema and atomically write `work/corner_acceptance.json`."""
+    if not isinstance(table, dict):
+        raise ValueError('Corner 验收表必须是 JSON 对象')
+    doc = deepcopy(table)
+    doc.setdefault('schema_version', 'corner_acceptance.v1')
+    if 'groups' not in doc or not isinstance(doc['groups'], dict):
+        raise ValueError('Corner 验收表必须包含 groups 对象')
+    if 'ip_groups' not in doc and 'ip_rules' not in doc:
+        doc['ip_groups'] = {}
+    # Verify group references exist before saving
+    known_groups = set(doc['groups'].keys())
+    ip_groups = doc.get('ip_groups')
+    if isinstance(ip_groups, dict):
+        for ip_pat, gval in ip_groups.items():
+            glist = [gval] if isinstance(gval, str) else (list(gval) if isinstance(gval, list) else [])
+            missing = [g for g in glist if g not in known_groups]
+            if missing:
+                raise ValueError(f'ip_groups["{ip_pat}"] 引用了未定义的分组: {", ".join(missing)}')
+    validate(doc, 'corner_acceptance')
+    root = Path(work).resolve()
+    cp = root / 'corner_acceptance.json'
+    with locked(root):
+        if cp.is_symlink():
+            raise ValueError('corner_acceptance.json 不能为软链接')
+        write_atomic(cp, doc)
+    return load_corner_table_config(root)
+
+
 def get_workspace_config_view(work) -> dict:
     """Read-only structured view of workspace configuration, runtime settings, and plugin catalog."""
-    from ai_lib_qor.checks.path_plugins import PATH_CHECK_PLUGIN_META, PATH_CHECK_PLUGINS
+    from ai_lib_qor.checks.path_plugins import PATH_CHECK_PLUGINS, list_path_plugins
     from ai_lib_qor.facts.parsers import supported_views
     from ai_lib_qor.sources.config_reader import raw_root_values
 
     cfg = load_path_config(work)
     raw_paths = raw_root_values(cfg)
     raw_roots = [raw_paths] if isinstance(raw_paths, str) and raw_paths else (list(raw_paths) if isinstance(raw_paths, list) else [])
-    plugins_catalog = [
-        {
-            'name': name,
-            'version': (PATH_CHECK_PLUGIN_META.get(name) or {}).get('version', '1.0'),
-            'description': (PATH_CHECK_PLUGIN_META.get(name) or {}).get('description', ''),
-            'required_views': list((PATH_CHECK_PLUGIN_META.get(name) or {}).get('required_views') or []),
-            'requires_baseline': bool((PATH_CHECK_PLUGIN_META.get(name) or {}).get('requires_baseline', False)),
-        }
-        for name in PATH_CHECK_PLUGINS
-    ]
+    plugins_catalog = list_path_plugins()
     eff_plugins = effective_check_plugins(work)
     schema_error = None
     try:
         validate_path_config(cfg)
     except ValueError as exc:
         schema_error = str(exc)
+
+    ip_types = set()
+    for v_map in (cfg.get('libraries') or {}).values():
+        if isinstance(v_map, dict):
+            for l_cfg in v_map.values():
+                if isinstance(l_cfg, dict) and isinstance(l_cfg.get('ip_type'), str) and l_cfg['ip_type'].strip():
+                    ip_types.add(l_cfg['ip_type'].strip())
+    for k in (cfg.get('check_plugins_by_ip_type') or {}):
+        if isinstance(k, str) and k.strip():
+            ip_types.add(k.strip())
+    for k in (cfg.get('check_plugin_params_by_ip_type') or {}):
+        if isinstance(k, str) and k.strip():
+            ip_types.add(k.strip())
+
+    corner_info = load_corner_table_config(work)
     return {
         'work': str(Path(work).resolve()),
         'schema_valid': schema_error is None,
@@ -757,6 +859,13 @@ def get_workspace_config_view(work) -> dict:
         'check_plugin_params_by_ip_type': cfg.get('check_plugin_params_by_ip_type') or {},
         'effective_check_plugins': eff_plugins if eff_plugins is not None else list(PATH_CHECK_PLUGINS.keys()),
         'effective_plugin_params': effective_plugin_params(work),
+        'known_ip_types': sorted(ip_types),
+        'corner_table_summary': {
+            'exists': corner_info['exists'],
+            'path': corner_info['path'],
+            'error': corner_info['error'],
+            **(corner_info['summary'] or {}),
+        },
         'workbench': workbench_runtime_settings(work),
         'available_plugins': plugins_catalog,
         'supported_views': sorted(supported_views()),
@@ -765,38 +874,90 @@ def get_workspace_config_view(work) -> dict:
 
 
 def get_library_config_view(work, vendor: str, library: str) -> dict:
-    """Read-only structured view of per-library overrides + effective inherited values."""
-    from ai_lib_qor.checks.path_plugins import PATH_CHECK_PLUGIN_META, PATH_CHECK_PLUGINS
+    """Read-only structured view of per-library overrides + effective inherited values + provenance."""
+    from ai_lib_qor.checks.path_plugins import PATH_CHECK_PLUGINS, list_path_plugins
+    from ai_lib_qor.checks.plugins.liberty_corner_coverage import preview_corner_acceptance
     from ai_lib_qor.facts.parsers import supported_views
 
     cfg = load_path_config(work)
     lib_raw = deepcopy(cfg.get('libraries', {}).get(vendor, {}).get(library, {}) or {})
     ip_cfg = library_ip_config(work, vendor, library)
+    ip_type = ip_cfg['ip_type']
     eff_skip = skip_parse_views(work, vendor, library)
     ws_skip = skip_parse_views(work)
     eff_tail = initial_delivery_tail(work, vendor, library)
     ws_tail = initial_delivery_tail(work)
     eff_lf = liberty_parse_filter(work, vendor, library)
     ws_lf = liberty_parse_filter(work)
-    eff_plugins = effective_check_plugins(work, vendor, library, ip_type=ip_cfg['ip_type'])
-    ws_plugins = effective_check_plugins(work, ip_type=ip_cfg['ip_type'])
+    eff_plugins = effective_check_plugins(work, vendor, library, ip_type=ip_type)
+    ws_plugins = effective_check_plugins(work, ip_type=ip_type)
+    eff_params = effective_plugin_params(work, vendor, library, ip_type=ip_type)
+    inherited_params = effective_plugin_params(work, ip_type=ip_type)
     all_plugins = list(PATH_CHECK_PLUGINS.keys())
-    plugins_catalog = [
-        {
-            'name': name,
-            'version': (PATH_CHECK_PLUGIN_META.get(name) or {}).get('version', '1.0'),
-            'description': (PATH_CHECK_PLUGIN_META.get(name) or {}).get('description', ''),
-            'required_views': list((PATH_CHECK_PLUGIN_META.get(name) or {}).get('required_views') or []),
-            'requires_baseline': bool((PATH_CHECK_PLUGIN_META.get(name) or {}).get('requires_baseline', False)),
-        }
-        for name in all_plugins
-    ]
+    plugins_catalog = list_path_plugins()
+
+    _, ip_type_pol = _find_ip_type_entry(cfg.get('check_plugins_by_ip_type'), ip_type)
+    _, ip_type_params = _find_ip_type_entry(cfg.get('check_plugin_params_by_ip_type'), ip_type)
+
+    # Provenance ('library' | 'ip_type' | 'workspace' | 'default')
+    sources = {
+        'skip_parse_views': (
+            'library' if 'skip_parse_views' in lib_raw
+            else ('workspace' if 'skip_parse_views' in cfg else 'default')
+        ),
+        'initial_delivery_tail': (
+            'library' if 'initial_delivery_tail' in lib_raw
+            else ('workspace' if 'initial_delivery_tail' in cfg else 'default')
+        ),
+        'liberty_parse_filter': (
+            'library' if 'liberty_parse_filter' in lib_raw
+            else ('workspace' if 'liberty_parse_filter' in cfg else 'default')
+        ),
+        'check_plugins': (
+            'library' if 'check_plugins' in lib_raw
+            else ('ip_type' if ip_type_pol is not None else ('workspace' if cfg.get('check_plugins') is not None else 'default'))
+        ),
+        'check_plugin_params': (
+            'library' if ('check_plugin_params' in lib_raw and bool(lib_raw.get('check_plugin_params')))
+            else ('ip_type' if (isinstance(ip_type_params, dict) and bool(ip_type_params))
+                  else ('workspace' if bool(cfg.get('check_plugin_params')) else 'default'))
+        ),
+    }
+
+    ws_params = cfg.get('check_plugin_params') if isinstance(cfg.get('check_plugin_params'), dict) else {}
+    lib_params = lib_raw.get('check_plugin_params') if isinstance(lib_raw.get('check_plugin_params'), dict) else {}
+    plugin_param_sources = {}
+    for pname in all_plugins:
+        if pname in lib_params and lib_params[pname]:
+            plugin_param_sources[pname] = 'library'
+        elif isinstance(ip_type_params, dict) and pname in ip_type_params and ip_type_params[pname]:
+            plugin_param_sources[pname] = 'ip_type'
+        elif pname in ws_params and ws_params[pname]:
+            plugin_param_sources[pname] = 'workspace'
+        else:
+            plugin_param_sources[pname] = 'default'
+
+    corner_preview = None
+    try:
+        corner_preview = preview_corner_acceptance(
+            work,
+            vendor,
+            library,
+            (ip_cfg['ip_list'][0] if len(ip_cfg['ip_list']) == 1 else None),
+            [],
+            params=eff_params.get('LIBERTY_CORNER_COVERAGE') if isinstance(eff_params, dict) else None,
+        )
+    except (OSError, ValueError, TypeError):
+        corner_preview = None
+
     return {
         'vendor': vendor,
         'library': library,
-        'ip_type': ip_cfg['ip_type'],
+        'ip_type': ip_type,
         'ip_list': ip_cfg['ip_list'],
         'is_multi_track': ip_cfg['is_multi_track'],
+        'sources': sources,
+        'plugin_param_sources': plugin_param_sources,
         'overrides': {
             'has_skip_parse_views': 'skip_parse_views' in lib_raw,
             'skip_parse_views': lib_raw.get('skip_parse_views'),
@@ -816,7 +977,14 @@ def get_library_config_view(work, vendor: str, library: str) -> dict:
             'initial_delivery_tail': eff_tail,
             'liberty_parse_filter': eff_lf,
             'check_plugins': eff_plugins if eff_plugins is not None else all_plugins,
-            'plugin_params': effective_plugin_params(work, vendor, library, ip_type=ip_cfg['ip_type']),
+            'plugin_params': eff_params,
+        },
+        'inherited': {
+            'skip_parse_views': ws_skip,
+            'initial_delivery_tail': ws_tail,
+            'liberty_parse_filter': ws_lf,
+            'check_plugins': ws_plugins if ws_plugins is not None else all_plugins,
+            'plugin_params': inherited_params,
         },
         'workspace_defaults': {
             'skip_parse_views': ws_skip,
@@ -824,6 +992,7 @@ def get_library_config_view(work, vendor: str, library: str) -> dict:
             'liberty_parse_filter': ws_lf,
             'check_plugins': ws_plugins if ws_plugins is not None else all_plugins,
         },
+        'corner_preview': corner_preview,
         'available_plugins': plugins_catalog,
         'supported_views': sorted(supported_views()),
     }
@@ -884,6 +1053,45 @@ def update_workspace_config(work, updates: dict) -> dict:
                         if pol is not None:
                             clean_map[ip_t.strip()] = _normalize_plugin_policy(pol, source_label=f'check_plugins_by_ip_type.{ip_t}')
                     cfg['check_plugins_by_ip_type'] = clean_map
+            elif k == 'check_plugin_params':
+                if v is None:
+                    cfg.pop('check_plugin_params', None)
+                elif isinstance(v, dict):
+                    clean_pp = {}
+                    for pname, pval in v.items():
+                        if not isinstance(pname, str) or not pname.strip():
+                            raise ValueError('check_plugin_params 存在无效插件名')
+                        if pval is not None:
+                            if not isinstance(pval, dict):
+                                raise ValueError(f'check_plugin_params.{pname} 必须是 JSON 对象')
+                            if pval:
+                                clean_pp[pname.strip()] = deepcopy(pval)
+                    cfg['check_plugin_params'] = clean_pp
+                else:
+                    raise ValueError('check_plugin_params 必须是 JSON 对象或 null')
+            elif k == 'check_plugin_params_by_ip_type':
+                if v is None:
+                    cfg.pop('check_plugin_params_by_ip_type', None)
+                elif isinstance(v, dict):
+                    clean_map = {}
+                    for ip_t, pmap in v.items():
+                        if not isinstance(ip_t, str) or not ip_t.strip():
+                            raise ValueError('check_plugin_params_by_ip_type 存在无效 IP 类型名')
+                        if pmap is not None:
+                            if not isinstance(pmap, dict):
+                                raise ValueError(f'check_plugin_params_by_ip_type.{ip_t} 必须是 JSON 对象')
+                            sub = {}
+                            for pname, pval in pmap.items():
+                                if pval is not None:
+                                    if not isinstance(pval, dict):
+                                        raise ValueError(f'check_plugin_params_by_ip_type.{ip_t}.{pname} 必须是 JSON 对象')
+                                    if pval:
+                                        sub[pname.strip()] = deepcopy(pval)
+                            if sub:
+                                clean_map[ip_t.strip()] = sub
+                    cfg['check_plugin_params_by_ip_type'] = clean_map
+                else:
+                    raise ValueError('check_plugin_params_by_ip_type 必须是 JSON 对象或 null')
             elif k == 'raw_roots':
                 if v is None:
                     cfg['raw_roots'] = []

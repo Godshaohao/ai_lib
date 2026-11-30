@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 import re
 
+from .excel_style import PLUGIN_DIFF_TYPE_ZH
+
 MAX_PIN_DIFF_ROWS_PER_CHECK = 500
 MAX_PARTIAL_DIFF_ROWS_PER_FILE = 500
 MAX_PLUGIN_FINDINGS_PER_CHECK = 500
@@ -384,13 +386,15 @@ def unpack_plugin_findings(checks, facts_evidence):
                 continue
             count += 1
             if count <= MAX_PLUGIN_FINDINGS_PER_CHECK:
+                raw_dt = str(item.get('diff_type') or '').strip()
+                dt_label = PLUGIN_DIFF_TYPE_ZH.get(raw_dt, raw_dt or '异常项')
                 rows.append([
                     f'插件:{check_id}',
                     item.get('view') or check_id,
                     item.get('path') or default_path,
                     item.get('object_type') or 'FINDING',
                     _norm_obj_name(item.get('object_name') or check_id),
-                    item.get('diff_type') or '异常项',
+                    dt_label,
                     _text(item.get('old_value')),
                     _text(item.get('new_value')),
                     item.get('detail') or q.get('detail', ''),

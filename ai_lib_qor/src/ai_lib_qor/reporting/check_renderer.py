@@ -11,6 +11,7 @@ from ai_lib_qor.application.path_query import PathDataQuery, build_track_index_v
 from ai_lib_qor.sources.layout import library_folder
 from ai_lib_qor.versions.store import validate
 from .excel import render_excel
+from .formal_excel import render_formal_excel
 from .overall_excel import render_overall_excel
 from .timeline_excel import (
     baseline_display_label,
@@ -71,6 +72,30 @@ def render_excel_from_check(work, vendor, library, check_filename, excel_path=No
             tmp,
         )
         # Anchor cache freshness before reading acceptance, including changes during rendering.
+        os.utime(tmp, ns=(rendered_at, rendered_at))
+        os.replace(tmp, excel_path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return str(excel_path)
+
+
+def render_excel_from_formal_check(work, vendor, library, check_filename, excel_path=None):
+    """Pure read-only Excel renderer for saved `formal_check_*.json` reports (atomic write)."""
+    from ai_lib_qor.application.formal_checks import load_formal_check_bundle
+    bundle = load_formal_check_bundle(work, vendor, library, check_filename, hydrate_facts=False)
+    report = bundle['report']
+    if excel_path is None:
+        cp = bundle['check_path']
+        excel_path = cp.with_suffix('.xlsx')
+    else:
+        excel_path = Path(excel_path)
+    if excel_path.is_symlink():
+        raise ValueError('Excel 输出路径不能为软链接')
+    excel_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = excel_path.parent / f'.{excel_path.stem}.{uuid.uuid4().hex}.tmp.xlsx'
+    rendered_at = time.time_ns()
+    try:
+        render_formal_excel(report, tmp)
         os.utime(tmp, ns=(rendered_at, rendered_at))
         os.replace(tmp, excel_path)
     finally:

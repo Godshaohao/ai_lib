@@ -1,8 +1,13 @@
 """Read-only storage breakdown & safe rebuildable cache cleanup for path-based work directories."""
+from collections import OrderedDict
+from copy import deepcopy
 import json
 import os
 from pathlib import Path
 import re
+from threading import Lock
+from time import monotonic
+import zlib
 
 from ai_lib_qor.sources.layout import SAFE, library_folder
 from ai_lib_qor.versions.store import locked, validate
@@ -10,6 +15,7 @@ from ai_lib_qor.versions.store import locked, validate
 _SEG = r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}'
 _RUN_TAG = r'(?:run_[a-f0-9]{32}|[0-9]{8}(?:_[0-9]+)?)'
 _LAZY_EXCEL_RE = re.compile(rf'^check(?:__{_SEG}__|_{_SEG}_|_)rev_[0-9]+_{_RUN_TAG}\.xlsx\Z')
+_FORMAL_EXCEL_RE = re.compile(rf'^formal_check(?:__{_SEG}__|_){_SEG}_{_RUN_TAG}\.xlsx\Z')
 
 AUTHORITATIVE_BUCKETS = ('delivery', 'formal', 'effective', 'check_json', 'audit', 'config')
 REBUILDABLE_BUCKETS = ('file_index', 'facts_pool', 'excel_cache')
@@ -23,6 +29,8 @@ def _classify_file(folder: Path, path: Path) -> str:
         return 'config'
     if name.startswith('delivery_') and name.endswith('.json'):
         return 'delivery'
+    if (name.startswith('check_') or name.startswith('overall_') or name.startswith('formal_check_')) and name.endswith('.json'):
+        return 'check_json'
     if name.startswith('formal_') and name.endswith('.json'):
         return 'formal'
     if name.startswith('effective_') and name.endswith('.json'):
@@ -34,8 +42,6 @@ def _classify_file(folder: Path, path: Path) -> str:
         return 'file_index'
     if parent_name == 'facts' or name.startswith('fact_ca_') or (name.startswith('facts_') and name.endswith('.json')):
         return 'facts_pool'
-    if (name.startswith('check_') or name.startswith('overall_')) and name.endswith('.json'):
-        return 'check_json'
     if name.endswith('.xlsx'):
         return 'excel_cache'
     if name.endswith('.tsv') or name.endswith('.jsonl'):
@@ -65,7 +71,18 @@ def _iter_libraries(work: Path, vendor=None, library=None):
     return result
 
 
-def _measure_folder(folder: Path):
+def _stat_stamp(st):
+    return st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def _storage_stamp(path: Path):
+    try:
+        return _stat_stamp(path.stat(follow_symlinks=False))
+    except OSError:
+        return None
+
+
+def _measure_folder(folder: Path, *, watched=None):
     bytes_by_kind = {k: 0 for k in ALL_BUCKETS}
     files_by_kind = {k: 0 for k in ALL_BUCKETS}
     legacy_root_files = []
@@ -73,6 +90,8 @@ def _measure_folder(folder: Path):
     stack = [folder]
     while stack:
         cur = stack.pop()
+        if watched is not None:
+            watched[cur] = _storage_stamp(cur)
         try:
             with os.scandir(cur) as it:
                 for entry in it:
@@ -85,12 +104,17 @@ def _measure_folder(folder: Path):
                         continue
                     p = Path(entry.path)
                     kind = _classify_file(folder, p)
-                    bytes_by_kind[kind] += entry.stat(follow_symlinks=False).st_size
+                    stat = entry.stat(follow_symlinks=False)
+                    bytes_by_kind[kind] += stat.st_size
                     files_by_kind[kind] += 1
+                    # Audit files append in place, so their parent directory may not change.
+                    if watched is not None and kind == 'audit':
+                        watched[p] = _stat_stamp(stat)
                     if cur == folder and entry.name not in allowed_root:
                         legacy_root_files.append(entry.name)
         except OSError:
-            continue
+            if watched is not None:
+                watched[cur] = None
     auth_bytes = sum(bytes_by_kind[k] for k in AUTHORITATIVE_BUCKETS)
     cache_bytes = sum(bytes_by_kind[k] for k in REBUILDABLE_BUCKETS)
     return {
@@ -104,36 +128,101 @@ def _measure_folder(folder: Path):
     }
 
 
-def storage_stats(work, *, vendor=None, library=None):
+class StorageStatsCache:
+    """Per-library storage measurements with staggered expiry and batched safety rechecks."""
+
+    def __init__(self, *, max_age=60, max_entries=2048, recheck_budget=25, stagger_ratio=0.0):
+        self._max_age = float(max_age)
+        self._max_entries = max_entries
+        self.recheck_budget = None if recheck_budget is None else max(1, int(recheck_budget))
+        self._stagger_ratio = max(0.0, float(stagger_ratio))
+        self._entries = OrderedDict()
+        self._lock = Lock()
+
+    def _next_recheck_at(self, folder: Path, started: float) -> float:
+        if self._max_age <= 0:
+            return started
+        if self._stagger_ratio <= 0:
+            return started + self._max_age
+        bucket = (zlib.crc32(str(folder).encode('utf-8')) & 0xFFFF) / 65536.0
+        return started + self._max_age * (1.0 + bucket * self._stagger_ratio)
+
+    def measure(self, folder: Path, *, _recheck_budget=None):
+        with self._lock:
+            started = monotonic()
+            entry = self._entries.pop(folder, None)
+            if entry is not None:
+                next_recheck_at, observed, totals = entry
+                if self._matches(observed):
+                    if started < next_recheck_at:
+                        self._entries[folder] = entry
+                        return deepcopy(totals)
+                    # Watched directory/audit stamps still match; rate-limit TTL safety rechecks per scan
+                    # so simultaneous expiry across hundreds of libraries cannot trigger a full rescan spike.
+                    if _recheck_budget is not None:
+                        if _recheck_budget[0] <= 0:
+                            self._entries[folder] = entry
+                            return deepcopy(totals)
+                        _recheck_budget[0] -= 1
+            watched = {}
+            totals = _measure_folder(folder, watched=watched)
+            if self._matches(watched):
+                self._entries[folder] = (self._next_recheck_at(folder, started), watched, totals)
+                while len(self._entries) > self._max_entries:
+                    self._entries.popitem(last=False)
+            return deepcopy(totals)
+
+    @staticmethod
+    def _matches(observed):
+        return all(stamp is not None and _storage_stamp(path) == stamp for path, stamp in observed.items())
+
+
+def storage_stats(work, *, vendor=None, library=None, cache=None):
     """Read-only disk usage breakdown across libraries, separating authoritative history from rebuildable caches."""
     root = Path(work).resolve(strict=True)
     libs = []
     totals_bytes = {k: 0 for k in ALL_BUCKETS}
     totals_files = {k: 0 for k in ALL_BUCKETS}
+    budget_state = (
+        [cache.recheck_budget]
+        if (cache is not None and getattr(cache, 'recheck_budget', None) is not None)
+        else None
+    )
 
     for v, lib, folder in _iter_libraries(root, vendor=vendor, library=library):
-        m = _measure_folder(folder)
+        m = cache.measure(folder, _recheck_budget=budget_state) if cache is not None else _measure_folder(folder)
         libs.append({'vendor': v, 'library': lib, **m})
         for k in ALL_BUCKETS:
             totals_bytes[k] += m['bytes_by_kind'][k]
             totals_files[k] += m['files_by_kind'][k]
 
     root_files = {}
+    catalog_bytes = 0
+    catalog_files = 0
     if not vendor:
         for p in sorted(root.iterdir()):
             if p.is_file() and not p.is_symlink():
                 root_files[p.name] = p.stat().st_size
+        cat_dir = root / '.catalog'
+        if cat_dir.is_dir() and not cat_dir.is_symlink():
+            for cp in sorted(cat_dir.iterdir()):
+                if cp.is_file() and not cp.is_symlink():
+                    sz = cp.stat().st_size
+                    catalog_bytes += sz
+                    catalog_files += 1
 
     root_bytes = sum(root_files.values())
     auth_total = sum(totals_bytes[k] for k in AUTHORITATIVE_BUCKETS)
-    cache_total = sum(totals_bytes[k] for k in REBUILDABLE_BUCKETS)
+    cache_total = sum(totals_bytes[k] for k in REBUILDABLE_BUCKETS) + catalog_bytes
 
     return {
         'work': str(root),
         'library_count': len(libs),
-        'total_bytes': sum(totals_bytes.values()) + root_bytes,
+        'total_bytes': sum(totals_bytes.values()) + root_bytes + catalog_bytes,
         'libraries_total_bytes': sum(totals_bytes.values()),
         'workspace_root_bytes': root_bytes,
+        'catalog_cache_bytes': catalog_bytes,
+        'catalog_cache_files': catalog_files,
         'authoritative_bytes': auth_total,
         'rebuildable_cache_bytes': cache_total,
         'bytes_by_kind': totals_bytes,
@@ -143,7 +232,7 @@ def storage_stats(work, *, vendor=None, library=None):
     }
 
 
-def clean_cache(work, *, clean_excel=True, clean_orphan_facts=False, dry_run=True, vendor=None, library=None):
+def clean_cache(work, *, clean_excel=True, clean_orphan_facts=False, clean_catalog=False, dry_run=True, vendor=None, library=None):
     """Safely prune ONLY rebuildable derived caches; never deletes delivery/formal/effective/check JSON or audit logs."""
     root = Path(work).resolve(strict=True)
     removed = []
@@ -154,9 +243,10 @@ def clean_cache(work, *, clean_excel=True, clean_orphan_facts=False, dry_run=Tru
         with locked(folder):
             log_dir = folder / 'log'
             if clean_excel and log_dir.is_dir() and not log_dir.is_symlink():
-                excel_candidates = sorted(log_dir.glob('check_*.xlsx'))
+                excel_candidates = sorted([*log_dir.glob('check_*.xlsx'), *log_dir.glob('formal_check_*.xlsx')])
                 for xlsx in excel_candidates:
-                    if xlsx.is_symlink() or not xlsx.is_file() or not _LAZY_EXCEL_RE.fullmatch(xlsx.name):
+                    is_formal_xlsx = bool(_FORMAL_EXCEL_RE.fullmatch(xlsx.name))
+                    if xlsx.is_symlink() or not xlsx.is_file() or (not is_formal_xlsx and not _LAZY_EXCEL_RE.fullmatch(xlsx.name)):
                         continue
                     backing = xlsx.with_suffix('.json')
                     if not backing.is_file() or backing.is_symlink():
@@ -164,14 +254,21 @@ def clean_cache(work, *, clean_excel=True, clean_orphan_facts=False, dry_run=Tru
                         continue
                     try:
                         report = json.loads(backing.read_text(encoding='utf-8'))
-                        validate(report, 'check_result_path')
+                        validate(report, 'formal_check_result_path' if is_formal_xlsx else 'check_result_path')
                     except (OSError, ValueError, TypeError):
                         skipped.append({'path': str(xlsx), 'reason': 'invalid_backing_json'})
                         continue
                     size = xlsx.stat().st_size
                     if not dry_run:
                         xlsx.unlink()
-                        ptr_name = f"latest_check__{report['business_ip']}.xlsx" if report.get('business_ip') else 'latest_check.xlsx'
+                        if is_formal_xlsx:
+                            ptr_name = (
+                                f"latest_formal_check__{report['business_ip']}__{report['nl_version']}.xlsx"
+                                if report.get('business_ip')
+                                else f"latest_formal_check_{report['nl_version']}.xlsx"
+                            )
+                        else:
+                            ptr_name = f"latest_check__{report['business_ip']}.xlsx" if report.get('business_ip') else 'latest_check.xlsx'
                         latest_xlsx = folder / ptr_name
                         if latest_xlsx.is_symlink() and os.readlink(latest_xlsx) == f'log/{xlsx.name}':
                             latest_xlsx.unlink()
@@ -185,6 +282,7 @@ def clean_cache(work, *, clean_excel=True, clean_orphan_facts=False, dry_run=Tru
                     check_globs = [
                         *folder.glob('check_run_*.json'),
                         *(log_dir.glob('check_*.json') if log_dir.is_dir() else []),
+                        *(log_dir.glob('formal_check_*.json') if log_dir.is_dir() else []),
                     ]
                     for cj in check_globs:
                         if cj.is_symlink() or not cj.is_file():
@@ -209,10 +307,27 @@ def clean_cache(work, *, clean_excel=True, clean_orphan_facts=False, dry_run=Tru
                                 removed.append({'vendor': v, 'library': lib, 'kind': 'orphan_facts_pool', 'file': f'facts/{fp.name}', 'bytes': size})
                                 freed_bytes += size
 
+    if clean_catalog and not vendor:
+        cat_dir = root / '.catalog'
+        if cat_dir.is_dir() and not cat_dir.is_symlink():
+            with locked(cat_dir):
+                for cp in sorted(cat_dir.iterdir()):
+                    if cp.is_symlink() or not cp.is_file():
+                        continue
+                    if cp.name.startswith('projection.sqlite'):
+                        size = cp.stat().st_size
+                        if not dry_run:
+                            cp.unlink()
+                        removed.append({'vendor': '', 'library': '', 'kind': 'catalog_cache', 'file': f'.catalog/{cp.name}', 'bytes': size})
+                        freed_bytes += size
+            if not dry_run:
+                from .catalog_projection import invalidate_projection_freshness_cache
+                invalidate_projection_freshness_cache(root)
+
     return {
         'work': str(root),
         'dry_run': dry_run,
-        'options': {'clean_excel': clean_excel, 'clean_orphan_facts': clean_orphan_facts},
+        'options': {'clean_excel': clean_excel, 'clean_orphan_facts': clean_orphan_facts, 'clean_catalog': clean_catalog},
         'removed_count': len(removed),
         'freed_bytes': freed_bytes,
         'removed': removed,

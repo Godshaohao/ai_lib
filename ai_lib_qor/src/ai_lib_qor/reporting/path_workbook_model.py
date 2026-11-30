@@ -3,7 +3,9 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from ai_lib_qor.application.formal_comparison import compare_formal_member, formal_link_relation, latest_formal_snapshot
+from ai_lib_qor.checks.path_plugins import PATH_CHECK_PLUGIN_META
 
+from .excel_style import short_rule_title_excel
 from .workbook_diff import (
     MAX_PARTIAL_DIFF_ROWS_PER_FILE,
     MAX_PIN_DIFF_ROWS_PER_CHECK,
@@ -207,6 +209,12 @@ def build_path_workbook_spec(report):
     for k, v in plugin_badges.items():
         per_check_stats.setdefault(k, v)
 
+    # Tag each diff row with handling nature (defect vs cross-rev evolution) while keeping cols 0..9 intact
+    for r in diff_rows:
+        src_lbl = str(r[0]) if r else ''
+        nature = '缺陷·待修复' if (src_lbl == '跨视图Pin核验' or src_lbl.startswith('插件:')) else '演进·跨版变更'
+        r.append(nature)
+
     # --- Sheet 01: Risks & Engineering Checks (severity-sorted, drill-down link + concise summary) ---
     severity_rank = {'FAIL': 0, 'FAILED': 0, 'INCONCLUSIVE': 1, 'PASS': 2}
     risk_items = []
@@ -214,10 +222,13 @@ def build_path_workbook_spec(report):
         if row.get('status') == 'FAILED':
             risk_items.append((
                 0, '文件解析', f"PARSE_FAILED ({row['view']})", 'FAILED', 'FAILED',
-                '—', row['path'], row.get('note') or '文件解析失败', '',
+                '—', row['path'], row.get('note') or '文件解析失败', '', '文件解析失败',
             ))
     for q in checks:
         res = q.get('result', 'INCONCLUSIVE')
+        cid = q.get('check_id', '')
+        meta = PATH_CHECK_PLUGIN_META.get(cid) or {}
+        rule_zh = short_rule_title_excel(meta.get('description') or cid, cid)
         drill = '—'
         detail_txt = q.get('detail', '')
         if id(q) in per_check_stats:
@@ -229,13 +240,14 @@ def build_path_workbook_spec(report):
         risk_items.append((
             severity_rank.get(res, 1),
             '工程检查',
-            q.get('check_id', ''),
+            cid,
             res,
             q.get('coverage', 'UNKNOWN'),
             drill,
             '\n'.join(q.get('scope_file_keys') or []),
             detail_txt,
             evidence_list_label(q.get('facts_refs') or [], facts_evidence),
+            rule_zh,
         ))
     risk_items.sort(key=lambda x: (x[0], x[2], x[6]))
     risk_rows = [[idx, *item[1:]] for idx, item in enumerate(risk_items, 1)]
@@ -350,7 +362,7 @@ def build_path_workbook_spec(report):
             vs_lef = f'一致 ({sig_n}={lef_n})'
         else:
             vs_lef = f'差异 (Lib {sig_n} vs LEF {lef_n})'
-        lib_rows.append([path, hint, ver, cname, sig_n, vs_lef, in_c, out_c, io_c, oth_c, cov, ev_lbl])
+        lib_rows.append([path, hint, ver, cname, sig_n, vs_lef, in_c, out_c, io_c, oth_c, ev_lbl])
 
     # Filter CDL/SPICE internal transistor-level subcircuits cleanly
     primary_names = set(macro_entries.keys())
@@ -599,6 +611,46 @@ def build_path_workbook_spec(report):
         ('人工采纳状态', acc_status, '最新计算版本', latest_rev),
         ('Run ID', report['run_id'], '执行时间 (UTC)', report.get('run_at', '')),
     ])
+    # Per-rule summary table for Sheet 00 (no hyperlinks so directory link count remains exact)
+    _cat_zh = {'MANIFEST': '清单级', 'FACTS': '结构级', 'DIFF': '对比级'}
+    rule_buckets = defaultdict(lambda: {'PASS': 0, 'FAIL': 0, 'INCONCLUSIVE': 0})
+    for q in checks:
+        cid = q.get('check_id') or ''
+        res = q.get('result') or 'INCONCLUSIVE'
+        if res not in ('PASS', 'FAIL', 'INCONCLUSIVE'):
+            res = 'INCONCLUSIVE'
+        rule_buckets[cid][res] += 1
+    rule_summary_items = []
+    for cid, cnts in rule_buckets.items():
+        meta = PATH_CHECK_PLUGIN_META.get(cid) or {}
+        rule_zh = short_rule_title_excel(meta.get('description') or cid, cid)
+        cat_lbl = _cat_zh.get(meta.get('category', ''), meta.get('category') or '工程检查')
+        if cnts['FAIL'] > 0:
+            rk, st_zh = 0, 'FAIL'
+        elif cnts['INCONCLUSIVE'] > 0:
+            rk, st_zh = 1, 'INCONCLUSIVE'
+        else:
+            rk, st_zh = 2, 'PASS'
+        stat_txt = f"通过 {cnts['PASS']} · 失败 {cnts['FAIL']} · 无结论 {cnts['INCONCLUSIVE']}"
+        rule_summary_items.append((rk, cid, [f'{rule_zh} ({cid})', cat_lbl, st_zh, stat_txt]))
+    # Surface executed lightweight partial diffs (Verilog / CDL / SPICE) honestly as PARTIAL
+    partial_by_rule = defaultdict(lambda: {'total': 0, 'changed': 0})
+    for pc in (report.get('partial_comparisons') or ()):
+        v_up = str(pc.get('view') or '').upper()
+        p_cid = 'VERILOG_PARTIAL_DIFF' if v_up == 'VERILOG' else 'NETLIST_PARTIAL_DIFF'
+        partial_by_rule[p_cid]['total'] += 1
+        if pc.get('differences'):
+            partial_by_rule[p_cid]['changed'] += 1
+    for p_cid, p_cnt in partial_by_rule.items():
+        if p_cid in rule_buckets:
+            continue
+        meta = PATH_CHECK_PLUGIN_META.get(p_cid) or {}
+        rule_zh = short_rule_title_excel(meta.get('description') or p_cid, p_cid)
+        stat_txt = f"轻量对比 {p_cnt['total']} 份 · 有变化 {p_cnt['changed']} 份（仅部分解析）"
+        rule_summary_items.append((1, p_cid, [f'{rule_zh} ({p_cid})', '对比级', 'PARTIAL', stat_txt]))
+    rule_summary_items.sort(key=lambda x: (x[0], x[1]))
+    rule_summary_rows = [item[2] for item in rule_summary_items]
+
     overview_spec = {
         'name': '00-决策概览',
         'kind': 'overview',
@@ -614,6 +666,14 @@ def build_path_workbook_spec(report):
             ('检查通过 / 失败 / 不确定', f'{pass_checks} / {fail_checks} / {inc_checks}', '对象与Pin差异（合并后）', len(diff_rows)),
             ('顶层 Macro/Cell 数', len(macro_rows), 'Formal NL 一致 / 漂移', f'{nl_match_count} / {nl_drift_count}'),
         ],
+        'rule_summary_headers': ['检查规则', '类别', '结论', '结果统计'],
+        'rule_summary_rows': rule_summary_rows,
+        'rule_summary_col_specs': [
+            {'kind': 'text', 'min_w': 28, 'max_w': 48},
+            {'kind': 'center', 'min_w': 10, 'max_w': 14},
+            {'kind': 'status', 'min_w': 14, 'max_w': 18},
+            {'kind': 'text', 'min_w': 26, 'max_w': 44},
+        ],
         'directory_headers': ['工作表（点击跳转）', '记录数', '关键指标摘要', '表内核心内容'],
         'directory_rows': directory_rows,
         'directory_col_specs': [
@@ -623,9 +683,8 @@ def build_path_workbook_spec(report):
             {'kind': 'text', 'min_w': 38, 'max_w': 58},
         ],
         'boundaries': [
-            ('检查覆盖边界', report.get('note') or '仅覆盖已列出规则与已解析视图。'),
-            ('整库质量与采纳红线', '运行 SUCCEEDED 或已覆盖检查 PASS 均不等于完整库全量通过（GDS/DB/PVT/时序等未检查），亦绝不自动等同于人工采纳（accepted_effective.json 独立维护）。'),
-            ('来源与历史字节红线', '版本来源变化不等于内容变化；文件名 Corner 提示不等于业务身份确权；当前内容对比不证明历史交付期间字节未被原地改写。'),
+            ('检查范围与红线', (report.get('note') or '仅覆盖已列出规则与已解析视图。') + ' 规则 PASS 不等于整库通过（未覆盖 GDS/DB/PVT/时序），亦不等同于人工采纳。'),
+            ('来源与证据边界', '版本来源变化 ≠ 内容变化；文件名 Corner 提示 ≠ 业务身份确权；本报告仅反映已保存快照与共享池证据。'),
         ],
         'verdict_code': verdict_code,
     }
@@ -682,7 +741,7 @@ def build_path_workbook_spec(report):
             'back_sheet': '00-决策概览',
             'title': f'01 · 工程检查与风险清单 — {owner} ({revision})',
             'subtitle': scope_line + '  |  按严重度置顶（FAIL / FAILED → INCONCLUSIVE → PASS）；点击「差异钻取」直达逐 Pin 明细。',
-            'headers': ['序号', '类别', '检查项 / 问题ID', '结论', '覆盖度', '差异钻取', '涉及文件', '异常摘要 / 结论说明', '事实证据文件'],
+            'headers': ['序号', '类别', '检查项 / 问题ID', '结论', '覆盖度', '差异钻取', '涉及文件', '异常摘要 / 结论说明', '事实证据文件', '规则名称'],
             'rows': risk_rows,
             'col_specs': [
                 {'kind': 'int', 'min_w': 8, 'max_w': 10},
@@ -694,6 +753,7 @@ def build_path_workbook_spec(report):
                 {'kind': 'text', 'min_w': 32, 'max_w': 48},
                 {'kind': 'text', 'min_w': 36, 'max_w': 56},
                 {'kind': 'text', 'min_w': 28, 'max_w': 46},
+                {'kind': 'text', 'min_w': 20, 'max_w': 32},
             ],
             'empty_message': '本次检查未配置检查项且无文件解析失败。',
         },
@@ -730,7 +790,7 @@ def build_path_workbook_spec(report):
             'back_sheet': '00-决策概览',
             'title': f'03 · 对象变化与接口差异明细 — {owner} ({revision} vs {baseline_display})',
             'subtitle': scope_line + diff_sub_extra,
-            'headers': ['差异来源', 'View', '相对路径', '对象类型', '对象名称', '差异类型', '旧值 / LEF参考', '新值 / Liberty实测', '说明与变化量', '证据文件'],
+            'headers': ['差异来源', 'View', '相对路径', '对象类型', '对象名称', '差异类型', '旧值 / LEF参考', '新值 / Liberty实测', '说明与变化量', '证据文件', '处理性质'],
             'rows': diff_rows,
             'col_specs': [
                 {'kind': 'center', 'min_w': 15, 'max_w': 18},
@@ -743,6 +803,7 @@ def build_path_workbook_spec(report):
                 {'kind': 'text', 'min_w': 16, 'max_w': 32},
                 {'kind': 'text', 'min_w': 34, 'max_w': 54},
                 {'kind': 'text', 'min_w': 28, 'max_w': 48},
+                {'kind': 'status', 'min_w': 14, 'max_w': 18},
             ],
             'empty_message': diff_empty,
         },
@@ -804,7 +865,7 @@ def build_path_workbook_spec(report):
             'subtotal': lib_subtotal,
             'title': f'06 · Liberty Cell 信号接口明细 — {owner} ({revision})',
             'subtitle': scope_line + '\n注：「文件名 Corner 提示」仅从路径名提取供筛选参考，不等同于 Liberty operating_conditions 解析确权；当前未解析 PVT/PG/时序弧。',
-            'headers': ['相对路径', '文件名 Corner 提示', '来源版本', 'Cell 名称', '信号 Pin 数', '相对 LEF 信号Pin', 'INPUT', 'OUTPUT', 'INOUT', '其他方向', '覆盖说明', '共享池证据'],
+            'headers': ['相对路径', '文件名 Corner 提示', '来源版本', 'Cell 名称', '信号 Pin 数', '相对 LEF 信号Pin', 'INPUT', 'OUTPUT', 'INOUT', '其他方向', '共享池证据'],
             'rows': lib_rows,
             'col_specs': [
                 {'kind': 'text', 'min_w': 32, 'max_w': 48},
@@ -817,7 +878,6 @@ def build_path_workbook_spec(report):
                 {'kind': 'int', 'min_w': 10, 'max_w': 12},
                 {'kind': 'int', 'min_w': 9, 'max_w': 11},
                 {'kind': 'int', 'min_w': 10, 'max_w': 12},
-                {'kind': 'text', 'min_w': 24, 'max_w': 32},
                 {'kind': 'text', 'min_w': 26, 'max_w': 40},
             ],
             'empty_message': '本次检查未解析到 Liberty Cell 记录。',

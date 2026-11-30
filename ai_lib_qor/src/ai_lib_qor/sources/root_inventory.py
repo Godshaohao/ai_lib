@@ -10,7 +10,7 @@ import re
 import uuid
 
 from ai_lib_qor.versions.runtime import check_cancel, emit_progress
-from ai_lib_qor.versions.store import locked, write_atomic
+from ai_lib_qor.versions.store import locked, read_json_readonly, write_atomic
 from .config_reader import load_work_config, raw_root_values, read_registration_times
 from .layout import SAFE, archive_files, library_folder, log_file, next_filename, storage_dir
 from .minimal_delivery import directory_mtime, is_delivery_minimal, order_deliveries, version_date
@@ -199,7 +199,7 @@ def _load_archived_deliveries(out: Path, vendor=None, library=None):
             if p.is_symlink():
                 continue
             try:
-                val = json.loads(p.read_text(encoding='utf-8'))
+                val = read_json_readonly(p)
                 if is_delivery_minimal(val):
                     key = (val['vendor'], val['library'], val['version'])
                     archived[key] = val
@@ -472,13 +472,16 @@ def update_pointer(folder, name, target):
         tmp.unlink(missing_ok=True)
 
 
-def _latest_delivery(folder, warnings, work, vendor, library, *, registration_times_fn=None):
-    items = []
-    for path in archive_files(folder, 'delivery', 'delivery_*.json'):
-        if path.is_symlink():
-            raise ValueError('交付文件不能是链接')
-        value = json.loads(path.read_text(encoding='utf-8'))
-        items.append((path, value))
+def _latest_delivery(folder, warnings, work, vendor, library, *, registration_times_fn=None, existing_items=None):
+    if existing_items is not None:
+        items = list(existing_items)
+    else:
+        items = []
+        for path in archive_files(folder, 'delivery', 'delivery_*.json'):
+            if path.is_symlink():
+                raise ValueError('交付文件不能是链接')
+            value = read_json_readonly(path)
+            items.append((path, value))
     if not items:
         return
     if len(items) == 1:
@@ -596,6 +599,7 @@ def inventory_sources(
         'raw_versions_walked': raw_stats.get('raw_versions_walked', 0),
         'raw_versions_skipped': raw_stats.get('raw_versions_skipped', 0),
         'new_deliveries_by_lib': {},
+        'new_formals_by_lib': {},
         'touched_libraries': [],
         'source_verifications': raw_stats.get('source_verifications', []) if update_raw else [],
         'warnings': warnings,
@@ -711,16 +715,20 @@ def inventory_sources(
                     stream.flush()
                     os.fsync(stream.fileno())
 
-            for delivery in rows['deliveries']:
-                prior = []
+            existing_items = []
+            existing_by_version = defaultdict(list)
+            if rows['deliveries'] or update_raw:
                 for p in archive_files(folder, 'delivery', 'delivery_*.json'):
                     if p.is_symlink():
                         raise ValueError('交付文件不能是链接')
-                    value = json.loads(p.read_text(encoding='utf-8'))
+                    value = read_json_readonly(p)
                     if not is_delivery_minimal(value):
                         raise ValueError('输出目录含非规范交付，需使用独立目录')
-                    if value['version'] == delivery['version']:
-                        prior.append(value)
+                    existing_items.append((p, value))
+                    existing_by_version[value['version']].append(value)
+
+            for delivery in rows['deliveries']:
+                prior = existing_by_version.get(delivery['version'], [])
                 if len(prior) > 1:
                     raise ValueError('输出含重复版本交付')
                 if prior:
@@ -746,35 +754,49 @@ def inventory_sources(
                         result['delivery_unchanged'] += 1
                     continue
                 delivery_dir = storage_dir(folder, 'delivery')
-                write_atomic(delivery_dir / _delivery_filename(delivery_dir, lib, delivery['version']), delivery, immutable=True)
+                target_delivery = delivery_dir / _delivery_filename(delivery_dir, lib, delivery['version'])
+                write_atomic(target_delivery, delivery, immutable=True)
+                existing_items.append((target_delivery, delivery))
+                existing_by_version[delivery['version']].append(delivery)
                 result['delivery_created'] += 1
                 result['new_deliveries_by_lib'].setdefault((v, lib), []).append(delivery['version'])
 
             if update_raw:
-                _latest_delivery(folder, warnings, out, v, lib, registration_times_fn=registration_times_fn)
+                _latest_delivery(
+                    folder,
+                    warnings,
+                    out,
+                    v,
+                    lib,
+                    registration_times_fn=registration_times_fn,
+                    existing_items=existing_items,
+                )
 
-            for formal in rows['formals']:
+            if rows['formals']:
                 previous = []
                 for p in archive_files(folder, 'formal', 'formal_' + version + '_*.json'):
                     if p.is_symlink():
                         raise ValueError('正式快照文件不能是链接')
-                    value = json.loads(p.read_text(encoding='utf-8'))
+                    value = read_json_readonly(p)
                     previous.append((instant(value['observed_at']), p, value))
                 previous.sort(key=lambda x: (utc_text(x[0]), x[1].name))
-                if unresolved:
-                    warnings.append(f'{v}/{lib}: 正式来源观察不完整，暂不发布快照')
-                    continue
-                compare = lambda x: {k: v for k, v in x.items() if k != 'observed_at'}
-                if previous and compare(previous[-1][2]) == compare(formal):
-                    result['formal_unchanged'] += 1
-                    update_pointer(folder, 'latest_formal_' + version + '.json', str(previous[-1][1].relative_to(folder)))
-                    continue
-                stamp = instant(formal['observed_at']).strftime('%Y%m%dT%H%M%SZ')
-                formal_dir = storage_dir(folder, 'formal')
-                target = formal_dir / next_filename(formal_dir, 'formal_' + version + '_' + stamp)
-                write_atomic(target, formal, immutable=True)
-                result['formal_created'] += 1
-                update_pointer(folder, 'latest_formal_' + version + '.json', str(target.relative_to(folder)))
+                for formal in rows['formals']:
+                    if unresolved:
+                        warnings.append(f'{v}/{lib}: 正式来源观察不完整，暂不发布快照')
+                        continue
+                    compare = lambda x: {k: v for k, v in x.items() if k != 'observed_at'}
+                    if previous and compare(previous[-1][2]) == compare(formal):
+                        result['formal_unchanged'] += 1
+                        update_pointer(folder, 'latest_formal_' + version + '.json', str(previous[-1][1].relative_to(folder)))
+                        continue
+                    stamp = instant(formal['observed_at']).strftime('%Y%m%dT%H%M%SZ')
+                    formal_dir = storage_dir(folder, 'formal')
+                    target = formal_dir / next_filename(formal_dir, 'formal_' + version + '_' + stamp)
+                    write_atomic(target, formal, immutable=True)
+                    previous.append((instant(formal['observed_at']), target, formal))
+                    result['formal_created'] += 1
+                    result['new_formals_by_lib'].setdefault((v, lib), []).append(target.name)
+                    update_pointer(folder, 'latest_formal_' + version + '.json', str(target.relative_to(folder)))
     return result
 
 

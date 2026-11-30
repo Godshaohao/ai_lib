@@ -105,8 +105,18 @@ def render_check_html_report(data: dict) -> str:
     for c in data.get('checks') or []:
         c_res = str(c.get('result') or c.get('status') or 'INCONCLUSIVE')
         c_detail = str(c.get('detail') or c.get('message') or c.get('summary') or '')
-        scope_files = ', '.join(str(x) for x in (c.get('scope_file_keys') or []))
-        detail_html = escape(c_detail) + (f'<div class="sub mono">{escape(scope_files)}</div>' if scope_files else '')
+        scope_files = ', '.join(str(x) for x in (c.get('scope_file_keys') or [])[:8])
+        findings_list = c.get('findings') or []
+        findings_html = ''
+        if findings_list:
+            f_bits = [
+                f'<li><span class="mono">{escape(str(f.get("object_name") or ""))}</span> '
+                f'({escape(str(f.get("diff_type") or ""))}): {escape(str(f.get("detail") or ""))}</li>'
+                for f in findings_list[:10]
+            ]
+            more_f = f'<li class="sub">… 其余 {len(findings_list) - 10} 项见 Excel / JSON</li>' if len(findings_list) > 10 else ''
+            findings_html = f'<ul style="margin:6px 0 0 16px;padding:0;font-size:12px">{"".join(f_bits)}{more_f}</ul>'
+        detail_html = escape(c_detail) + findings_html + (f'<div class="sub mono">{escape(scope_files)}</div>' if scope_files else '')
         rule_rows.append(
             f'<tr>'
             f'<td class="mono"><strong>{escape(str(c.get("check_id") or ""))}</strong></td>'
@@ -152,6 +162,40 @@ def render_check_html_report(data: dict) -> str:
     if skipped:
         policy_notes.append(f'<strong>跳过解析视图：</strong><span class="mono">{escape(", ".join(skipped))}</span>')
 
+    fa = data.get('formal_alignment') if isinstance(data.get('formal_alignment'), dict) else None
+    formal_align_html = ''
+    if fa and fa.get('status') not in (None, 'NO_FORMAL'):
+        fc = fa.get('counts') or {}
+        align_rows = []
+        for item in [*(fa.get('drifted_items') or []), *(fa.get('missing_in_nl_items') or []), *(fa.get('extra_in_nl_items') or []), *(fa.get('unverified_items') or [])][:80]:
+            align_rows.append(
+                f'<tr>'
+                f'<td><span class="chip">{escape(str(item.get("view") or ""))}</span></td>'
+                f'<td class="mono">{escape(str(item.get("path") or ""))}</td>'
+                f'<td>{_tag(str(item.get("relation") or ""), "tag-partial")}</td>'
+                f'<td class="mono">{escape(str(item.get("effective_version") or "—"))}</td>'
+                f'<td class="mono">{escape(str(item.get("formal_version") or "—"))}</td>'
+                f'</tr>'
+            )
+        align_table = (
+            '<table><thead><tr><th style="width:96px">View</th><th>相对路径</th><th style="width:140px">对齐关系</th><th style="width:160px">有效版来源</th><th style="width:160px">Formal 来源</th></tr></thead>'
+            f'<tbody>{"".join(align_rows)}</tbody></table>'
+            if align_rows
+            else '<div class="card-b"><span class="sub">当前有效版本全部成员与 Formal NL 快照完全一致。</span></div>'
+        )
+        formal_align_html = (
+            f'<div class="card">'
+            f'<div class="card-h"><h2>Formal NL 对齐核验（独立于文件质量结论）</h2>'
+            f'<div>{_tag(str(fa.get("status_text") or ""), str(fa.get("status_cls") or "tag-inherited"))}</div></div>'
+            f'<div class="card-b"><div class="sub num">对照阶段 <strong class="mono">{escape(str(fa.get("nl_version") or ""))}</strong>'
+            f'（快照 <span class="mono">{escape(str(fa.get("snapshot_id") or ""))}</span>） · '
+            f'一致 <strong>{fc.get("aligned", 0)}</strong> · 漂移 <strong>{fc.get("drifted", 0)}</strong> · '
+            f'NL 缺链 <strong>{fc.get("missing_in_nl", 0)}</strong> · NL 多出 <strong>{fc.get("extra_in_nl", 0)}</strong>'
+            f'<br>{escape(str(fa.get("note") or ""))}</div></div>'
+            f'{align_table}'
+            f'</div>'
+        )
+
     return f"""<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -193,6 +237,8 @@ def render_check_html_report(data: dict) -> str:
       <tbody>{''.join(rule_rows) or '<tr><td colspan="4" class="sub">暂无规则检查记录</td></tr>'}</tbody>
     </table>
   </div>
+
+  {formal_align_html}
 
   <div class="card">
     <div class="card-h"><h2>文件变更与内容比对</h2><span id="f-cnt" class="sub num">共 {len(file_trs)} 个文件</span></div>
@@ -292,6 +338,115 @@ def render_overall_html_report(data: dict) -> str:
   </div>
 
   <div class="foot">AI LIB 库质量工作台 · 自包含离线 HTML 汇总报告（基于已归档 JSON 渲染，无外部依赖）</div>
+</div>
+</body>
+</html>"""
+
+
+def render_formal_check_html_report(data: dict) -> str:
+    """Render a self-contained offline HTML report from `build_formal_check_view()` data."""
+    report = data['report']
+    vendor = data['vendor']
+    library = data['library']
+    nl_ver = report.get('nl_version') or ''
+    snap_id = report.get('snapshot_id') or ''
+    base_snap = report.get('baseline_snapshot_id')
+    quality = data['quality']
+    fhealth = data.get('formal_health') or {}
+    parse_counts = data.get('parse_counts') or {}
+    file_rows = data.get('file_rows') or []
+    summ = report.get('summary') or {}
+
+    rule_rows = []
+    for c in data.get('checks') or []:
+        c_res = str(c.get('result') or 'INCONCLUSIVE')
+        c_detail = str(c.get('detail') or '')
+        scope_files = ', '.join(str(x) for x in (c.get('scope_file_keys') or [])[:8])
+        findings_list = c.get('findings') or []
+        findings_html = ''
+        if findings_list:
+            f_bits = [
+                f'<li><span class="mono">{escape(str(f.get("object_name") or ""))}</span> '
+                f'({escape(str(f.get("diff_type") or ""))}): {escape(str(f.get("detail") or ""))}</li>'
+                for f in findings_list[:10]
+            ]
+            more_f = f'<li class="sub">… 其余 {len(findings_list) - 10} 项见 Excel / JSON</li>' if len(findings_list) > 10 else ''
+            findings_html = f'<ul style="margin:6px 0 0 16px;padding:0;font-size:12px">{"".join(f_bits)}{more_f}</ul>'
+        detail_html = escape(c_detail) + findings_html + (f'<div class="sub mono">{escape(scope_files)}</div>' if scope_files else '')
+        rule_rows.append(
+            f'<tr>'
+            f'<td class="mono"><strong>{escape(str(c.get("check_id") or ""))}</strong></td>'
+            f'<td>{_check_status_tag(c_res)}</td>'
+            f'<td>{detail_html or "—"}</td>'
+            f'<td class="mono">{escape(", ".join(r["name"] for r in (c.get("resolved_refs") or [])) or "—")}</td>'
+            f'</tr>'
+        )
+
+    file_trs = []
+    for r in file_rows:
+        p_cls = 'tag-accent' if r['parse_status'] == 'PARSED' else ('tag-failed' if r['parse_status'] == 'FAILED' else 'tag-inherited')
+        file_trs.append(
+            f'<tr>'
+            f'<td><span class="chip">{escape(r["view"])}</span></td>'
+            f'<td class="mono">{escape(r["path"])}<div class="sub mono">NL: {escape(r.get("link_path") or "—")}</div></td>'
+            f'<td class="mono">{escape(r.get("target_version") or "—")}</td>'
+            f'<td>{_tag(r["parse_status"], p_cls)}<div class="sub">{escape(r.get("parse_note") or "")}</div></td>'
+            f'</tr>'
+        )
+
+    obs_st = str(fhealth.get('observation_status') or 'NO_OBSERVATION')
+    obs_cls = 'tag-failed' if obs_st == 'PARTIAL' else ('tag-new' if obs_st == 'COMPLETE' else 'tag-inherited')
+    return f"""<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Formal NL 质量体检报告 · {escape(library)} · {escape(nl_ver)}</title>
+<style>{_OFFLINE_CSS}</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="head">
+    <div>
+      <div class="eyebrow">AI LIB Formal NL 快照离线体检报告 · {escape(vendor)} / {escape(library)}</div>
+      <h1><span class="mono">{escape(nl_ver)}</span> <span class="sub">({escape(f'对比 {base_snap}' if base_snap else '单快照静态体检 · 无跨版 Diff')})</span></h1>
+      <p class="sub num">快照 <span class="mono">{escape(snap_id)}</span> · 执行时间 {escape(str(report.get('run_at') or '')[:19].replace('T', ' '))} UTC · 批次号 <span class="mono">{escape(str(report.get('run_id') or ''))}</span></p>
+    </div>
+    <div>{_tag(quality['text'], quality['cls'])}</div>
+  </div>
+
+  <div class="kpis num">
+    <div class="kpi"><div class="kpi-lbl">L1 链接观察完整度</div><div class="kpi-val">{_tag(obs_st, obs_cls)}</div><div class="kpi-sub">全区异常 {int(fhealth.get('unresolved_count', 0))} · NL_ONLY {int(fhealth.get('nl_only_count', 0))}</div></div>
+    <div class="kpi"><div class="kpi-lbl">快照文件解析覆盖</div><div class="kpi-val">{parse_counts.get('PARSED', 0)} / {len(file_rows)}</div><div class="kpi-sub">未检查 {parse_counts.get('NOT_CHECKED', 0)} · 失败 {parse_counts.get('FAILED', 0)}</div></div>
+    <div class="kpi"><div class="kpi-lbl">快照内多链冲突</div><div class="kpi-val">{int(fhealth.get('link_conflict_count', 0))}</div><div class="kpi-sub">同逻辑路径冲突数</div></div>
+    <div class="kpi"><div class="kpi-lbl">规则检查结论</div><div class="kpi-val">{summ.get('failed_checks', 0)} 失败 · {summ.get('inconclusive_checks', 0)} 无结论</div><div class="kpi-sub">共 {len(data.get('checks') or [])} 条规则结论</div></div>
+  </div>
+
+  <div class="card">
+    <div class="card-h"><h2>健康度与边界声明</h2></div>
+    <div class="card-b">
+      <div class="sub"><strong>Formal 健康度：</strong>{escape(str(fhealth.get('note') or ''))}<br>
+      <strong>检查范围：</strong>{escape(str(report.get('note') or ''))}</div>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-h"><h2>规则检查结论</h2><span class="sub num">共 {len(rule_rows)} 条</span></div>
+    <table>
+      <thead><tr><th style="width:240px">规则标识</th><th style="width:140px">状态</th><th>结论说明</th><th style="width:220px">关联证据</th></tr></thead>
+      <tbody>{''.join(rule_rows) or '<tr><td colspan="4" class="sub">暂无规则检查记录</td></tr>'}</tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <div class="card-h"><h2>Formal NL 快照成员清单</h2><span class="sub num">共 {len(file_trs)} 个文件</span></div>
+    <table>
+      <thead><tr><th style="width:96px">View</th><th>RAW 相对路径 / NL 软链路径</th><th style="width:180px">指向 RAW 版本</th><th style="width:220px">解析状态</th></tr></thead>
+      <tbody>{''.join(file_trs)}</tbody>
+    </table>
+  </div>
+
+  <div class="foot">AI LIB 库质量工作台 · Formal NL 离线体检报告（独立于有效版本与人工采纳）</div>
 </div>
 </body>
 </html>"""

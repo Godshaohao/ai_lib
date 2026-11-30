@@ -1,0 +1,167 @@
+{% if pvt_inventory and pvt_inventory.has_timing_views %}
+{% set _ps = pvt_inventory.summary %}
+{% set _pf = pvt_inventory.facets %}
+{% set _show_ctx_col = (_pf.contexts|length > 1) %}
+{% set _pvt_paged = (pvt_inventory.rows|length > 60) %}
+{% set _pvt_page_size = 20 %}
+{% set _pvt_pages = ((pvt_inventory.rows|length + _pvt_page_size - 1) // _pvt_page_size) if _pvt_paged else 1 %}
+{% set _pvt_rows = pvt_inventory.rows[:_pvt_page_size] if _pvt_paged else pvt_inventory.rows %}
+<section class="card scroll-anchor" id="pvt-inventory-section" aria-label="PVT / Corner 统计表">
+  <div class="card-head">
+    <div>
+      <h2>PVT / Corner 统计表</h2>
+      <p class="num">
+        共 <strong>{{ _ps.total_corners }}</strong> 个 Corner
+        · .lib <strong>{{ _ps.lib_files }}</strong>
+        · .db <strong>{{ _ps.db_files }}</strong>
+        {% if _ps.paired_corners %}· LIB+DB 配对 <strong class="stat-ok">{{ _ps.paired_corners }}</strong>{% endif %}
+        {% if _ps.process_count or _ps.voltage_count or _ps.temperature_count %}
+        · 覆盖 {{ _ps.process_count }} 种工艺 / {{ _ps.voltage_count }} 种电压 / {{ _ps.temperature_count }} 种温度
+        {% endif %}
+      </p>
+    </div>
+    <span class="muted text-xs">纯清单统计 · 不读磁盘</span>
+  </div>
+
+  <div class="toolbar toolbar-compact" id="pvt-filter-toolbar">
+    <div class="toolbar-group" style="flex-wrap:wrap">
+      {% if _pf.processes|length > 1 %}
+      <div class="filter-chip-group" id="pvt-proc-chips" role="group" aria-label="按 Process 筛选">
+        <span class="filter-chip-label">P</span>
+        <button type="button" class="filter-chip active" aria-pressed="true" data-val="" onclick="setPvtChipFilter('proc','',this)">全部</button>
+        {% for item in _pf.processes %}
+        <button type="button" class="filter-chip" aria-pressed="false" data-val="{{ item.value }}" onclick="setPvtChipFilter('proc',{{ item.value|tojson|forceescape }},this)"><span translate="no">{{ item.value }}</span> <span class="num">{{ item.count }}</span></button>
+        {% endfor %}
+      </div>
+      {% endif %}
+
+      {% if _pf.temperatures|length > 1 %}
+      <div class="filter-chip-group" id="pvt-temp-chips" role="group" aria-label="按温度筛选">
+        <span class="filter-chip-label">T</span>
+        <button type="button" class="filter-chip active" aria-pressed="true" data-val="" onclick="setPvtChipFilter('temp','',this)">全部</button>
+        {% for item in _pf.temperatures %}
+        <button type="button" class="filter-chip" aria-pressed="false" data-val="{{ item.value }}" onclick="setPvtChipFilter('temp',{{ item.value|tojson|forceescape }},this)"><span translate="no">{{ item.value }}</span> <span class="num">{{ item.count }}</span></button>
+        {% endfor %}
+      </div>
+      {% endif %}
+
+      {% if _pf.voltages|length > 1 %}
+      <select id="pvt-volt-sel" class="ctrl-sm" aria-label="按电压筛选" onchange="applyPvtFilters()">
+        <option value="">全部电压 ({{ _pf.voltages|length }})</option>
+        {% for item in _pf.voltages %}
+        <option value="{{ item.value }}">{{ item.value }} ({{ item.count }})</option>
+        {% endfor %}
+      </select>
+      {% endif %}
+
+      {% if _pf.models|length > 1 %}
+      <select id="pvt-model-sel" class="ctrl-sm" aria-label="按时序模型筛选" onchange="applyPvtFilters()">
+        <option value="">全部模型 ({{ _pf.models|length }})</option>
+        {% for item in _pf.models %}
+        <option value="{{ item.value }}">{{ item.value }} ({{ item.count }})</option>
+        {% endfor %}
+      </select>
+      {% endif %}
+
+      {% if _show_ctx_col %}
+      <select id="pvt-ctx-sel" class="ctrl-sm" aria-label="按目录上下文筛选" onchange="applyPvtFilters()">
+        <option value="">全部目录 ({{ _pf.contexts|length }})</option>
+        {% for item in _pf.contexts %}
+        <option value="{{ item.value }}">{{ item.value }} ({{ item.count }})</option>
+        {% endfor %}
+      </select>
+      {% endif %}
+
+      {% set _pair_kinds = (1 if _pf.pair_statuses.BOTH else 0) + (1 if _pf.pair_statuses.LIB_ONLY else 0) + (1 if _pf.pair_statuses.DB_ONLY else 0) %}
+      {% if _pair_kinds > 1 %}
+      <select id="pvt-pair-sel" class="ctrl-sm" aria-label="按 .lib/.db 齐全状态筛选" onchange="applyPvtFilters()">
+        <option value="">全部 .lib/.db 状态</option>
+        {% if _pf.pair_statuses.BOTH %}<option value="BOTH">LIB + DB ({{ _pf.pair_statuses.BOTH }})</option>{% endif %}
+        {% if _pf.pair_statuses.LIB_ONLY %}<option value="LIB_ONLY">仅 .lib ({{ _pf.pair_statuses.LIB_ONLY }})</option>{% endif %}
+        {% if _pf.pair_statuses.DB_ONLY %}<option value="DB_ONLY">仅 .db ({{ _pf.pair_statuses.DB_ONLY }})</option>{% endif %}
+      </select>
+      {% endif %}
+    </div>
+
+    <div class="toolbar-group">
+      <div class="search-wrap">
+        <svg class="ico ico-sm search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input type="search" id="pvt-search" class="search-input ctrl-sm" aria-label="搜索 Corner、PVT 或路径" placeholder="搜索文件名、PVT 或目录…" autocomplete="off" spellcheck="false" oninput="applyPvtFilters()">
+      </div>
+      <div class="filter-feedback">
+        <span id="pvt-filter-count" class="muted text-xs num" aria-live="polite">{% if _pvt_paged %}第 1/{{ _pvt_pages }} 页 · 共 {{ _ps.total_corners }} 项{% else %}共 {{ _ps.total_corners }} 项{% endif %}</span>
+        <button type="button" id="pvt-filter-reset" class="ghost btn-xs" hidden onclick="resetPvtFilters()">重置</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="table-wrap scroll-box">
+    <table id="pvt-inventory-table" class="table-dense" aria-label="PVT 与 Corner 统计明细表"
+           data-server-paged="{{ '1' if _pvt_paged else '0' }}"
+           data-api-url="{{ url_for('api_pvt_inventory_get') }}"
+           data-vendor="{{ vendor }}"
+           data-library="{{ library }}"
+           data-ip="{{ business_ip or '' }}"
+           data-revision="{{ revision or '' }}"
+           data-show-ctx="{{ '1' if _show_ctx_col else '0' }}"
+           data-page="1"
+           data-pages="{{ _pvt_pages }}"
+           data-page-size="{{ _pvt_page_size }}"
+           data-total="{{ _ps.total_corners }}">
+      <thead>
+        <tr>
+          <th scope="col" class="w-90">Process</th>
+          <th scope="col" class="w-110">Voltage</th>
+          <th scope="col" class="w-80">Temp</th>
+          <th scope="col" class="w-120">模型 / 类型</th>
+          {% if _show_ctx_col %}<th scope="col" class="w-160">目录上下文</th>{% endif %}
+          <th scope="col" class="w-100">.lib / .db</th>
+          <th scope="col" class="col-path">Corner 文件 / 路径</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in _pvt_rows %}
+        <tr{% if not _pvt_paged %} data-proc="{{ row.process }}" data-volt="{{ row.voltage }}" data-temp="{{ row.temperature }}" data-models="{{ row.models|join(',') }}" data-ctx="{{ row.context }}" data-pair="{{ row.pair_status }}" data-text="{{ (row.stem ~ ' ' ~ row.lib_path ~ ' ' ~ row.db_path ~ ' ' ~ row.process ~ ' ' ~ row.voltage ~ ' ' ~ row.temperature ~ ' ' ~ row.context ~ ' ' ~ (row.models|join(' ')))|lower }}"{% endif %}>
+          <td class="nowrap">
+            {% if row.process != '未识别' %}
+            <span class="chip mono" translate="no">{{ row.process }}</span>
+            {% else %}
+            <span class="muted text-xs">未识别</span>
+            {% endif %}
+          </td>
+          <td class="mono num nowrap" translate="no">{{ row.voltage }}</td>
+          <td class="mono num nowrap" translate="no">{{ row.temperature }}</td>
+          <td class="nowrap">
+            {% if row.models %}
+              {% for m in row.models %}<span class="chip mono" translate="no">{{ m }}</span> {% endfor %}
+            {% else %}
+              <span class="muted text-xs">—</span>
+            {% endif %}
+          </td>
+          {% if _show_ctx_col %}
+          <td class="mono text-xs muted nowrap" translate="no" title="{{ row.context }}">{{ row.context }}</td>
+          {% endif %}
+          <td class="nowrap">
+            {% if row.pair_status == 'BOTH' %}
+              <span class="state-ok-quiet"><span class="dot" aria-hidden="true"></span>LIB + DB</span>
+            {% elif row.pair_status == 'LIB_ONLY' %}
+              <span class="state-quiet">仅 .lib</span>
+            {% else %}
+              <span class="tag tag-partial tag-sm">仅 .db</span>
+            {% endif %}
+          </td>
+          <td class="mono col-path" translate="no"><strong>{{ row.stem }}</strong>{% if row.lib_path %}<div class="sub-text mono">{{ row.lib_path }}</div>{% endif %}{% if row.db_path and row.db_path != row.lib_path %}<div class="sub-text mono">{{ row.db_path }}</div>{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <nav id="pvt-inventory-pager" class="toolbar toolbar-group" aria-label="PVT 统计表分页" {% if not _pvt_paged %}hidden{% endif %}>
+    <span id="pvt-pager-info" class="muted num text-xs">第 1 / {{ _pvt_pages }} 页 · 每页 {{ _pvt_page_size }} 项（共 {{ _ps.total_corners }} 项）</span>
+    <div class="toolbar-group">
+      <button type="button" id="pvt-prev-btn" class="secondary btn-xs" onclick="stepPvtPage(-1)" disabled>上一页</button>
+      <button type="button" id="pvt-next-btn" class="secondary btn-xs" onclick="stepPvtPage(1)" {% if _pvt_pages <= 1 %}disabled{% endif %}>下一页</button>
+    </div>
+  </nav>
+</section>
+{% endif %}

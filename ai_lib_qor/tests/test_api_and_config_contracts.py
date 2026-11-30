@@ -318,6 +318,54 @@ class ApiAndConfigContractsTests(unittest.TestCase):
             self.assertGreaterEqual(direct_inv['matched'], 1)
             self.assertGreaterEqual(direct_idx['total'], 1)
 
+            # 6. Provenance metadata + param_schema in /api/v1/config & CRUD on /api/v1/corner-table
+            r_ws2 = client.get('/api/v1/config')
+            self.assertEqual(r_ws2.status_code, 200)
+            by_name = {p['name']: p for p in r_ws2.json['available_plugins']}
+            self.assertTrue(by_name['LEF_LIBERTY_PIN_MATCH']['param_schema'])
+            self.assertTrue(by_name['LIB_DB_PAIRING']['param_schema'])
+            self.assertTrue(by_name['LIBERTY_CORNER_COVERAGE']['param_schema'])
+
+            r_lib2 = client.get('/api/v1/config?vendor=V1&library=STD')
+            self.assertEqual(r_lib2.status_code, 200)
+            self.assertEqual(r_lib2.json['sources']['skip_parse_views'], 'library')
+            self.assertEqual(r_lib2.json['sources']['initial_delivery_tail'], 'library')
+            self.assertIn('inherited', r_lib2.json)
+            self.assertIn('plugin_param_sources', r_lib2.json)
+
+            r_ct_get = client.get('/api/v1/corner-table')
+            self.assertEqual(r_ct_get.status_code, 200)
+            self.assertFalse(r_ct_get.json['exists'])
+
+            # Invalid group reference rejected cleanly
+            r_ct_bad = client.post('/api/v1/corner-table', headers=headers, json={
+                'table': {
+                    'schema_version': 'corner_acceptance.v1',
+                    'groups': {'G1': ['ss+125c']},
+                    'ip_groups': {'STD': 'NON_EXISTENT_GROUP'},
+                },
+            })
+            self.assertEqual(r_ct_bad.status_code, 400)
+            self.assertIn('未定义的分组', r_ct_bad.json['error'])
+
+            # Valid corner table saves atomically and reloads cleanly
+            r_ct_ok = client.post('/api/v1/corner-table', headers=headers, json={
+                'table': {
+                    'schema_version': 'corner_acceptance.v1',
+                    'groups': {'G1': ['ss+125c', 'tt|typ+25c']},
+                    'ip_groups': {'STD': 'G1'},
+                },
+            })
+            self.assertEqual(r_ct_ok.status_code, 200)
+            self.assertTrue(r_ct_ok.json['exists'])
+            self.assertEqual(r_ct_ok.json['summary']['group_count'], 1)
+            self.assertEqual(r_ct_ok.json['summary']['ip_mapping_count'], 1)
+
+            r_lib3 = client.get('/api/v1/config?vendor=V1&library=STD')
+            self.assertTrue(r_lib3.json['corner_preview']['configured'])
+            self.assertIn(r_lib3.json['corner_preview']['status'], ('READY', 'MISSING'))
+            self.assertEqual(r_lib3.json['corner_preview']['matched_groups'], ['G1'])
+
 
 if __name__ == '__main__':
     unittest.main()

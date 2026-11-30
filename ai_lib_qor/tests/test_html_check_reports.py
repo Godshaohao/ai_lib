@@ -67,8 +67,8 @@ class HtmlCheckReportsTests(unittest.TestCase):
             self.assertIn('id="check-rules"', cv_html)
             self.assertIn('class="check-rule"', cv_html)
             self.assertIn('LEF/a.lef', cv_html)
-            self.assertIn('查看结构证据', cv_html)
-            self.assertIn('HTML 汇总', lib_html)
+            self.assertIn('查看解析明细', cv_html)
+            self.assertIn('汇总报告', lib_html)
             self.assertIn('导出离线 HTML', lib_html)
 
             # 2) Single-version offline HTML export is self-contained and complete
@@ -87,8 +87,8 @@ class HtmlCheckReportsTests(unittest.TestCase):
             self.assertIn('跨版本检查结果矩阵', ov_view_html)
             self.assertIn('rev_0001', ov_view_html)
             self.assertIn('rev_0002', ov_view_html)
-            self.assertIn('LEF_LIBERTY_PIN_MATCH: PASS', ov_view_html)
-            self.assertIn('已采纳', ov_view_html)
+            self.assertIn('LEF_LIBERTY_PIN_MATCH: 通过', ov_view_html)
+            self.assertIn('已签核', ov_view_html)
 
             # 4) Multi-version Overall offline HTML export is self-contained
             self.assertEqual(r_ov_html.status_code, 200)
@@ -105,9 +105,9 @@ class HtmlCheckReportsTests(unittest.TestCase):
             new_html = client.get('/path/check/view', query_string={
                 'vendor': 'V1', 'library': 'LIB_HTML', 'name': Path(new_run['check']).name,
             }).get_data(as_text=True)
-            self.assertIn('无结论 1', new_html)
+            self.assertIn('无法判定 1', new_html)
             self.assertIn('本条结论未关联文件', new_html)
-            self.assertIn('本条结论无结构证据', new_html)
+            self.assertIn('本条结论无解析明细', new_html)
 
             # 5) Single-library workbench keeps check-scope inside tab-checks, shows readable rev labels,
             #    exposes inline diff selector & embeds overall check dashboard directly inside TAB 2.
@@ -115,7 +115,7 @@ class HtmlCheckReportsTests(unittest.TestCase):
             self.assertIn('有效版 #2 (rev_0002)', lib_html)
             self.assertIn('id="check-target-rev"', lib_html)
             self.assertIn('id="check-baseline-rev"', lib_html)
-            self.assertIn('检查当前版本', lib_html)
+            self.assertIn('检查当前有效版', lib_html)
             self.assertIn('逐文件对比各自的上一交付', lib_html)
             self.assertIn('查最新版 rev_0002', lib_html)
             self.assertIn('id="inline-overall-dashboard"', lib_html)
@@ -156,8 +156,8 @@ class HtmlCheckReportsTests(unittest.TestCase):
             html = app.test_client().get('/path/library?vendor=V1&library=MULTI&ip=IP_A').get_data(as_text=True)
             self.assertIn('id="inline-overall-dashboard"', html)
             self.assertIn('id="inline-all-ips-dashboard"', html)
-            self.assertIn('本库全部业务 IP 有效版本核查总览', html)
-            self.assertIn('一键核查待检 IP 最新版', html)
+            self.assertIn('本库全部业务 IP 有效版本检查总览', html)
+            self.assertIn('批量检查待检 IP', html)
             self.assertIn('IP_A', html)
             self.assertIn('IP_B', html)
 

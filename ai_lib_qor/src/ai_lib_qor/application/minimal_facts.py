@@ -82,13 +82,12 @@ def build_facts(
         before, digest = _precomputed_stamp
         if _stat_key(real) != before:
             raise ValueError('读取 RAW 文件时发生变化')
+        payload = parsers.parse_file_payload(real, view, allow_pg=True)
     else:
         before = _stat_key(real)
-        digest = parsers._file_digest(real)
-        if _stat_key(real) != before:
-            raise ValueError('读取 RAW 文件时发生变化')
-
-    payload = parsers.parse_file_payload(real, view, allow_pg=True)
+        digest_box = {}
+        payload = parsers.parse_file_payload(real, view, allow_pg=True, digest_out=digest_box)
+        digest = digest_box.get('sha256') or parsers._file_digest(real)
     if _stat_key(real) != before:
         raise ValueError('解析期间 RAW 文件发生变化')
     # Only re-hash after parsing if the file was created within the 50ms racy clock window;

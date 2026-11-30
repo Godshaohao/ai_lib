@@ -50,21 +50,23 @@ class SequenceOrganizerTests(unittest.TestCase):
             refresh_all(work)
 
             # 1) Read-only state check (strictly zero os.walk)
+            # Note: 20261008_IP_A_IP_B_mix has neutral LEF/mix.lef -> SHARED into BOTH IP_A & IP_B via file-level mixed split!
             with patch('os.walk', side_effect=AssertionError('只读编排状态不得扫描外部 RAW')):
                 st = get_organizer_state(work, 'V1', 'MULTI')
             self.assertEqual(st['mode'], 'multi_track')
-            self.assertEqual([x['version'] for x in st['tracks']['IP_A']], ['20261001_IP_A_v1', '20261005_IP_A_v2'])
-            self.assertEqual([x['version'] for x in st['tracks']['IP_B']], ['20261002_IP_B_v1'])
+            self.assertEqual([x['version'] for x in st['tracks']['IP_A']], ['20261001_IP_A_v1', '20261005_IP_A_v2', '20261008_IP_A_IP_B_mix'])
+            self.assertEqual([x['version'] for x in st['tracks']['IP_B']], ['20261002_IP_B_v1', '20261008_IP_A_IP_B_mix'])
+            self.assertTrue(st['tracks']['IP_A'][-1]['is_mixed'])
             self.assertEqual(
                 {x['version']: x['review_kind'] for x in st['needs_review']},
-                {'20261008_IP_A_IP_B_mix': 'CONFLICT', '20261009_misc_notes': 'UNASSIGNED'},
+                {'20261009_misc_notes': 'UNASSIGNED'},
             )
 
-            # 2) Incremental assignment: assign conflict -> IP_B, exclude unassigned -> NO rebuild needed!
+            # 2) Incremental assignment: keep mixed version on both tracks, exclude unassigned -> NO rebuild needed!
             res1 = apply_sequence_plan(
                 work, 'V1', 'MULTI',
                 tracks={
-                    'IP_A': ['20261001_IP_A_v1', '20261005_IP_A_v2'],
+                    'IP_A': ['20261001_IP_A_v1', '20261005_IP_A_v2', '20261008_IP_A_IP_B_mix'],
                     'IP_B': ['20261002_IP_B_v1', '20261008_IP_A_IP_B_mix'],
                 },
                 excluded=['20261009_misc_notes'],

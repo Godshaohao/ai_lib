@@ -72,10 +72,25 @@ def _render_overview(sheet, pal, spec):
     sheet.merge_range(r, 0, r, 3, '二、覆盖范围与关键指标', pal['section'])
     r = _write_kv_block(sheet, pal, r + 1, spec['kpi_cards'], widths)
 
+    rule_rows = spec.get('rule_summary_rows') or []
+    if rule_rows:
+        sheet.set_row(r, 8)
+        r += 1
+        sheet.set_row(r, 23)
+        sheet.merge_range(r, 0, r, 3, '三、按规则检查结论一览（按严重度置顶）', pal['section'])
+        r, _ = write_data_table(
+            sheet, pal, r + 1,
+            spec['rule_summary_headers'], rule_rows,
+            col_specs=spec['rule_summary_col_specs'],
+            autofilter=False, set_widths=False, existing_widths=widths,
+        )
+
+    sec_dir = '四、工作表目录导航（点击表名直达；记录数为动态公式）' if rule_rows else '三、工作表目录导航（点击表名直达；记录数为动态公式）'
+    sec_bnd = '五、证据边界与工程红线' if rule_rows else '四、证据边界与工程红线'
     sheet.set_row(r, 8)
     r += 1
     sheet.set_row(r, 23)
-    sheet.merge_range(r, 0, r, 3, '三、工作表目录导航（点击表名直达；记录数为动态公式）', pal['section'])
+    sheet.merge_range(r, 0, r, 3, sec_dir, pal['section'])
     r, _ = write_data_table(
         sheet, pal, r + 1,
         spec['directory_headers'], spec['directory_rows'],
@@ -86,7 +101,7 @@ def _render_overview(sheet, pal, spec):
     sheet.set_row(r, 8)
     r += 1
     sheet.set_row(r, 23)
-    sheet.merge_range(r, 0, r, 3, '四、证据边界与工程红线', pal['section'])
+    sheet.merge_range(r, 0, r, 3, sec_bnd, pal['section'])
     r += 1
     merged_span_w = widths[1] + widths[2] + widths[3]
     for label, text in spec['boundaries']:

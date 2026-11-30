@@ -1,11 +1,82 @@
 """Shared read-only QoR & FileFacts view models with pluggable View adapters."""
-from collections import Counter
+from collections import Counter, OrderedDict
 import json
+import os
 from pathlib import Path
+import threading
 
-from ai_lib_qor.application.minimal_checks import load_check_bundle
+from ai_lib_qor.application.facts_pool import load_check_bundle, resolve_check_file
 from ai_lib_qor.sources.layout import library_folder
-from ai_lib_qor.versions.store import validate
+from ai_lib_qor.versions.store import read_json, read_json_readonly, validate
+
+_CHECK_VIEW_CACHE_LOCK = threading.Lock()
+_CHECK_VIEW_CACHE: OrderedDict = OrderedDict()
+_CHECK_VIEW_CACHE_MAX = 32
+
+
+def _safe_stat_token(path: Path):
+    try:
+        st = os.stat(path, follow_symlinks=False)
+        return (st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino)
+    except OSError:
+        return None
+
+
+def _check_view_cache_key(work, vendor: str, library: str, check_filename: str):
+    """Exact stat fingerprint for `build_check_view` catching check, index, Excel & per-pool blob edits."""
+    folder = library_folder(work, vendor, library)
+    check_path = resolve_check_file(folder, check_filename)
+    check_stat = _safe_stat_token(check_path)
+    idx_path = folder / 'file_index.json'
+    idx_stat = _safe_stat_token(idx_path)
+    if check_stat is None or idx_stat is None:
+        return None
+    report = read_json_readonly(check_path, 'check_result_path')
+    excel_path = (
+        check_path.with_suffix('.xlsx')
+        if check_path.parent.name == 'log'
+        else folder / ('report_' + str(report.get('run_id') or '') + '.xlsx')
+    )
+    fe = report.get('facts_evidence') or {}
+    pool_rels = sorted({
+        ev['pool_file']
+        for ev in fe.values()
+        if isinstance(ev, dict) and ev.get('storage') == 'CONTENT_ADDRESSED_POOL' and isinstance(ev.get('pool_file'), str)
+    })
+    pool_stats = tuple((rel, _safe_stat_token(folder / rel)) for rel in pool_rels)
+    # Include legacy standalone facts stats when report references non-embedded facts
+    standalone_stats = ()
+    if not fe:
+        st_names = sorted({
+            Path(f['facts']).name
+            for f in (report.get('files') or ())
+            if isinstance(f, dict) and f.get('facts')
+        })
+        if st_names:
+            standalone_stats = tuple(
+                (n, _safe_stat_token(folder / 'log' / n), _safe_stat_token(folder / n))
+                for n in st_names[:128]
+            )
+    part_stat = None
+    if report.get('business_ip'):
+        part_stat = (
+            _safe_stat_token(folder / 'ip_partition.json'),
+            _safe_stat_token(Path(work).resolve() / f'ip_partition_{library}.json'),
+        )
+    return (
+        str(folder.resolve()),
+        check_filename,
+        check_stat,
+        idx_stat,
+        _safe_stat_token(folder / '.file_index_manifest.json'),
+        _safe_stat_token(folder / 'delivery'),
+        _safe_stat_token(folder / 'formal'),
+        _safe_stat_token(folder / 'effective'),
+        _safe_stat_token(excel_path),
+        pool_stats,
+        standalone_stats,
+        part_stat,
+    )
 
 
 def _text(value):
@@ -316,7 +387,11 @@ def load_fact_object(work, vendor, library, *, name=None, check=None, ref=None, 
     folder = library_folder(work, vendor, library)
     if check and ref:
         if bundle is None:
-            bundle = load_check_bundle(work, vendor, library, check)
+            if str(check).startswith('formal_check_'):
+                from ai_lib_qor.application.formal_checks import load_formal_check_bundle
+                bundle = load_formal_check_bundle(work, vendor, library, check)
+            else:
+                bundle = load_check_bundle(work, vendor, library, check)
         fact = bundle['facts'].get(ref) or bundle['facts'].get(Path(ref).name)
         if not fact:
             raise ValueError('指定的 FileFacts 证据不可用或不在本次检查记录中')
@@ -329,16 +404,27 @@ def load_fact_object(work, vendor, library, *, name=None, check=None, ref=None, 
                 continue
             path = base / name
             if path.is_file() and not path.is_symlink() and path.resolve().is_relative_to(folder.resolve()):
-                data = json.loads(path.read_text(encoding='utf-8'))
-                validate(data, 'file_facts_path')
+                data = read_json(path, 'file_facts_path')
                 return data, path.name, path
         raise ValueError('FileFacts 文件不存在')
     raise ValueError('必须指定事实文件名或检查结果引用')
 
 
-def build_check_view(work, vendor, library, check_filename):
+def build_check_view(work, vendor, library, check_filename, *, live_index=None):
     """Unified read-only single-revision comparison & QoR view combining FileIndex + CheckResult."""
-    bundle = load_check_bundle(work, vendor, library, check_filename)
+    cache_key = None
+    try:
+        cache_key = _check_view_cache_key(work, vendor, library, check_filename)
+    except (OSError, ValueError, TypeError, KeyError):
+        cache_key = None
+    if cache_key is not None:
+        with _CHECK_VIEW_CACHE_LOCK:
+            cached = _CHECK_VIEW_CACHE.get(cache_key)
+            if cached is not None:
+                _CHECK_VIEW_CACHE.move_to_end(cache_key)
+                return cached
+
+    bundle = load_check_bundle(work, vendor, library, check_filename, live_index=live_index, hydrate_facts=False)
     report = bundle['report']
     index = bundle['index']
     facts_map = bundle['facts']
@@ -492,7 +578,10 @@ def build_check_view(work, vendor, library, check_filename):
         or r['source_status'] in ('NEW', 'UPDATED', 'REMOVED')
     ]
 
-    return {
+    from ai_lib_qor.application.formal_health import evaluate_formal_alignment
+    formal_alignment = evaluate_formal_alignment(index, revision, max_items=100)
+
+    result = {
         'vendor': vendor,
         'library': library,
         'business_ip': report.get('business_ip'),
@@ -503,11 +592,171 @@ def build_check_view(work, vendor, library, check_filename):
         'excel_cached': excel_cached,
         'report': report,
         'quality': {'code': q_code, 'cls': q_cls, 'text': q_text},
+        'formal_alignment': formal_alignment,
         'unavailable_facts': bundle['unavailable_facts'],
         'source_counts': dict(source_counts),
         'parse_counts': dict(parse_counts),
         'view_coverage': view_coverage,
         'focus_files': focus_files,
+        'file_rows': file_rows,
+        'checks': checks_out,
+        'changes': report.get('changes', []),
+        'partial_comparisons': report.get('partial_comparisons', []),
+        'views_present': sorted({r['view'] for r in file_rows}),
+    }
+    if cache_key is not None:
+        with _CHECK_VIEW_CACHE_LOCK:
+            _CHECK_VIEW_CACHE[cache_key] = result
+            _CHECK_VIEW_CACHE.move_to_end(cache_key)
+            while len(_CHECK_VIEW_CACHE) > _CHECK_VIEW_CACHE_MAX:
+                _CHECK_VIEW_CACHE.popitem(last=False)
+    return result
+
+
+def build_formal_check_view(work, vendor: str, library: str, check_filename: str, *, live_index=None) -> dict:
+    """Shared read-only view model for a saved `log/formal_check_*.json` Formal NL snapshot check."""
+    from ai_lib_qor.application.formal_checks import load_formal_check_bundle
+    from ai_lib_qor.checks.path_plugins import PATH_CHECK_PLUGIN_META, evaluate_check_verdict
+
+    bundle = load_formal_check_bundle(work, vendor, library, check_filename, live_index=live_index, hydrate_facts=False)
+    report = bundle['report']
+    facts_map = bundle['facts']
+    comp_by_key = {(c['view'], c['path']): c for c in report.get('comparisons', [])}
+    partial_by_key = {(c['view'], c['path']): c for c in report.get('partial_comparisons', [])}
+
+    file_rows = []
+    parse_counts = Counter()
+    for finfo in report.get('files', []):
+        view = finfo['view']
+        path = finfo['path']
+        p_status = finfo.get('status') or 'NOT_CHECKED'
+        parse_counts[p_status] += 1
+        comp = comp_by_key.get((view, path))
+        pcomp = partial_by_key.get((view, path))
+        if comp:
+            content_status = comp['content_status']
+            compare_refs = comp.get('facts_refs') or []
+        elif pcomp:
+            content_status = 'PARTIAL_DIFF' if pcomp.get('differences') else 'PARTIAL_MATCH'
+            compare_refs = pcomp.get('facts_refs') or []
+        else:
+            content_status = 'NOT_COMPARED'
+            compare_refs = []
+        fact_ref = Path(finfo['facts']).name if finfo.get('facts') else None
+        has_fact = bool(fact_ref and (fact_ref in facts_map or finfo.get('facts') in facts_map))
+        can_compare = len(compare_refs) == 2 and all(
+            (r in facts_map or Path(r).name in facts_map) for r in compare_refs
+        )
+        file_rows.append({
+            'view': view,
+            'path': path,
+            'link_path': finfo.get('link_path') or '',
+            'source_status': 'CURRENT',
+            'baseline_version': comp.get('baseline_version', '') if comp else (pcomp.get('baseline_version', '') if pcomp else ''),
+            'target_version': finfo.get('version') or '',
+            'parse_status': p_status,
+            'parse_note': finfo.get('note') or '',
+            'content_status': content_status,
+            'fact_ref': fact_ref if has_fact else None,
+            'compare_old': Path(compare_refs[0]).name if can_compare else None,
+            'compare_new': Path(compare_refs[1]).name if can_compare else None,
+        })
+
+    verdict = evaluate_check_verdict(report)
+    facts_ev = report.get('facts_evidence') if isinstance(report.get('facts_evidence'), dict) else {}
+    checks_out = []
+    for c in report.get('checks', []):
+        refs = []
+        for r in (c.get('facts_refs') or []):
+            rname = Path(r).name
+            fobj = facts_map.get(r) or facts_map.get(rname)
+            ev_meta = facts_ev.get(r) or facts_ev.get(rname) or {}
+            src_info = (fobj.get('source') if isinstance(fobj, dict) else None) or (ev_meta.get('source') if isinstance(ev_meta, dict) else None) or {}
+            src_rel = src_info.get('relative_path') or ''
+            src_view = (fobj.get('view') if isinstance(fobj, dict) else None) or (ev_meta.get('view') if isinstance(ev_meta, dict) else None) or ''
+            src_ver = src_info.get('version') or ''
+            if src_rel:
+                base_name = Path(src_rel).name
+                label = f'{base_name} ({src_view})' if src_view else base_name
+                if src_ver:
+                    label = f'{label} · {src_ver}'
+            else:
+                label = rname
+            refs.append({
+                'name': rname,
+                'label': label,
+                'available': (r in facts_map or rname in facts_map),
+            })
+        meta = PATH_CHECK_PLUGIN_META.get(c['check_id'], {})
+        description = meta.get('description') or ('Formal 快照同路径多链接冲突检查' if c['check_id'] == 'FORMAL_SNAPSHOT_LINK_CONFLICT' else c['check_id'])
+        category = meta.get('category') or ('MANIFEST' if c.get('coverage') == 'MANIFEST' else 'FACTS')
+        checks_out.append({**c, 'description': description, 'category': category, 'resolved_refs': refs})
+
+    tooling = report.get('tooling') if isinstance(report.get('tooling'), dict) else {}
+    skipped_set = {str(v).upper() for v in (tooling.get('skipped_views') or [])}
+    vc_map: dict[str, dict] = {}
+    for row in file_rows:
+        vk = row['view']
+        b = vc_map.setdefault(vk, {
+            'view': vk,
+            'total': 0,
+            'parsed': 0,
+            'failed': 0,
+            'not_checked': 0,
+            'diff_count': 0,
+            'is_skipped_policy': vk.upper() in skipped_set,
+        })
+        b['total'] += 1
+        if row['parse_status'] == 'PARSED':
+            b['parsed'] += 1
+        elif row['parse_status'] == 'FAILED':
+            b['failed'] += 1
+        else:
+            b['not_checked'] += 1
+        if row['content_status'] in ('CURRENT_CONTENT_DIFF', 'PARTIAL_DIFF'):
+            b['diff_count'] += 1
+    view_coverage = []
+    for vk in sorted(vc_map):
+        b = vc_map[vk]
+        tot = b['total'] or 1
+        b['parsed_pct'] = round(b['parsed'] * 100.0 / tot, 1)
+        b['failed_pct'] = round(b['failed'] * 100.0 / tot, 1)
+        view_coverage.append(b)
+
+    excel_path = bundle['check_path'].with_suffix('.xlsx')
+    excel_cached = excel_path.is_file() and not excel_path.is_symlink()
+    formal_alignment = None
+    b_idx = bundle.get('index')
+    if isinstance(b_idx, dict) and b_idx.get('revisions'):
+        from ai_lib_qor.application.formal_health import evaluate_formal_alignment
+        latest_rev = b_idx['revisions'][-1]
+        obs_st = (report.get('formal_health') or {}).get('observation_status')
+        formal_alignment = evaluate_formal_alignment(
+            b_idx,
+            latest_rev,
+            nl_version=report.get('nl_version'),
+            observation_status=obs_st if obs_st in ('COMPLETE', 'PARTIAL') else None,
+            max_items=50,
+        )
+    return {
+        'target_kind': 'FORMAL_SNAPSHOT',
+        'vendor': vendor,
+        'library': library,
+        'business_ip': report.get('business_ip'),
+        'ip_type': report.get('ip_type'),
+        'nl_version': report['nl_version'],
+        'snapshot_id': report['snapshot_id'],
+        'baseline_snapshot_id': report.get('baseline_snapshot_id'),
+        'check_name': bundle['check_path'].name,
+        'excel_name': excel_path.name,
+        'excel_cached': excel_cached,
+        'report': report,
+        'quality': {'code': verdict['code'], 'cls': verdict['cls'], 'text': verdict['text']},
+        'formal_health': report.get('formal_health') or {},
+        'formal_alignment': formal_alignment,
+        'unavailable_facts': bundle['unavailable_facts'],
+        'parse_counts': dict(parse_counts),
+        'view_coverage': view_coverage,
         'file_rows': file_rows,
         'checks': checks_out,
         'changes': report.get('changes', []),
@@ -553,6 +802,7 @@ def build_overall_view(work, vendor: str, library: str, name: str) -> dict:
         'pass_count': 0,
         'fail_count': 0,
         'partial_count': 0,
+        'corrupt_count': 0,
         'failed_checks_total': 0,
         'content_diff_files_total': 0,
     }
@@ -567,11 +817,13 @@ def build_overall_view(work, vendor: str, library: str, name: str) -> dict:
             chk_path = alt if (alt.is_file() and not alt.is_symlink()) else None
 
         chk_doc = None
+        corrupt_reason = None
         if chk_path is not None:
             try:
-                chk_doc = json.loads(chk_path.read_text(encoding='utf-8'))
-            except (OSError, ValueError):
+                chk_doc = read_json_readonly(chk_path, 'check_result_path')
+            except (OSError, ValueError) as exc:
                 chk_doc = None
+                corrupt_reason = str(exc)
 
         if isinstance(chk_doc, dict):
             verdict = evaluate_check_verdict(chk_doc)
@@ -593,6 +845,7 @@ def build_overall_view(work, vendor: str, library: str, name: str) -> dict:
                 'check_name': chk_path.name if chk_path else None,
                 'excel_name': chk_path.with_suffix('.xlsx').name if (chk_path and chk_path.with_suffix('.xlsx').is_file()) else None,
                 'quality': {'code': verdict['code'], 'cls': verdict['cls'], 'text': verdict['text']},
+                'is_corrupt': False,
                 'is_accepted': bool(accepted_rev and rev == accepted_rev),
                 'total_files': len(files),
                 'parsed_files': parsed_cnt,
@@ -605,6 +858,35 @@ def build_overall_view(work, vendor: str, library: str, name: str) -> dict:
                 'checks': checks_list,
                 'skipped_views': list(tooling.get('skipped_views') or []),
                 'note': chk_doc.get('note') or '',
+            }
+        elif corrupt_reason is not None:
+            row = {
+                'revision': rev,
+                'baseline': None,
+                'run_id': entry.get('run_id') or '',
+                'run_at': '',
+                'state': 'CORRUPT',
+                'check_name': None,
+                'excel_name': None,
+                'quality': {
+                    'code': 'CORRUPT',
+                    'cls': 'tag-removed',
+                    'text': '记录损坏（已排除汇总）',
+                },
+                'is_corrupt': True,
+                'corrupt_reason': corrupt_reason,
+                'is_accepted': bool(accepted_rev and rev == accepted_rev),
+                'total_files': 0,
+                'parsed_files': 0,
+                'parsed_pct': 0.0,
+                'failed_files': 0,
+                'failed_checks': 0,
+                'inconclusive_checks': 0,
+                'diff_files': 0,
+                'changes_count': 0,
+                'checks': [],
+                'skipped_views': [],
+                'note': f'检查结果 Schema 校验失败，已标记损坏并退出有效汇总：{corrupt_reason}',
             }
         else:
             is_not_checked = (entry.get('state') == 'NOT_CHECKED' or not chk_rel)
@@ -621,6 +903,7 @@ def build_overall_view(work, vendor: str, library: str, name: str) -> dict:
                     'cls': 'tag-inherited',
                     'text': '未检查' if is_not_checked else '明细文件缺失',
                 },
+                'is_corrupt': False,
                 'is_accepted': bool(accepted_rev and rev == accepted_rev),
                 'total_files': 0,
                 'parsed_files': 0,
@@ -637,14 +920,17 @@ def build_overall_view(work, vendor: str, library: str, name: str) -> dict:
 
         totals['revisions'] += 1
         qcode = row['quality']['code']
-        if qcode == 'FAIL':
+        if qcode == 'CORRUPT':
+            totals['corrupt_count'] += 1
+        elif qcode == 'FAIL':
             totals['fail_count'] += 1
         elif qcode == 'SCOPE_PASS':
             totals['pass_count'] += 1
         else:
             totals['partial_count'] += 1
-        totals['failed_checks_total'] += row['failed_checks']
-        totals['content_diff_files_total'] += row['diff_files']
+        if qcode != 'CORRUPT':
+            totals['failed_checks_total'] += row['failed_checks']
+            totals['content_diff_files_total'] += row['diff_files']
         version_rows.append(row)
 
     return {

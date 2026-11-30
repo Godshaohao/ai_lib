@@ -13,10 +13,16 @@ import xlsxwriter
 from ai_lib_qor.application.minimal_effective import _norm_business_ip
 from ai_lib_qor.application.path_acceptance import acceptance_status
 from ai_lib_qor.application.path_query import PathDataQuery, build_track_index_view, find_latest_check
-from ai_lib_qor.checks.path_plugins import evaluate_check_verdict
+from ai_lib_qor.checks.path_plugins import PATH_CHECK_PLUGIN_META, evaluate_check_verdict
 from ai_lib_qor.sources.layout import library_folder, storage_dir
 from ai_lib_qor.versions.store import read_json_readonly
-from .excel_style import build_palette, configure_sheet_print, write_banner, write_data_table
+from .excel_style import (
+    build_palette,
+    configure_sheet_print,
+    short_rule_title_excel,
+    write_banner,
+    write_data_table,
+)
 
 
 _RUN_STATE_ZH = {
@@ -67,7 +73,7 @@ def _role_label(revision: str, latest_rev: str | None, accepted_rev: str | None)
 
 
 def _find_best_check_for_revision(work, vendor: str, library: str, revision: str, *, business_ip=None, prev_rev=None):
-    """Find the most recent saved check JSON for `revision` (prefers Mode A `__prev_file__`, then any saved check)."""
+    """Find the most recent Schema-valid saved check JSON for `revision` (prefers Mode A `__prev_file__`)."""
     for cand_base in ('__prev_file__', prev_rev, None):
         hit = find_latest_check(
             work, vendor, library,
@@ -79,10 +85,10 @@ def _find_best_check_for_revision(work, vendor: str, library: str, revision: str
             cp = Path(hit['check_path'])
             if cp.is_file() and not cp.is_symlink():
                 try:
-                    return cp, read_json_readonly(cp)
+                    return cp, read_json_readonly(cp, 'check_result_path')
                 except (OSError, ValueError):
                     continue
-    # Fallback: scan log dir directly for any check matching this revision (covers custom baseline runs)
+    # Fallback: scan log dir directly for any Schema-valid check matching this revision (covers custom baseline runs)
     folder = library_folder(work, vendor, library)
     log_dir = folder / 'log'
     if not log_dir.is_dir():
@@ -96,7 +102,7 @@ def _find_best_check_for_revision(work, vendor: str, library: str, revision: str
     )
     for cp in candidates:
         try:
-            doc = read_json_readonly(cp)
+            doc = read_json_readonly(cp, 'check_result_path')
             if doc.get('revision') == revision and doc.get('business_ip') == ip:
                 return cp, doc
         except (OSError, ValueError):
@@ -104,15 +110,20 @@ def _find_best_check_for_revision(work, vendor: str, library: str, revision: str
     return None, None
 
 
-def build_timeline_model(work, vendor: str, library: str, *, business_ip=None) -> dict:
+def build_timeline_model(work, vendor: str, library: str, *, business_ip=None, raw_index=None) -> dict:
     """Build shared horizontal timeline projection (revisions as columns) for both Web UI and Excel 2."""
     root = Path(work).resolve()
     folder = library_folder(root, vendor, library)
     ip = _norm_business_ip(business_ip)
-    raw_index = PathDataQuery(root).index(vendor, library)
+    if raw_index is None:
+        raw_index = PathDataQuery(root).index(vendor, library)
     ip_type = None
     if ip is not None:
-        index, ip_type, _ = build_track_index_view(folder, vendor, library, raw_index, ip)
+        if raw_index.get('business_ip') == ip:
+            index = raw_index
+            ip_type = raw_index.get('ip_type')
+        else:
+            index, ip_type, _ = build_track_index_view(folder, vendor, library, raw_index, ip)
     else:
         index = raw_index
 
@@ -144,6 +155,8 @@ def build_timeline_model(work, vendor: str, library: str, *, business_ip=None) -
     columns: list[dict] = []
     comp_by_rev: dict[str, dict[tuple[str, str], dict]] = {}
     check_rows_flat: list[list] = []
+    extra_rule_ids: list[str] = []
+    _core_rules = ('LIBERTY_CORNER_COVERAGE', 'LIB_DB_PAIRING', 'LEF_LIBERTY_PIN_MATCH')
 
     for idx_r, rev in enumerate(revisions):
         prev_rev = revisions[idx_r - 1] if idx_r > 0 else None
@@ -193,14 +206,20 @@ def build_timeline_model(work, vendor: str, library: str, *, business_ip=None) -
                 'check_name': cp.name if cp else None,
             }
             for c in checks:
+                cid = c.get('check_id', '')
+                if cid and cid not in _core_rules and cid not in extra_rule_ids:
+                    extra_rule_ids.append(cid)
+                meta = PATH_CHECK_PLUGIN_META.get(cid, {})
+                col['rule__' + cid] = _rule_status_summary(checks, cid)
                 check_rows_flat.append([
                     rev,
                     src_ver,
-                    c.get('check_id', ''),
+                    cid,
                     c.get('result', 'INCONCLUSIVE'),
                     c.get('coverage', 'UNKNOWN'),
                     '\n'.join(c.get('scope_file_keys') or []),
                     c.get('detail', ''),
+                    short_rule_title_excel(meta.get('description') or cid, cid),
                 ])
         else:
             comp_by_rev[rev] = {}
@@ -232,6 +251,10 @@ def build_timeline_model(work, vendor: str, library: str, *, business_ip=None) -
             }
         columns.append(col)
 
+    # Sort check rows by severity (FAIL -> INCONCLUSIVE -> PASS) then revision descending
+    _sev_ord = {'FAIL': 0, 'INCONCLUSIVE': 1, 'PASS': 2}
+    check_rows_flat.sort(key=lambda r: (_sev_ord.get(r[3], 1), r[0], r[2]))
+
     # Sheet 1 (horizontal metric rows: metrics x revisions)
     metric_defs = [
         ('版本角色 / 采纳状态', 'role'),
@@ -248,11 +271,17 @@ def build_timeline_model(work, vendor: str, library: str, *, business_ip=None) -
         ('Corner 完备性', 'corner_status'),
         ('.lib / .db 配对', 'lib_db_status'),
         ('LEF / Liberty Pin', 'pin_status'),
+    ]
+    for extra_id in extra_rule_ids:
+        emeta = PATH_CHECK_PLUGIN_META.get(extra_id, {})
+        elbl = short_rule_title_excel(emeta.get('description') or extra_id, extra_id)
+        metric_defs.append((elbl, 'rule__' + extra_id))
+    metric_defs.extend([
         ('检查时间 (UTC)', 'run_at'),
         ('Run ID', 'run_id'),
-    ]
+    ])
     metric_rows = [
-        {'label': label, 'key': key, 'values': [col[key] for col in columns]}
+        {'label': label, 'key': key, 'values': [col.get(key, '—' if col.get('checked') else '未检查') for col in columns]}
         for label, key in metric_defs
     ]
 
@@ -324,11 +353,11 @@ def render_timeline_excel(model: dict, output) -> Path:
     book.set_properties({'title': title, 'subject': '有效版本横向演进时间线（增量加列）'})
     pal = build_palette(book)
     try:
-        # Sheet 00: Version Timeline Matrix (metrics as rows, revisions as columns)
+        # Sheet 00: Version Timeline Matrix (semantic status coloring on revision columns!)
         sh0 = book.add_worksheet('00-版本演进时间线')
         headers0 = ['演进指标', *rev_headers]
-        specs0 = [{'kind': 'text', 'min_w': 20, 'max_w': 24}] + [
-            {'kind': 'center', 'min_w': 20, 'max_w': 28} for _ in rev_headers
+        specs0 = [{'kind': 'text', 'min_w': 22, 'max_w': 26}] + [
+            {'kind': 'status', 'min_w': 20, 'max_w': 28} for _ in rev_headers
         ]
         rows0 = [[m['label'], *m['values']] for m in model['metric_rows']]
         configure_sheet_print(sh0, header_row=3, tab_color='#1B365D')
@@ -362,9 +391,9 @@ def render_timeline_excel(model: dict, output) -> Path:
             autofilter=True, set_widths=True,
         )
 
-        # Sheet 02: Rule & Exception Log across revisions
+        # Sheet 02: Rule & Exception Log across revisions (severity-sorted + Chinese rule title)
         sh2 = book.add_worksheet('02-规则与异常流水')
-        headers2 = ['有效版本', '最新来源交付', '检查项 ID', '结果', '覆盖度', '涉及文件', '说明']
+        headers2 = ['有效版本', '最新来源交付', '检查项 ID', '结果', '覆盖度', '涉及文件', '说明', '规则名称']
         specs2 = [
             {'kind': 'center', 'min_w': 12, 'max_w': 14},
             {'kind': 'text', 'min_w': 20, 'max_w': 28},
@@ -373,6 +402,7 @@ def render_timeline_excel(model: dict, output) -> Path:
             {'kind': 'center', 'min_w': 12, 'max_w': 14},
             {'kind': 'text', 'min_w': 30, 'max_w': 48},
             {'kind': 'text', 'min_w': 36, 'max_w': 58},
+            {'kind': 'text', 'min_w': 20, 'max_w': 30},
         ]
         any_fail = any(r[3] == 'FAIL' for r in model['check_rows'])
         configure_sheet_print(sh2, header_row=3, freeze_row=4, tab_color='#DC2626' if any_fail else '#16A34A')

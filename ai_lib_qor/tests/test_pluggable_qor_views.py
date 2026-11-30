@@ -115,7 +115,7 @@ class PluggableQoRViewsTests(unittest.TestCase):
         check_path = Path(res['check'])
         self.assertTrue(check_path.is_file())
         data = json.loads(check_path.read_text(encoding='utf-8'))
-        self.assertEqual([c['check_id'] for c in data['checks']], ['CUSTOM_DEMO_RULE'])
+        self.assertEqual([c['check_id'] for c in data['checks']], ['LEF_MACRO_DIFF', 'CUSTOM_DEMO_RULE'])
         self.assertEqual(data['comparisons'][0]['content_status'], 'CURRENT_CONTENT_DIFF')
 
         # Render Excel later strictly from saved disk JSON (no re-parsing RAW)

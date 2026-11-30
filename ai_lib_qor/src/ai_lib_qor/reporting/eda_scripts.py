@@ -119,6 +119,9 @@ def render_eda_script(
     template: str = 'pt_check',
     business_ip: str | None = None,
     output_dir: str | None = None,
+    selected_db: list[str] | None = None,
+    selected_lef: list[str] | None = None,
+    selected_lib: list[str] | None = None,
     extra_vars: dict | None = None,
 ) -> dict:
     """Render an EDA `.csh` check script directly from saved EffectiveVersion members (zero RAW rescan)."""
@@ -153,15 +156,47 @@ def render_eda_script(
     for v in members_by_view:
         members_by_view[v].sort(key=lambda r: r['path'])
 
+    available_files = {
+        'DB': list(members_by_view.get('DB', [])),
+        'LEF': list(members_by_view.get('LEF', [])),
+        'LIBERTY': list(members_by_view.get('LIBERTY', [])),
+    }
+
+    def _filter_view(view_name: str, chosen: list[str] | None) -> list[dict]:
+        all_rows = members_by_view.get(view_name, [])
+        if chosen is None:
+            return list(all_rows)
+        allowed = {r['path'] for r in all_rows}
+        wanted = []
+        seen = set()
+        for raw_p in chosen:
+            p = str(raw_p).strip()
+            if not p or p in seen:
+                continue
+            if p not in allowed:
+                raise ValueError(f'所选 {view_name} 文件不属于当前有效版本 {revision}: {p}')
+            seen.add(p)
+            wanted.append(p)
+        wanted_set = set(wanted)
+        return [r for r in all_rows if r['path'] in wanted_set]
+
+    lef_files = _filter_view('LEF', selected_lef)
+    db_files = _filter_view('DB', selected_db)
+    lib_files = _filter_view('LIBERTY', selected_lib)
+    filtered_by_view = dict(members_by_view)
+    filtered_by_view['LEF'] = lef_files
+    filtered_by_view['DB'] = db_files
+    filtered_by_view['LIBERTY'] = lib_files
+
     ip_part = f'__{business_ip}' if business_ip else ''
     default_out_dir = f'./run_{resolved_name}_{library}{ip_part}_{revision}'
     out_dir_str = str(output_dir).strip() if output_dir else default_out_dir
     download_filename = f'{resolved_name}_{library}{ip_part}_{revision}.csh'
 
     counts = {
-        'LEF': len(members_by_view.get('LEF', [])),
-        'DB': len(members_by_view.get('DB', [])),
-        'LIBERTY': len(members_by_view.get('LIBERTY', [])),
+        'LEF': len(lef_files),
+        'DB': len(db_files),
+        'LIBERTY': len(lib_files),
         'VERILOG': len(members_by_view.get('VERILOG', [])),
         'GDS': len(members_by_view.get('GDS', [])),
         'CDL': len(members_by_view.get('CDL', [])),
@@ -170,9 +205,9 @@ def render_eda_script(
 
     warnings = []
     if resolved_name == 'pt_check' and counts['DB'] == 0:
-        warnings.append(f'当前有效版本 {revision} 尚未包含 .db 文件（共有 {counts["LIBERTY"]} 个 .lib），脚本中 db_files 为空，执行前需先补充 .db 或改用 read_lib。')
+        warnings.append(f'当前有效版本 {revision} 尚未选入 .db 文件（已选 {counts["LIBERTY"]} 个 .lib），脚本中 db_files 为空，执行前需先补充 .db 或改用 read_lib。')
     if resolved_name == 'innovus_check' and counts['LEF'] == 0:
-        warnings.append(f'当前有效版本 {revision} 尚未包含 .lef 文件，Innovus 物理检查前需确认 LEF 交付。')
+        warnings.append(f'当前有效版本 {revision} 尚未选入 .lef 文件，Innovus 物理检查前需确认 LEF 交付。')
 
     env = Environment(
         loader=FileSystemLoader(str(tpl_path.parent)),
@@ -193,10 +228,10 @@ def render_eda_script(
         'output_dir': out_dir_str,
         'deliveries_used': sorted(deliveries_used),
         'members': members,
-        'members_by_view': members_by_view,
-        'lef_files': members_by_view.get('LEF', []),
-        'db_files': members_by_view.get('DB', []),
-        'lib_files': members_by_view.get('LIBERTY', []),
+        'members_by_view': filtered_by_view,
+        'lef_files': lef_files,
+        'db_files': db_files,
+        'lib_files': lib_files,
         'verilog_files': members_by_view.get('VERILOG', []),
         'gds_files': members_by_view.get('GDS', []),
         'cdl_files': members_by_view.get('CDL', []),
@@ -219,6 +254,7 @@ def render_eda_script(
         'revision': revision,
         'output_dir': out_dir_str,
         'counts': counts,
+        'available_files': available_files,
         'deliveries_used': sorted(deliveries_used),
         'warnings': warnings,
         'content': content,

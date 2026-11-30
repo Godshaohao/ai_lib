@@ -22,7 +22,7 @@ class PathWorkbenchTests(unittest.TestCase):
   with self.client.session_transaction() as sess:self.csrf=sess['csrf']
 
  def test_three_levels_follow_real_saved_path_records(self):
-  first=self.client.get('/');self.assertEqual(first.status_code,200);self.assertIn('来源总览',first.get_data(as_text=True));self.assertIn('v',first.get_data(as_text=True))
+  first=self.client.get('/');self.assertEqual(first.status_code,200);self.assertIn('工作台总览',first.get_data(as_text=True));self.assertIn('v',first.get_data(as_text=True))
   second=self.client.get('/path/library',query_string={'vendor':'v','library':'lib'})
   self.assertEqual(second.status_code,200);self.assertIn('rev_0001',second.get_data(as_text=True))
   third=self.client.get('/path/index',query_string={'vendor':'v','library':'lib','view':'LEF'})

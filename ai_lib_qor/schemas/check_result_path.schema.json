@@ -543,6 +543,12 @@
             "type": "string",
             "minLength": 1
           }
+        },
+        "partition_digest": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

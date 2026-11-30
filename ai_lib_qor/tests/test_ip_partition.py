@@ -136,14 +136,18 @@ class TestIpPartitionAndMultiTrack(unittest.TestCase):
         self.assertEqual(res1['state'], 'NEEDS_REVIEW')
         self.assertTrue(res1['changed'])
         self.assertEqual(res1['tracks']['DDR5_PHY_LITE'], ['20261001_ddr5_phy_lite_r1'])
-        self.assertEqual(res1['tracks']['DDR5_PHY'], ['20261002_rel_a'])
-        self.assertEqual(res1['tracks']['PCIE5_PHY'], ['20261003_rel_b'])
+        # Mixed deliveries (20261004_ddr5_phy_pcie5_phy & 20261005_rel_c) are split at file level across BOTH tracks
+        self.assertEqual(res1['tracks']['DDR5_PHY'], ['20261002_rel_a', '20261004_ddr5_phy_pcie5_phy', '20261005_rel_c'])
+        self.assertEqual(res1['tracks']['PCIE5_PHY'], ['20261003_rel_b', '20261004_ddr5_phy_pcie5_phy', '20261005_rel_c'])
+        self.assertEqual(res1['selections']['DDR5_PHY']['20261005_rel_c'], ['LEF:LEF/ddr5_phy.lef'])
+        self.assertEqual(res1['selections']['PCIE5_PHY']['20261005_rel_c'], ['LIBERTY:LIB/pcie5_phy.lib'])
+        self.assertEqual(res1['shared_files']['20261004_ddr5_phy_pcie5_phy'], ['LEF:LEF/combo.lef'])
         self.assertEqual(res1['auto_trace']['20261001_ddr5_phy_lite_r1']['stage'], 'stage1_version_name')
         self.assertEqual(res1['auto_trace']['20261002_rel_a']['stage'], 'stage2_core_eda_files')
         self.assertEqual(res1['auto_trace']['20261003_rel_b']['stage'], 'stage2_all_files')
+        self.assertEqual(res1['auto_trace']['20261005_rel_c']['stage'], 'file_level_mixed')
 
-        conflict_vers = [c['version'] for c in res1['needs_review']['conflicts']]
-        self.assertEqual(conflict_vers, ['20261004_ddr5_phy_pcie5_phy', '20261005_rel_c'])
+        self.assertEqual(res1['needs_review']['conflicts'], [])
         unassigned_vers = [u['version'] for u in res1['needs_review']['unassigned']]
         self.assertEqual(unassigned_vers, ['20261006_rel_unknown'])
 
@@ -155,11 +159,11 @@ class TestIpPartitionAndMultiTrack(unittest.TestCase):
         self.assertEqual(pfile.stat().st_mtime_ns, mtime_before)
 
         # Simulate human editing work/libraries/V1/PHY_COMBO/ip_partition.json:
-        # 1) manually resolve conflicts & unassigned into tracks
-        # 2) choose a custom version order in DDR5_PHY
+        # 1) manually assign unassigned version into PCIE5_PHY
+        # 2) choose a custom version order in DDR5_PHY (preserving selections for mixed versions)
         edited = json.loads(pfile.read_text(encoding='utf-8'))
         edited['tracks']['DDR5_PHY'] = ['20261004_ddr5_phy_pcie5_phy', '20261002_rel_a', '20261005_rel_c']
-        edited['tracks']['PCIE5_PHY'] = ['20261006_rel_unknown', '20261003_rel_b']
+        edited['tracks']['PCIE5_PHY'] = ['20261006_rel_unknown', '20261003_rel_b', '20261004_ddr5_phy_pcie5_phy', '20261005_rel_c']
         pfile.write_text(json.dumps(edited, ensure_ascii=False, indent=2), encoding='utf-8')
 
         # Add a brand-new delivery and re-run partition incrementally
@@ -178,7 +182,7 @@ class TestIpPartitionAndMultiTrack(unittest.TestCase):
         # New version appended after human-confirmed order
         self.assertEqual(
             res2['tracks']['PCIE5_PHY'],
-            ['20261006_rel_unknown', '20261003_rel_b', '20261010_pcie5_phy_r2'],
+            ['20261006_rel_unknown', '20261003_rel_b', '20261004_ddr5_phy_pcie5_phy', '20261005_rel_c', '20261010_pcie5_phy_r2'],
         )
         self.assertEqual(len(res2['newly_assigned']), 1)
         self.assertEqual(res2['newly_assigned'][0]['version'], '20261010_pcie5_phy_r2')
@@ -584,12 +588,12 @@ class TestIpPartitionAndMultiTrack(unittest.TestCase):
         self.addCleanup(app.extensions['jobs'].shutdown, wait=True)
         client = app.test_client()
 
-        # 1) Overview shows ip_type filter, clickable track pills, needs_review banner, JSON inventory, zero simulation copy
+        # 1) Overview shows ip_type filter (chips when <=4 types, select when >4), clickable track pills, needs_review banner, JSON inventory, zero simulation copy
         r_ov = client.get('/')
         self.assertEqual(r_ov.status_code, 200)
         ov_html = r_ov.get_data(as_text=True)
-        self.assertIn('id="lib-iptype-select"', ov_html)
-        self.assertIn('业务 IP 分轨存在待复核项', ov_html)
+        self.assertIn('id="lib-iptype-chips"', ov_html)
+        self.assertIn('业务 IP 分轨待复核', ov_html)
         self.assertIn('DDR5_PHY', ov_html)
         self.assertIn('PCIE5_PHY', ov_html)
         self.assertIn('V1/PHY_WEB/ip_partition.json', ov_html)
@@ -619,8 +623,8 @@ class TestIpPartitionAndMultiTrack(unittest.TestCase):
         self.assertIn('LEF/ddr5.lef', ddr_html)
         self.assertNotIn('LEF/pcie5.lef', ddr_html)
         check_panel = ddr_html.split('id="check-scope"', 1)[1].split('</section>', 1)[0]
-        self.assertIn('检查当前版本', check_panel)
-        self.assertIn('检查此 IP 的全部版本', check_panel)
+        self.assertIn('检查当前有效版', check_panel)
+        self.assertIn('检查此 IP 的全部有效版', check_panel)
         self.assertEqual(check_panel.count('name="ip" value="DDR5_PHY"'), 4)
         self.assertIn('<option value="rev_0001"', check_panel)
 
@@ -702,6 +706,393 @@ class TestIpPartitionAndMultiTrack(unittest.TestCase):
         self.assertIn('rev_0003', r_apply.get_data(as_text=True))
         # PCIE5_PHY track stays untouched at rev_0001
         self.assertEqual(len(_history(self.work / 'libraries/V1/PHY_WEB', 'PHY_WEB', business_ip='PCIE5_PHY')), 1)
+
+    def test_file_level_mixed_delivery_shared_multitrack_formal_coverage_and_audit(self):
+        from ai_lib_qor.application.facts_pool import load_check_bundle
+        from ai_lib_qor.application.ip_partition import audit_library_partition
+        from ai_lib_qor.application.minimal_effective import preview_update
+        from ai_lib_qor.application.path_query import build_track_index_view, delivery_coverage, unadopted_new_files
+        from ai_lib_qor.workbench.path_app import create_path_app
+
+        lib_raw = self.raw / 'V1' / 'PHY_MIX'
+        # Delivery 1: mixed directory WITHOUT IP in version name, containing:
+        #   - exclusive DDR5 LEF
+        #   - exclusive PCIE5 LIB
+        #   - neutral tech LEF (must default to SHARED into BOTH tracks)
+        #   - ambiguous bridge LEF matching both DDR5 & PCIE5 (must enter BOTH tracks as MULTI_TRACK, no warning)
+        v1_ddr = lib_raw / '20261125_release/LEF/ddr5_phy.lef'
+        v1_pcie = lib_raw / '20261125_release/LIB/pcie5_phy_ss.lib'
+        v1_tech = lib_raw / '20261125_release/LEF/tech.lef'
+        v1_ambig = lib_raw / '20261125_release/LEF/ddr5_phy_pcie5_phy_bridge.lef'
+        _write_file(v1_ddr, _lef_text('DDR5_M', 10.0, 20.0))
+        _write_file(v1_pcie, _lib_text('PCIE5_M'))
+        _write_file(v1_tech, _lef_text('TECH_COMMON', 1.0, 1.0))
+        _write_file(v1_ambig, _lef_text('BRIDGE_M', 2.0, 2.0))
+
+        # Delivery 2: version name proposes DDR5_PHY, but directory ALSO contains PCIE5 LIB!
+        # Must NOT short-circuit on version name; PCIE5 LIB must NEVER leak into DDR5's Effective!
+        _write_file(lib_raw / '20261126_ddr5_phy_r1/LEF/ddr5_phy.lef', _lef_text('DDR5_M', 10.0, 25.0))
+        _write_file(lib_raw / '20261126_ddr5_phy_r1/LIB/pcie5_phy_ss.lib', _lib_text('PCIE5_M'))
+        _write_file(lib_raw / '20261126_ddr5_phy_r1/LEF/tech.lef', _lef_text('TECH_COMMON', 1.0, 1.5))
+
+        # Mixed Formal NL directory pointing to BOTH DDR5 and PCIE5 + shared tech in v1
+        for rel_nl, tgt in (
+            ('IP/LEF/ddr5_phy.lef', v1_ddr),
+            ('IP/LIB/pcie5_phy_ss.lib', v1_pcie),
+            ('IP/LEF/tech.lef', v1_tech),
+        ):
+            lp = self.nl / rel_nl
+            lp.parent.mkdir(parents=True, exist_ok=True)
+            lp.symlink_to(tgt)
+
+        self._write_config({
+            'V1': {
+                'PHY_MIX': {
+                    'ip_type': 'PHY',
+                    'ip_list': ['DDR5_PHY', 'PCIE5_PHY'],
+                }
+            }
+        })
+
+        res = refresh_all(self.work)
+        self.assertEqual(res['l2']['initialized'], 2)
+        self.assertEqual(res['l2']['effective_published'], 2)  # Both tracks evolve on 20261126_ddr5_phy_r1
+
+        part = load_partition(self.work, 'V1', 'PHY_MIX')
+        self.assertEqual(part['schema_version'], 'ip_partition.v2')
+        self.assertEqual(part['needs_review'], {'conflicts': [], 'unassigned': []})
+        self.assertEqual(part['tracks']['DDR5_PHY'], ['20261125_release', '20261126_ddr5_phy_r1'])
+        self.assertEqual(part['tracks']['PCIE5_PHY'], ['20261125_release', '20261126_ddr5_phy_r1'])
+        self.assertEqual(part['shared_files']['20261125_release'], ['LEF:LEF/tech.lef'])
+        self.assertEqual(
+            part['multi_track_files']['20261125_release'],
+            {'LEF:LEF/ddr5_phy_pcie5_phy_bridge.lef': ['DDR5_PHY', 'PCIE5_PHY']},
+        )
+
+        # Verify L2 Effective isolation (Formal init rev_0001 + auto-evolution rev_0002):
+        # DDR5 must NEVER contain pcie5_phy_ss.lib; PCIE5 must NEVER contain ddr5_phy.lef!
+        folder = self.work / 'libraries/V1/PHY_MIX'
+        ddr_hist = _history(folder, 'PHY_MIX', business_ip='DDR5_PHY')
+        pcie_hist = _history(folder, 'PHY_MIX', business_ip='PCIE5_PHY')
+        self.assertEqual([h[2]['revision'] for h in ddr_hist], ['rev_0001', 'rev_0002'])
+        self.assertEqual([h[2]['revision'] for h in pcie_hist], ['rev_0001', 'rev_0002'])
+
+        ddr_v1_views = ddr_hist[0][2]['views']
+        self.assertEqual(sorted(ddr_v1_views['LEF']['20261125_release']), ['LEF/ddr5_phy.lef', 'LEF/tech.lef'])
+        self.assertNotIn('LIBERTY', ddr_v1_views)
+        ddr_v2_views = ddr_hist[1][2]['views']
+        self.assertNotIn('LIBERTY', ddr_v2_views)
+        self.assertEqual(sorted(ddr_v2_views['LEF']['20261126_ddr5_phy_r1']), ['LEF/ddr5_phy.lef', 'LEF/tech.lef'])
+
+        pcie_v1_views = pcie_hist[0][2]['views']
+        self.assertEqual(pcie_v1_views['LIBERTY']['20261125_release'], ['LIB/pcie5_phy_ss.lib'])
+        self.assertEqual(pcie_v1_views['LEF']['20261125_release'], ['LEF/tech.lef'])
+        self.assertNotIn('LEF/ddr5_phy.lef', pcie_v1_views['LEF']['20261125_release'])
+        pcie_v2_views = pcie_hist[1][2]['views']
+        self.assertEqual(pcie_v2_views['LIBERTY']['20261126_ddr5_phy_r1'], ['LIB/pcie5_phy_ss.lib'])
+        self.assertEqual(pcie_v2_views['LEF']['20261126_ddr5_phy_r1'], ['LEF/tech.lef'])
+
+        # Manual cross-IP file guard inside a shared mixed delivery
+        with self.assertRaisesRegex(ValueError, '不属于业务 IP 轨道 DDR5_PHY'):
+            preview_update(
+                self.work, 'V1', 'PHY_MIX',
+                {'set': [{'view': 'LIBERTY', 'version': '20261126_ddr5_phy_r1', 'path': 'LIB/pcie5_phy_ss.lib'}], 'remove': []},
+                business_ip='DDR5_PHY',
+            )
+
+        # Track index projection narrows RAW/NL strictly to the track's own + shared files
+        phys_idx = PathDataQuery(self.work).index('V1', 'PHY_MIX')
+        ddr_idx, _, _ = build_track_index_view(folder, 'V1', 'PHY_MIX', phys_idx, 'DDR5_PHY', work=self.work)
+        self.assertNotIn('LIBERTY', ddr_idx['views'])
+        self.assertIn('LEF/ddr5_phy.lef', ddr_idx['views']['LEF'])
+        self.assertIn('LEF/tech.lef', ddr_idx['views']['LEF'])
+
+        # Unadopted new files are track-filtered (DDR5 never sees PCIE5's LIB)
+        unad_ddr = unadopted_new_files(self.work, 'V1', 'PHY_MIX', business_ip='DDR5_PHY')
+        self.assertEqual(unad_ddr['count'], 0)
+
+        # Public CheckContext aligns identically with actual run_revision under __prev_file__
+        ctx_ddr = PathDataQuery(self.work).get_check_context('V1', 'PHY_MIX', 'rev_0002', baseline='__prev_file__', business_ip='DDR5_PHY')
+        ctx_map = {(m['view'], m['path']): m['baseline']['version'] for m in ctx_ddr['members'] if m['baseline']}
+        self.assertEqual(ctx_map[('LEF', 'LEF/ddr5_phy.lef')], '20261125_release')
+        self.assertEqual(ctx_map[('LEF', 'LEF/tech.lef')], '20261125_release')
+
+        # check_pending --delivery checks BOTH participating tracks of 20261126_ddr5_phy_r1
+        batch_res = check_pending(self.work, vendor='V1', library='PHY_MIX', delivery='20261126_ddr5_phy_r1')
+        self.assertEqual(batch_res['checked_count'], 2)
+        self.assertEqual({c['business_ip'] for c in batch_res['checked']}, {'DDR5_PHY', 'PCIE5_PHY'})
+        self.assertEqual(batch_res['delivery'], '20261126_ddr5_phy_r1')
+
+        # Saved CheckResult carries partition_digest and replays cleanly via load_check_bundle
+        ddr_chk_name = next(c['check'] for c in batch_res['checked'] if c['business_ip'] == 'DDR5_PHY')
+        ddr_chk_doc = json.loads((folder / 'log' / ddr_chk_name).read_text(encoding='utf-8'))
+        validate(ddr_chk_doc, 'check_result_path')
+        self.assertTrue(ddr_chk_doc['report_context'].get('partition_digest'))
+        bundle = load_check_bundle(self.work, 'V1', 'PHY_MIX', ddr_chk_name)
+        self.assertNotIn('LIBERTY', bundle['index']['views'])
+
+        # Delivery coverage view accounts for 100% of files across both tracks cleanly
+        cov_v2 = delivery_coverage(self.work, 'V1', 'PHY_MIX', '20261126_ddr5_phy_r1')
+        self.assertTrue(cov_v2['is_mixed'])
+        self.assertEqual(cov_v2['summary']['total_files'], 3)
+        self.assertEqual(cov_v2['summary']['exclusive_files'], 2)
+        self.assertEqual(cov_v2['summary']['shared_files'], 1)
+        self.assertEqual(cov_v2['summary']['unassigned_files'], 0)
+        self.assertEqual(cov_v2['summary']['checked_tracks'], 2)
+        tech_row = next(f for f in cov_v2['files'] if f['path'] == 'LEF/tech.lef')
+        self.assertEqual(tech_row['assignment_kind'], 'SHARED')
+        self.assertEqual({t['business_ip'] for t in tech_row['tracks']}, {'DDR5_PHY', 'PCIE5_PHY'})
+        self.assertTrue(all(t['file_status'] == 'PARSED' for t in tech_row['tracks']))
+
+        cov_v1 = delivery_coverage(self.work, 'V1', 'PHY_MIX', '20261125_release')
+        self.assertEqual(cov_v1['summary']['total_files'], 4)
+        self.assertEqual(cov_v1['summary']['multi_track_files'], 1)
+        bridge_row = next(f for f in cov_v1['files'] if f['path'] == 'LEF/ddr5_phy_pcie5_phy_bridge.lef')
+        self.assertEqual(bridge_row['assignment_kind'], 'MULTI_TRACK')
+        self.assertEqual({t['business_ip'] for t in bridge_row['tracks']}, {'DDR5_PHY', 'PCIE5_PHY'})
+
+        # Clean library passes read-only partition-audit with zero issues
+        audit_clean = audit_library_partition(self.work, 'V1', 'PHY_MIX')
+        self.assertFalse(audit_clean['has_issues'])
+
+        # CLI & Web API roundtrip for delivery-coverage, partition-audit, and check-pending --delivery
+        p = cli_parser()
+        cli_cov = cli_run(p.parse_args([
+            'delivery-coverage', '--work', str(self.work), '--vendor', 'V1', '--library', 'PHY_MIX', '--version', '20261126_ddr5_phy_r1',
+        ]))
+        self.assertEqual(cli_cov['summary']['total_files'], 3)
+        cli_aud = cli_run(p.parse_args(['partition-audit', '--work', str(self.work), '--vendor', 'V1', '--library', 'PHY_MIX']))
+        self.assertFalse(cli_aud['has_issues'])
+
+        app = create_path_app(self.work)
+        self.addCleanup(app.extensions['jobs'].shutdown, wait=True)
+        client = app.test_client()
+        r_cov = client.get('/api/v1/delivery/coverage?vendor=V1&library=PHY_MIX&version=20261126_ddr5_phy_r1')
+        self.assertEqual(r_cov.status_code, 200)
+        self.assertEqual(r_cov.get_json()['summary']['shared_files'], 1)
+        r_aud = client.get('/api/v1/partition/audit?vendor=V1&library=PHY_MIX')
+        self.assertEqual(r_aud.status_code, 200)
+        self.assertFalse(r_aud.get_json()['has_issues'])
+
+        # Simulate a legacy contaminated Effective & partition (whole-package assignment leaking PCIE LIB into DDR5)
+        # and verify read-only audit detects misclassified delivery, contaminated rev, and affected check without mutating!
+        pfile = partition_path(self.work, 'V1', 'PHY_MIX')
+        legacy_part = {
+            'schema_version': 'ip_partition.v1',
+            'vendor': 'V1',
+            'library': 'PHY_MIX',
+            'ip_type': 'PHY',
+            'ip_list': ['DDR5_PHY', 'PCIE5_PHY'],
+            'tracks': {'DDR5_PHY': ['20261126_ddr5_phy_r1'], 'PCIE5_PHY': []},
+            'needs_review': {'conflicts': [], 'unassigned': []},
+            'auto_trace': {'20261126_ddr5_phy_r1': {'ip': 'DDR5_PHY', 'stage': 'stage1_version_name'}},
+            'updated_at': '2026-11-26T00:00:00Z',
+        }
+        pfile.write_text(json.dumps(legacy_part, ensure_ascii=False, indent=2), encoding='utf-8')
+        # Inject PCIE LIB into rev_0002 to simulate historical contamination
+        eff2_path = folder / 'effective/effective_PHY_MIX__DDR5_PHY_002.json'
+        eff2_doc = json.loads(eff2_path.read_text(encoding='utf-8'))
+        eff2_doc['views']['LIBERTY'] = {'20261126_ddr5_phy_r1': ['LIB/pcie5_phy_ss.lib']}
+        eff2_path.write_text(json.dumps(eff2_doc, ensure_ascii=False, indent=2), encoding='utf-8')
+
+        audit_dirty = audit_library_partition(self.work, 'V1', 'PHY_MIX')
+        self.assertTrue(audit_dirty['has_issues'])
+        self.assertEqual(audit_dirty['misclassified_deliveries'][0]['version'], '20261126_ddr5_phy_r1')
+        self.assertEqual(audit_dirty['contaminated_revisions'][0]['revision'], 'rev_0002')
+        self.assertEqual(audit_dirty['affected_checks'][0]['check_name'], ddr_chk_name)
+
+    def test_mixed_delivery_web_ui_overview_library_index_and_organizer_flows(self):
+        import os
+        import re
+        from unittest.mock import patch
+        from ai_lib_qor.workbench.path_app import create_path_app
+
+        lib_raw = self.raw / 'V1' / 'PHY_UI_MIX'
+        # Delivery 1: mixed delivery (DDR5 + PCIE5 + SHARED tech.lef)
+        _write_file(lib_raw / '20261125_release/LEF/ddr5_phy.lef', _lef_text('DDR5_M', 10.0, 20.0))
+        _write_file(lib_raw / '20261125_release/LIB/pcie5_phy_ss.lib', _lib_text('PCIE5_M'))
+        _write_file(lib_raw / '20261125_release/LEF/tech.lef', _lef_text('TECH_COMMON', 1.0, 1.0))
+        # Delivery 2: PCIE5-only delivery (so DDR5 has 1 delivery, PCIE5 has 2, physical library has 2)
+        _write_file(lib_raw / '20261126_pcie5_phy_r2/LIB/pcie5_phy_ss.lib', _lib_text('PCIE5_M'))
+
+        self._write_config({
+            'V1': {
+                'PHY_UI_MIX': {
+                    'ip_type': 'PHY',
+                    'ip_list': ['DDR5_PHY', 'PCIE5_PHY'],
+                }
+            }
+        })
+        refresh_all(self.work, formal=False)
+
+        app = create_path_app(self.work)
+        self.addCleanup(app.extensions['jobs'].shutdown, wait=True)
+        client = app.test_client()
+
+        # 1) Overview page (both SQLite and non-SQLite fallback): mixed delivery shows "混装 2 轨",
+        #    NEVER emits invalid comma-joined ?ip=DDR5_PHY,PCIE5_PHY URLs, and EVERY /path/library link returns HTTP 200!
+        for env_override in ({}, {'AI_LIB_QOR_CATALOG_SQLITE': '0'}):
+            with patch.dict(os.environ, env_override):
+                r_ov = client.get('/?view=activity&days=all')
+                self.assertEqual(r_ov.status_code, 200)
+                ov_html = r_ov.get_data(as_text=True)
+                self.assertIn('含 2 个 IP', ov_html)
+                self.assertNotIn('ip=DDR5_PHY%2CPCIE5_PHY', ov_html)
+                self.assertNotIn('ip=DDR5_PHY,PCIE5_PHY', ov_html)
+                lib_links = set(re.findall(r'href="(/path/library\?[^"]+)"', ov_html))
+                self.assertGreater(len(lib_links), 0)
+                for href in lib_links:
+                    clean_href = href.replace('&amp;', '&')
+                    resp = client.get(clean_href)
+                    self.assertEqual(resp.status_code, 200, f'Overview link failed: {clean_href}')
+
+        # 2) Library page for DDR5_PHY shows accurate track count vs full physical library count:
+        #    DDR5 has 1 delivery, full library has 2 deliveries, and "交付与编排" tab count is 2!
+        r_ddr = client.get('/path/library?vendor=V1&library=PHY_UI_MIX&ip=DDR5_PHY')
+        self.assertEqual(r_ddr.status_code, 200)
+        ddr_html = r_ddr.get_data(as_text=True)
+        self.assertIn('本 IP 1 次交付（全库 2）', ddr_html)
+        self.assertIn('交付顺序与分组 <span class="tab-count">2</span>', ddr_html)
+        members_panel = ddr_html.split('id="tab-members"', 1)[1].split('id="tab-checks"', 1)[0]
+        self.assertIn('LEF/ddr5_phy.lef', members_panel)
+        self.assertIn('LEF/tech.lef', members_panel)
+        self.assertNotIn('LIB/pcie5_phy_ss.lib', members_panel)
+
+        # 3) File index page narrows per track cleanly
+        r_idx_ddr = client.get('/path/index?vendor=V1&library=PHY_UI_MIX&ip=DDR5_PHY')
+        self.assertEqual(r_idx_ddr.status_code, 200)
+        idx_ddr_html = r_idx_ddr.get_data(as_text=True)
+        self.assertIn('LEF/ddr5_phy.lef', idx_ddr_html)
+        self.assertIn('LEF/tech.lef', idx_ddr_html)
+        self.assertNotIn('LIB/pcie5_phy_ss.lib', idx_ddr_html)
+
+        r_idx_pcie = client.get('/path/index?vendor=V1&library=PHY_UI_MIX&ip=PCIE5_PHY')
+        self.assertEqual(r_idx_pcie.status_code, 200)
+        idx_pcie_html = r_idx_pcie.get_data(as_text=True)
+        self.assertIn('LIB/pcie5_phy_ss.lib', idx_pcie_html)
+        self.assertIn('LEF/tech.lef', idx_pcie_html)
+        self.assertNotIn('LEF/ddr5_phy.lef', idx_pcie_html)
+
+        # 4) /api/v1/library & /api/v1/organizer expose mixed selections & per-track file counts
+        r_lib_api = client.get('/api/v1/library?vendor=V1&library=PHY_UI_MIX&ip=DDR5_PHY')
+        self.assertEqual(r_lib_api.status_code, 200)
+        lib_api = r_lib_api.get_json()
+        self.assertIn('selections', lib_api)
+        self.assertEqual(lib_api['shared_files']['20261125_release'], ['LEF:LEF/tech.lef'])
+
+        r_org = client.get('/api/v1/organizer?vendor=V1&library=PHY_UI_MIX')
+        self.assertEqual(r_org.status_code, 200)
+        org = r_org.get_json()
+        ddr_mix_item = org['tracks']['DDR5_PHY'][0]
+        pcie_mix_item = org['tracks']['PCIE5_PHY'][0]
+        self.assertTrue(ddr_mix_item['is_mixed'])
+        self.assertEqual(ddr_mix_item['selected_file_count'], 2)
+        self.assertEqual(pcie_mix_item['selected_file_count'], 2)
+        self.assertEqual(ddr_mix_item['shared_tracks'], ['DDR5_PHY', 'PCIE5_PHY'])
+
+        # 5) Reordering PCIE5_PHY via /api/v1/organizer/apply preserves DDR5_PHY & mixed selections
+        with client.session_transaction() as sess:
+            csrf = sess['csrf']
+        r_apply = client.post(
+            '/api/v1/organizer/apply',
+            headers={'X-CSRF-Token': csrf},
+            json={
+                'vendor': 'V1',
+                'library': 'PHY_UI_MIX',
+                'tracks': {
+                    'DDR5_PHY': ['20261125_release'],
+                    'PCIE5_PHY': ['20261126_pcie5_phy_r2', '20261125_release'],
+                },
+                'excluded': [],
+                'rebuild_tracks': ['PCIE5_PHY'],
+                'refresh': True,
+            },
+        )
+        self.assertEqual(r_apply.status_code, 200)
+        part_after = load_partition(self.work, 'V1', 'PHY_UI_MIX')
+        self.assertEqual(part_after['tracks']['DDR5_PHY'], ['20261125_release'])
+        self.assertEqual(part_after['tracks']['PCIE5_PHY'], ['20261126_pcie5_phy_r2', '20261125_release'])
+        self.assertEqual(part_after['shared_files']['20261125_release'], ['LEF:LEF/tech.lef'])
+
+    def test_detail_edge_cases_delivery_check_target_readme_clue_and_slice_transfer(self):
+        from ai_lib_qor.application.ip_partition import classify_delivery_files
+        from ai_lib_qor.application.path_query import build_track_index_view, delivery_coverage
+        from ai_lib_qor.application.sequence_organizer import apply_sequence_plan
+
+        # 1) Technical-file priority: stray DOC/readme mentioning PCIE5 must NOT split a clean DDR5 delivery
+        cls_doc = classify_delivery_files(
+            '20261126_ddr5_phy_r1',
+            [
+                ('LEF', 'LEF/ddr5_phy.lef'),
+                ('LEF', 'LEF/tech.lef'),
+                ('DOC', 'DOC/pcie5_phy_comparison_notes.txt'),
+            ],
+            ['DDR5_PHY', 'PCIE5_PHY'],
+        )
+        self.assertEqual(cls_doc['outcome'], 'SINGLE')
+        self.assertEqual(cls_doc['ips'], ['DDR5_PHY'])
+
+        # 2) check_pending --delivery targets the exact adoption rev (rev_0002) even when a later rev (rev_0003)
+        #    overwrote pcie5_phy_ss.lib and only inherited tech.lef; delivery_coverage reports 100% PARSED!
+        lib_raw = self.raw / 'V1' / 'PHY_EDGE'
+        _write_file(lib_raw / '20261125_release/LEF/ddr5_phy.lef', _lef_text('DDR5_M', 10.0, 20.0))
+        _write_file(lib_raw / '20261125_release/LIB/pcie5_phy_ss.lib', _lib_text('PCIE5_M'))
+        _write_file(lib_raw / '20261125_release/LEF/tech.lef', _lef_text('TECH', 1.0, 1.0))
+
+        _write_file(lib_raw / '20261126_ddr5_phy_r1/LEF/ddr5_phy.lef', _lef_text('DDR5_M', 10.0, 24.0))
+        _write_file(lib_raw / '20261126_ddr5_phy_r1/LIB/pcie5_phy_ss.lib', _lib_text('PCIE5_M'))
+        _write_file(lib_raw / '20261126_ddr5_phy_r1/LEF/tech.lef', _lef_text('TECH', 1.0, 1.5))
+
+        _write_file(lib_raw / '20261127_pcie5_phy_r2/LIB/pcie5_phy_ss.lib', _lib_text('PCIE5_M'))
+
+        self._write_config({
+            'V1': {
+                'PHY_EDGE': {
+                    'ip_type': 'PHY',
+                    'ip_list': ['DDR5_PHY', 'PCIE5_PHY', 'USB_PHY'],
+                }
+            }
+        })
+        refresh_all(self.work, formal=False)
+
+        # PCIE5_PHY has rev_0001 (20261125), rev_0002 (20261126: tech+pcie5), rev_0003 (20261127: pcie5 only, tech inherited)
+        res_chk = check_pending(self.work, vendor='V1', library='PHY_EDGE', delivery='20261126_ddr5_phy_r1')
+        checked_by_ip = {c['business_ip']: c['revision'] for c in res_chk['checked']}
+        self.assertEqual(checked_by_ip, {'DDR5_PHY': 'rev_0002', 'PCIE5_PHY': 'rev_0002'})
+
+        cov = delivery_coverage(self.work, 'V1', 'PHY_EDGE', '20261126_ddr5_phy_r1')
+        self.assertEqual(cov['summary']['checked_tracks'], 2)
+        for frow in cov['files']:
+            for tr in frow['tracks']:
+                self.assertEqual(tr['revision'], 'rev_0002')
+                self.assertEqual(tr['file_status'], 'PARSED')
+
+        # 3) build_track_index_view sets business_ip/ip_type/track_id metadata cleanly
+        folder = self.work / 'libraries/V1/PHY_EDGE'
+        phys_idx = PathDataQuery(self.work).index('V1', 'PHY_EDGE')
+        proj, _, _ = build_track_index_view(folder, 'V1', 'PHY_EDGE', phys_idx, 'DDR5_PHY', work=self.work)
+        self.assertEqual(proj['business_ip'], 'DDR5_PHY')
+        self.assertEqual(proj['track_id'], 'V1/PHY_EDGE::DDR5_PHY')
+
+        # 4) 1-to-1 mixed slice transfer in 3-IP library via apply_sequence_plan transfers selections cleanly
+        res_xfer = apply_sequence_plan(
+            self.work, 'V1', 'PHY_EDGE',
+            tracks={
+                'DDR5_PHY': ['20261125_release'],
+                'PCIE5_PHY': ['20261125_release', '20261126_ddr5_phy_r1', '20261127_pcie5_phy_r2'],
+                'USB_PHY': ['20261126_ddr5_phy_r1'],
+            },
+            excluded=[],
+            rebuild_tracks=['DDR5_PHY'],
+            refresh=True,
+            actor='test',
+        )
+        self.assertEqual(res_xfer['status'], 'OK')
+        part_xfer = load_partition(self.work, 'V1', 'PHY_EDGE')
+        self.assertEqual(
+            part_xfer['selections']['USB_PHY']['20261126_ddr5_phy_r1'],
+            ['LEF:LEF/ddr5_phy.lef', 'LEF:LEF/tech.lef'],
+        )
 
 
 if __name__ == '__main__':

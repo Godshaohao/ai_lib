@@ -1,12 +1,14 @@
 """Local three-level workbench app factory assembling modular page, action, and API routes."""
+import gzip
 import hmac
 import ipaddress
 import os
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from flask import Flask, abort, request, session
+from flask import Flask, abort, g, has_request_context, request, session
 
+from ai_lib_qor.application.path_storage import StorageStatsCache
 from ai_lib_qor.sources.layout import library_folder
 from ai_lib_qor.sources.config_reader import load_work_config, raw_root_values
 from .jobs import JobManager
@@ -16,7 +18,7 @@ from .routes_api import register_api_routes
 from .routes_pages import register_page_routes
 
 
-def create_path_app(work_root):
+def create_path_app(work_root, *, subprocess_jobs: bool | None = None):
     work = Path(work_root).resolve(strict=True)
     if not work.is_dir():
         raise ValueError('工作目录不存在')
@@ -47,7 +49,14 @@ def create_path_app(work_root):
         QOR_INDEX_PAGE_SIZE=runtime_cfg['index_page_size'],
         QOR_JSON_INVENTORY_PAGE_SIZE=runtime_cfg['json_inventory_page_size'],
     )
-    jobs = JobManager(max_workers=runtime_cfg['max_workers'], work_root=work)
+    env_sub = os.environ.get('AI_LIB_QOR_SUBPROCESS_JOBS')
+    if subprocess_jobs is not None:
+        use_subprocess = bool(subprocess_jobs)
+    elif env_sub is not None and env_sub.strip() != '':
+        use_subprocess = env_sub.strip().lower() in ('1', 'true', 'yes', 'on')
+    else:
+        use_subprocess = bool(settings.get('subprocess_jobs', False))
+    jobs = JobManager(max_workers=runtime_cfg['max_workers'], work_root=work, subprocess_jobs=use_subprocess)
     read_cache = WorkbenchReadCache(work)
     app.extensions['jobs'] = jobs
     app.extensions['read_cache'] = read_cache
@@ -128,7 +137,7 @@ def create_path_app(work_root):
             'PARTIAL': '部分完成',
             'FAILED': '执行失败',
             'RUNNING': '运行中',
-            'NOT_CHECKED': '未检查',
+            'NOT_CHECKED': '尚未检查',
         }
         key = str(state or '').strip()
         return mapping.get(key, key or '未知')
@@ -136,9 +145,9 @@ def create_path_app(work_root):
     @app.template_filter('baseline_label')
     def _baseline_label_filter(baseline):
         if baseline == '__prev_file__':
-            return '按文件上一时间版本'
+            return '按文件上一交付'
         if baseline in (None, '', '__none__'):
-            return '无基线'
+            return '仅单版自检'
         return str(baseline)
 
     @app.template_filter('parse_status_label')
@@ -148,21 +157,35 @@ def create_path_app(work_root):
             'COMPLETE': '完整解析',
             'PARTIAL': '部分解析',
             'FAILED': '解析失败',
-            'NOT_CHECKED': '未检查',
+            'NOT_CHECKED': '未解析',
             'UNSUPPORTED': '暂不支持',
             'SKIPPED': '已跳过',
         }
         key = str(state or '').strip()
-        return mapping.get(key, key or '未检查')
+        return mapping.get(key, key or '未解析')
 
     @app.template_filter('acceptance_action_label')
     def _acceptance_action_label_filter(action):
         mapping = {
-            'ACCEPT': '人工采纳',
-            'ROLLBACK': '回退采纳',
+            'ACCEPT': '确认签核',
+            'ROLLBACK': '签核回退',
         }
         key = str(action or '').strip()
-        return mapping.get(key, key or '采纳变更')
+        return mapping.get(key, key or '签核变更')
+
+    @app.template_filter('web_quality_label')
+    def _web_quality_label_filter(text):
+        s = str(text or '').strip()
+        if not s:
+            return '尚未检查'
+        exact = {
+            '已覆盖范围通过': '范围通过',
+            '未检查': '尚未检查',
+            '记录损坏（Schema 无效）': '报告格式损坏',
+        }
+        if s in exact:
+            return exact[s]
+        return s.replace('无结论', '无法判定')
 
     @app.template_filter('source_match_label')
     def _source_match_label_filter(match_code):
@@ -187,36 +210,210 @@ def create_path_app(work_root):
         key = str(status or '').strip()
         return mapping.get(key, key or '未核验历史快照')
 
+    @app.template_filter('compact_parse_note')
+    def _compact_parse_note_filter(note, status=''):
+        txt = str(note or '').strip()
+        st = str(status or '').strip().upper()
+        if not txt:
+            return ''
+        if st == 'FAILED':
+            return txt
+        if st == 'PARSED':
+            if '部分解析' in txt or 'PARTIAL' in txt.upper():
+                return '部分解析'
+            if txt.startswith('仅覆盖'):
+                return ''
+            return ''
+        if 'liberty_parse_filter' in txt or '抽样' in txt:
+            return '未入选'
+        if 'skip_parse_views' in txt or '跳过' in txt:
+            return '按策略跳过'
+        if '暂不支持' in txt or '不支持' in txt or st == 'UNSUPPORTED':
+            return '暂不支持'
+        return txt[:28] + ('…' if len(txt) > 28 else '')
+
+    @app.template_filter('short_rule_title')
+    def _short_rule_title_filter(desc, rule_id=''):
+        txt = str(desc or rule_id or '').strip()
+        if not txt:
+            return str(rule_id or '')
+        for sep in ('（支持', '（清单级，支持', '（按 IP'):
+            if sep in txt:
+                txt = txt.split(sep, 1)[0].strip()
+        return txt
+
+    def request_signature():
+        if has_request_context():
+            sig = getattr(g, '_work_signature', None)
+            if sig is None:
+                sig = read_cache.signature()
+                g._work_signature = sig
+            return sig
+        return read_cache.signature()
+
+    def sidebar_signature():
+        if has_request_context():
+            sig = getattr(g, '_sidebar_signature', None)
+            if sig is None:
+                sig = read_cache.sidebar_signature()
+                g._sidebar_signature = sig
+            return sig
+        return read_cache.sidebar_signature()
+
+    def library_signature(vendor: str, library: str):
+        if has_request_context():
+            cache_map = getattr(g, '_library_signatures', None)
+            if cache_map is None:
+                cache_map = {}
+                g._library_signatures = cache_map
+            key = (vendor, library)
+            if key not in cache_map:
+                cache_map[key] = read_cache.library_signature(vendor, library)
+            return cache_map[key]
+        return read_cache.library_signature(vendor, library)
+
+    _COMPRESSIBLE_TYPES = frozenset({
+        'text/html',
+        'application/json',
+        'text/css',
+        'application/javascript',
+        'text/javascript',
+        'image/svg+xml',
+    })
+    _static_gz_cache: dict[tuple[str, int, int], bytes] = {}
+
+    def _set_vary_accept_encoding(response):
+        vary = response.headers.get('Vary')
+        if not vary:
+            response.headers['Vary'] = 'Accept-Encoding'
+        elif 'accept-encoding' not in vary.lower():
+            response.headers['Vary'] = vary + ', Accept-Encoding'
+
     @app.after_request
     def _invalidate_cache_after_write(response):
         if request.method in ('POST', 'PUT', 'PATCH', 'DELETE'):
             read_cache.invalidate()
+            if has_request_context():
+                g._work_signature = None
+                g._sidebar_signature = None
+                g._library_signatures = None
+        if (
+            response.status_code == 200
+            and 'Content-Encoding' not in response.headers
+            and response.mimetype in _COMPRESSIBLE_TYPES
+            and 'gzip' in (request.headers.get('Accept-Encoding') or '').lower()
+        ):
+            if response.direct_passthrough:
+                if request.endpoint == 'static' and app.static_folder:
+                    rel_fn = (request.view_args or {}).get('filename') or ''
+                    try:
+                        sf = (Path(app.static_folder) / rel_fn).resolve()
+                        if sf.is_file() and sf.is_relative_to(Path(app.static_folder).resolve()):
+                            st = sf.stat()
+                            if st.st_size >= 1024:
+                                skey = (str(sf), st.st_mtime_ns, st.st_size)
+                                gz_body = _static_gz_cache.get(skey)
+                                if gz_body is None:
+                                    gz_body = gzip.compress(sf.read_bytes(), compresslevel=6)
+                                    if len(_static_gz_cache) > 64:
+                                        _static_gz_cache.clear()
+                                    _static_gz_cache[skey] = gz_body
+                                if len(gz_body) < st.st_size:
+                                    response.close()
+                                    response.direct_passthrough = False
+                                    response.set_data(gz_body)
+                                    response.headers['Content-Encoding'] = 'gzip'
+                                    response.headers['Content-Length'] = str(len(gz_body))
+                                    _set_vary_accept_encoding(response)
+                    except OSError:
+                        pass
+            else:
+                raw_body = response.get_data()
+                if len(raw_body) >= 1024:
+                    gz_body = gzip.compress(raw_body, compresslevel=5)
+                    if len(gz_body) < len(raw_body):
+                        response.set_data(gz_body)
+                        response.headers['Content-Encoding'] = 'gzip'
+                        response.headers['Content-Length'] = str(len(gz_body))
+                        _set_vary_accept_encoding(response)
         return response
+
+    def _static_asset_version() -> str:
+        if not app.static_folder:
+            return '1'
+        mtimes = []
+        for fn in ('path_workbench.css', 'path_workbench.js'):
+            try:
+                mtimes.append(int((Path(app.static_folder) / fn).stat().st_mtime))
+            except OSError:
+                pass
+        return str(max(mtimes)) if mtimes else '1'
+
+    _asset_version = _static_asset_version()
 
     @app.context_processor
     def common():
         def _load_libs():
+            cfg = source_config() or {}
+            libs_cfg = cfg.get('libraries') if isinstance(cfg.get('libraries'), dict) else {}
             out = []
             try:
                 for f in sorted((work / 'libraries').glob('*/*')):
                     if f.is_dir() and not f.is_symlink() and not f.parent.is_symlink():
-                        out.append({'vendor': f.parent.name, 'library': f.name})
+                        vname, lname = f.parent.name, f.name
+                        v_cfg = libs_cfg.get(vname) if isinstance(libs_cfg.get(vname), dict) else {}
+                        l_cfg = v_cfg.get(lname) if isinstance(v_cfg.get(lname), dict) else {}
+                        ip_type = str(l_cfg.get('ip_type') or '').strip()
+                        out.append({'vendor': vname, 'library': lname, 'ip_type': ip_type})
             except OSError:
                 pass
             return out
 
-        lib_list = read_cache.get_or_compute('sidebar_all_libraries', _load_libs)
+        lib_list = read_cache.get_or_compute('sidebar_all_libraries', _load_libs, sig=sidebar_signature())
+        total_libs = len(lib_list)
+        vendor_counts = {}
+        iptype_counts = {}
+        for item in lib_list:
+            vendor_counts[item['vendor']] = vendor_counts.get(item['vendor'], 0) + 1
+            if item.get('ip_type'):
+                iptype_counts[item['ip_type']] = iptype_counts.get(item['ip_type'], 0) + 1
+        sidebar_vendors = sorted(vendor_counts.items())
+        sidebar_ip_types = sorted(iptype_counts.items())
+        sidebar_compact = total_libs > 50
+        sidebar_grouped = (not sidebar_compact) and total_libs > 8 and len(sidebar_vendors) > 1
+        if sidebar_compact:
+            cur_v = request.args.get('vendor') or ''
+            cur_l = request.args.get('library') or ''
+            compact_list = [x for x in lib_list if x['vendor'] == cur_v and x['library'] == cur_l]
+            for item in lib_list:
+                if len(compact_list) >= 24:
+                    break
+                if item not in compact_list:
+                    compact_list.append(item)
+            sidebar_libs = compact_list
+        else:
+            sidebar_libs = lib_list
         return {
             'csrf': session.get('csrf'),
             'work_root': str(work),
             'notice': session.pop('path_notice', None),
-            'all_libraries': lib_list,
+            'all_libraries': sidebar_libs,
+            'all_libraries_total': total_libs,
+            'sidebar_compact': sidebar_compact,
+            'sidebar_grouped': sidebar_grouped,
+            'sidebar_vendors': sidebar_vendors,
+            'sidebar_ip_types': sidebar_ip_types,
+            'asset_version': _asset_version,
         }
 
     ctx = {
         'work': work,
         'jobs': jobs,
         'read_cache': read_cache,
+        'request_signature': request_signature,
+        'sidebar_signature': sidebar_signature,
+        'library_signature': library_signature,
+        'storage_cache': StorageStatsCache(),
         'scope': scope,
         'index_state': index_state,
         'source_config': source_config,

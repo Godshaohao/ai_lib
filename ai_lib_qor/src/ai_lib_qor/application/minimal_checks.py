@@ -1,4 +1,5 @@
 """Thin pluggable QoR check orchestrator with atomic evidence+report publication and fixed point-in-time report context."""
+from collections import OrderedDict
 import hashlib
 import json
 import os
@@ -12,18 +13,21 @@ from ai_lib_qor.sources.root_inventory import update_pointer
 from ai_lib_qor.sources.raw_paths import observed_raw_file, read_raw_observations
 from ai_lib_qor.sources.timestamps import utc_text
 from ai_lib_qor.versions.runtime import check_cancel, emit_progress, get_hook
-from ai_lib_qor.versions.store import locked, validate, write_atomic
+from ai_lib_qor.versions.store import locked, read_json_readonly, validate, write_atomic
 from .facts_pool import (
+    commit_staged_pool_blob as _commit_staged_pool_blob,
     hydrate_fact as _hydrate_fact,
     load_check_bundle,
     read_pool as _read_pool,
     resolve_check_file as _resolve_check_file,
+    stage_pool_blob as _stage_pool_blob,
     write_pool_atomic as _write_pool_atomic,
 )
 from .minimal_facts import _stat_key, build_facts
 from .path_acceptance import report_cache_is_current
 
 _DIFF_ONLY_PLUGINS = {'LEF_MACRO_DIFF', 'VERILOG_PARTIAL_DIFF', 'NETLIST_PARTIAL_DIFF'}
+_DEFAULT_FILE_DIGEST = _file_digest
 
 
 def _fresh(work, vendor, library):
@@ -266,20 +270,8 @@ def _run(
             if ip_cfg['is_multi_track'] and not physical_index.get('revisions'):
                 raise ValueError('该库已启用多业务 IP 分轨，请通过 --ip / business_ip 指定目标业务 IP 轨道')
             index, eff_ip_type, start_track_stat = physical_index, ip_cfg['ip_type'], []
-    from .ip_partition import active_tracks_for_library
-    from .path_config import excluded_versions
-    excl_vers = excluded_versions(work, vendor, library)
-    if ip is not None:
-        tinfo = active_tracks_for_library(work, vendor, library)
-        allowed_vers = set((tinfo.get('tracks') or {}).get(ip) or []) - excl_vers
-        # Always include delivery versions already committed into this track's effective revisions.
-        for grp in (index.get('views') or {}).values():
-            for row in grp.values():
-                for eff_row in row.get('effective') or []:
-                    if eff_row.get('version'):
-                        allowed_vers.add(eff_row['version'])
-    else:
-        allowed_vers = {d['version'] for d in (index.get('deliveries') or [])} - excl_vers
+    from .path_query import resolve_check_allowed_scope
+    allowed_vers, membership = resolve_check_allowed_scope(work, vendor, library, index, business_ip=ip)
 
     context = build_check_context_from_index(
         vendor,
@@ -290,6 +282,7 @@ def _run(
         business_ip=ip,
         ip_type=eff_ip_type,
         allowed_versions=allowed_vers,
+        membership=membership,
     )
     parent = context['baseline']
     target = {(row['view'], row['path']): {'version': row['version'], 'path': row['absolute_path']} for row in context['members']}
@@ -300,25 +293,66 @@ def _run(
     facts = {}
     evidence = {}
     used_parser_sigs = {}
-    # Stage every referenced pool blob in memory so publication writes pool + CheckResult under one shared locked(folder) boundary.
-    used_pool_blobs = {}
+    # Disk-stage newly parsed pool blobs immediately (bounded RAM) and commit atomically under locked(folder).
+    used_pool_blobs: dict[str, tuple[Path, Path | None]] = {}
     parseable = set(supported_views())
     raw_obs = read_raw_observations(folder)
     deliveries_by_ver = {}
     for d in index['deliveries']:
         deliveries_by_ver.setdefault(d['version'], []).append(d)
-    pool_mem = {}
+    pool_mem: OrderedDict = OrderedDict()
+    _POOL_MEM_MAX = 16
+    pool_dir = storage_dir(folder, 'facts')
+    existing_pool_views: set[str] = set()
+    try:
+        with os.scandir(pool_dir) as it:
+            for ent in it:
+                name = ent.name
+                if name.startswith('fact_ca_') and name.endswith('.json.gz'):
+                    parts = name.split('_')
+                    if len(parts) >= 4:
+                        existing_pool_views.add(parts[2])
+    except OSError:
+        existing_pool_views = set(parseable)
+
+    def _remember_pool_mem(rel_key: str, blob_obj: dict):
+        pool_mem[rel_key] = blob_obj
+        pool_mem.move_to_end(rel_key)
+        while len(pool_mem) > _POOL_MEM_MAX:
+            pool_mem.popitem(last=False)
+
+    def _cleanup_staged():
+        for _p_path, s_path in list(used_pool_blobs.values()):
+            if s_path is not None:
+                try:
+                    s_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
     def obtain(view, path, source):
         key = (view, path, source['version'])
         if key in cache:
-            p, data, pointer, expected, digest, pool_rel, pool_path, pool_data = cache[key]
+            p, data, pointer, expected, digest, pool_rel, pool_path, staged_path = cache[key]
             recorded = raw_obs.get((source['version'], path))
             actual = observed_raw_file(deliveries_by_ver[source['version']][0]['root'], path, Path(source['path']), recorded)
             if _stat_key(actual) != expected:
                 raise ValueError('本次运行中的来源文件发生变化，不能复用事实')
             evidence[str(p)] = pointer
-            used_pool_blobs[pool_rel] = (pool_path, pool_data)
+            if pool_rel not in used_pool_blobs:
+                if staged_path is not None and not staged_path.is_file() and not pool_path.is_file():
+                    pool_payload = {
+                        'schema_version': 'file_facts_pool.v1',
+                        'source_sha256': digest,
+                        'parser_sig': pointer['parser']['name'] + ':' + pointer['parser']['version'] if isinstance(pointer.get('parser'), dict) else parser_signature(view, allow_pg=True),
+                        'view': data['view'],
+                        'parser': data['parser'],
+                        'parse_status': data['parse_status'],
+                        'covered_sections': data['covered_sections'],
+                        'units': data['units'],
+                        'objects': data['objects'],
+                    }
+                    staged_path = _stage_pool_blob(pool_path, pool_payload)
+                used_pool_blobs[pool_rel] = (pool_path, staged_path if (staged_path is not None and staged_path.is_file()) else None)
             used_parser_sigs[view] = parser_signature(view, allow_pg=True)
             return p, data
 
@@ -330,55 +364,11 @@ def _run(
             raise ValueError('来源版本不唯一')
         absolute = Path(source['path'])
         real = observed_raw_file(matches[0]['root'], path, absolute, raw_obs.get((source_version, path)))
-        before = _stat_key(real)
-        digest = _file_digest(real)
-        if _stat_key(real) != before:
-            raise ValueError('读取 RAW 文件时发生变化')
-
         sig = parser_signature(view, allow_pg=True)
-        pool_hash = hashlib.sha256(f'{sig}|{digest}'.encode('utf-8')).hexdigest()[:16]
-        pool_filename = f'fact_ca_{view}_{pool_hash}.json.gz'
-        pool_rel = f'facts/{pool_filename}'
-        pool_dir = storage_dir(folder, 'facts')
-        pool_path = pool_dir / pool_filename
 
-        pool_data = pool_mem.get(pool_rel)
-        if pool_data is None and pool_path.is_file() and not pool_path.is_symlink():
-            candidate = _read_pool(folder, pool_rel)
-            if (
-                not isinstance(candidate, dict)
-                or candidate.get('source_sha256') != digest
-                or candidate.get('parser_sig') != sig
-                or candidate.get('view') != view
-                or not isinstance(candidate.get('objects'), dict)
-            ):
-                raise ValueError(f'Facts 共享池记录与来源不一致: {pool_rel}')
-            pool_data = candidate
-            pool_mem[pool_rel] = pool_data
-
-        if pool_data is not None:
-            if _stat_key(real) != before:
-                raise ValueError('事实复用核验期间文件变化')
-            data = {
-                'schema_version': 'file_facts.path.v1',
-                'source': {
-                    'vendor': vendor,
-                    'library': library,
-                    'version': source_version,
-                    'relative_path': path,
-                    'absolute_path': str(absolute),
-                    'historical_content': 'UNVERIFIED',
-                },
-                'selection': {'kind': 'DELIVERY', 'value': source_version},
-                'parsed_at': utc_text(),
-                'view': pool_data['view'],
-                'parser': pool_data['parser'],
-                'parse_status': pool_data['parse_status'],
-                'covered_sections': pool_data['covered_sections'],
-                'units': pool_data['units'],
-                'objects': pool_data['objects'],
-            }
-        else:
+        # Fast cold-pool path: if no pool files exist yet for this view (neither on disk nor staged in-run),
+        # parse + compute raw-file SHA-256 in ONE single sequential disk read (3x less I/O on large Liberty!).
+        if _file_digest is _DEFAULT_FILE_DIGEST and view not in existing_pool_views and view in ('LIBERTY', 'LEF'):
             result = build_facts(
                 work,
                 vendor,
@@ -390,14 +380,16 @@ def _run(
                 _in_memory=True,
                 _index=index,
                 _raw_obs=raw_obs,
-                _precomputed_stamp=(before, digest),
+                _precomputed_stamp=None,
             )
             data = result['_facts']
-            recorded = raw_obs.get((source['version'], path))
-            actual = observed_raw_file(deliveries_by_ver[source['version']][0]['root'], path, Path(source['path']), recorded)
             before, digest = result['_source_stamp']
-            if _stat_key(actual) != before:
+            if _stat_key(real) != before:
                 raise ValueError('事实复用核验期间文件变化')
+            pool_hash = hashlib.sha256(f'{sig}|{digest}'.encode('utf-8')).hexdigest()[:16]
+            pool_filename = f'fact_ca_{view}_{pool_hash}.json.gz'
+            pool_rel = f'facts/{pool_filename}'
+            pool_path = pool_dir / pool_filename
             pool_data = {
                 'schema_version': 'file_facts_pool.v1',
                 'source_sha256': digest,
@@ -409,7 +401,97 @@ def _run(
                 'units': data['units'],
                 'objects': data['objects'],
             }
-            pool_mem[pool_rel] = pool_data
+            staged_path = used_pool_blobs.get(pool_rel, (pool_path, None))[1]
+            if staged_path is None and not pool_path.is_file():
+                staged_path = _stage_pool_blob(pool_path, pool_data)
+            _remember_pool_mem(pool_rel, pool_data)
+            existing_pool_views.add(view)
+        else:
+            before = _stat_key(real)
+            digest = _file_digest(real)
+            if _stat_key(real) != before:
+                raise ValueError('读取 RAW 文件时发生变化')
+
+            pool_hash = hashlib.sha256(f'{sig}|{digest}'.encode('utf-8')).hexdigest()[:16]
+            pool_filename = f'fact_ca_{view}_{pool_hash}.json.gz'
+            pool_rel = f'facts/{pool_filename}'
+            pool_path = pool_dir / pool_filename
+
+            staged_path = used_pool_blobs.get(pool_rel, (pool_path, None))[1]
+            pool_data = pool_mem.get(pool_rel)
+            if pool_data is not None:
+                pool_mem.move_to_end(pool_rel)
+            elif pool_path.is_file() and not pool_path.is_symlink():
+                candidate = _read_pool(folder, pool_rel)
+                if (
+                    not isinstance(candidate, dict)
+                    or candidate.get('source_sha256') != digest
+                    or candidate.get('parser_sig') != sig
+                    or candidate.get('view') != view
+                    or not isinstance(candidate.get('objects'), dict)
+                ):
+                    raise ValueError(f'Facts 共享池记录与来源不一致: {pool_rel}')
+                pool_data = candidate
+                _remember_pool_mem(pool_rel, pool_data)
+
+            if pool_data is not None:
+                if _stat_key(real) != before:
+                    raise ValueError('事实复用核验期间文件变化')
+                data = {
+                    'schema_version': 'file_facts.path.v1',
+                    'source': {
+                        'vendor': vendor,
+                        'library': library,
+                        'version': source_version,
+                        'relative_path': path,
+                        'absolute_path': str(absolute),
+                        'historical_content': 'UNVERIFIED',
+                    },
+                    'selection': {'kind': 'DELIVERY', 'value': source_version},
+                    'parsed_at': utc_text(),
+                    'view': pool_data['view'],
+                    'parser': pool_data['parser'],
+                    'parse_status': pool_data['parse_status'],
+                    'covered_sections': pool_data['covered_sections'],
+                    'units': pool_data['units'],
+                    'objects': pool_data['objects'],
+                }
+                if staged_path is None and not pool_path.is_file():
+                    staged_path = _stage_pool_blob(pool_path, pool_data)
+            else:
+                result = build_facts(
+                    work,
+                    vendor,
+                    library,
+                    view,
+                    path,
+                    version=source_version,
+                    _capture=True,
+                    _in_memory=True,
+                    _index=index,
+                    _raw_obs=raw_obs,
+                    _precomputed_stamp=(before, digest),
+                )
+                data = result['_facts']
+                recorded = raw_obs.get((source['version'], path))
+                actual = observed_raw_file(deliveries_by_ver[source['version']][0]['root'], path, Path(source['path']), recorded)
+                before, digest = result['_source_stamp']
+                if _stat_key(actual) != before:
+                    raise ValueError('事实复用核验期间文件变化')
+                pool_data = {
+                    'schema_version': 'file_facts_pool.v1',
+                    'source_sha256': digest,
+                    'parser_sig': sig,
+                    'view': data['view'],
+                    'parser': data['parser'],
+                    'parse_status': data['parse_status'],
+                    'covered_sections': data['covered_sections'],
+                    'units': data['units'],
+                    'objects': data['objects'],
+                }
+                staged_path = _stage_pool_blob(pool_path, pool_data)
+                _remember_pool_mem(pool_rel, pool_data)
+                existing_pool_views.add(view)
 
         p = Path('fact_' + uuid.uuid4().hex)
         pointer = {
@@ -426,9 +508,9 @@ def _run(
             'covered_sections': data['covered_sections'],
             'units': data['units'],
         }
-        cache[key] = (p, data, pointer, before, digest, pool_rel, pool_path, pool_data)
+        cache[key] = (p, data, pointer, before, digest, pool_rel, pool_path, staged_path)
         evidence[str(p)] = pointer
-        used_pool_blobs[pool_rel] = (pool_path, pool_data)
+        used_pool_blobs[pool_rel] = (pool_path, staged_path)
         used_parser_sigs[view] = sig
         return p, data
 
@@ -452,62 +534,66 @@ def _run(
 
     target_items = sorted(target.items())
     total_files = len(target_items)
-    for f_idx, ((view, path), source) in enumerate(target_items, 1):
-        check_cancel(cancel_event, f'解析 {view} {path} 前任务已终止')
-        emit_progress(progress_cb, 'PARSE', f'处理 {revision} 文件 {view} {path} ({f_idx}/{total_files})', completed=f_idx - 1, total=total_files)
-        row = {
-            'view': view,
-            'path': path,
-            'version': source['version'],
-            'absolute_path': source['path'],
-            'status': 'NOT_CHECKED',
-            'facts': None,
-            'note': '暂不支持此 View 的解析',
-        }
-        if view in skipped_views:
-            row['note'] = f'已按 skip_parse_views 配置跳过解析（当前暂不处理 {view}）'
-            skipped_view_counts[view] = skipped_view_counts.get(view, 0) + 1
-        elif view == 'LIBERTY' and lib_selection['applied'] and path not in selected_lib_paths:
-            row['note'] = lib_skip_note
-        elif view in parseable:
-            try:
-                fp, fact = obtain(view, path, source)
-                facts[(view, path)] = (fp, fact)
-                row.update(
-                    status='PARSED',
-                    facts=str(fp),
-                    note=('部分解析；' if fact['parse_status'] == 'PARTIAL' else '') + '仅覆盖 ' + ', '.join(fact['covered_sections']),
-                )
-            except (OSError, ValueError, KeyError, TypeError) as exc:
-                row.update(status='FAILED', note=f'{type(exc).__name__}: {exc}')
-        rows.append(row)
+    try:
+        for f_idx, ((view, path), source) in enumerate(target_items, 1):
+            check_cancel(cancel_event, f'解析 {view} {path} 前任务已终止')
+            emit_progress(progress_cb, 'PARSE', f'处理 {revision} 文件 {view} {path} ({f_idx}/{total_files})', completed=f_idx - 1, total=total_files)
+            row = {
+                'view': view,
+                'path': path,
+                'version': source['version'],
+                'absolute_path': source['path'],
+                'status': 'NOT_CHECKED',
+                'facts': None,
+                'note': '暂不支持此 View 的解析',
+            }
+            if view in skipped_views:
+                row['note'] = f'已按 skip_parse_views 配置跳过解析（当前暂不处理 {view}）'
+                skipped_view_counts[view] = skipped_view_counts.get(view, 0) + 1
+            elif view == 'LIBERTY' and lib_selection['applied'] and path not in selected_lib_paths:
+                row['note'] = lib_skip_note
+            elif view in parseable:
+                try:
+                    fp, fact = obtain(view, path, source)
+                    facts[(view, path)] = (fp, fact)
+                    row.update(
+                        status='PARSED',
+                        facts=str(fp),
+                        note=('部分解析；' if fact['parse_status'] == 'PARTIAL' else '') + '仅覆盖 ' + ', '.join(fact['covered_sections']),
+                    )
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    row.update(status='FAILED', note=f'{type(exc).__name__}: {exc}')
+            rows.append(row)
 
-    from .path_config import effective_check_plugins, effective_plugin_params
-    resolved_plugins = effective_check_plugins(
-        work,
-        vendor,
-        library,
-        ip_type=eff_ip_type,
-        explicit_plugins=plugins,
-    )
-    plugin_params = effective_plugin_params(work, vendor, library, ip_type=eff_ip_type)
-    plugin_ctx = {
-        'work': work,
-        'vendor': vendor,
-        'library': library,
-        'business_ip': ip,
-        'ip_type': eff_ip_type,
-        'track_id': f'{vendor}/{library}::{ip}' if ip is not None else None,
-        'revision': revision,
-        'baseline_revision': parent,
-        'target': target,
-        'baseline': baseline_map,
-        'facts': facts,
-        'obtain': obtain,
-        'plugin_params': plugin_params,
-        'explicit_plugins': plugins is not None,
-    }
-    out = run_path_plugins(plugin_ctx, plugins=resolved_plugins)
+        from .path_config import effective_check_plugins, effective_plugin_params
+        resolved_plugins = effective_check_plugins(
+            work,
+            vendor,
+            library,
+            ip_type=eff_ip_type,
+            explicit_plugins=plugins,
+        )
+        plugin_params = effective_plugin_params(work, vendor, library, ip_type=eff_ip_type)
+        plugin_ctx = {
+            'work': work,
+            'vendor': vendor,
+            'library': library,
+            'business_ip': ip,
+            'ip_type': eff_ip_type,
+            'track_id': f'{vendor}/{library}::{ip}' if ip is not None else None,
+            'revision': revision,
+            'baseline_revision': parent,
+            'target': target,
+            'baseline': baseline_map,
+            'facts': facts,
+            'obtain': obtain,
+            'plugin_params': plugin_params,
+            'explicit_plugins': plugins is not None,
+        }
+        out = run_path_plugins(plugin_ctx, plugins=resolved_plugins)
+    except BaseException:
+        _cleanup_staged()
+        raise
     checks = list(out['checks'])
     comparisons = out['comparisons']
     partial_comparisons = out['partial_comparisons']
@@ -584,22 +670,24 @@ def _run(
     if lib_selection['applied']:
         if lib_selection['fallback_used']:
             lf_note = (
-                f"LIBERTY 共 {lib_selection['total_liberty_files']} 个超过阈值 {lib_selection['threshold']}，"
+                f"【日常抽样】LIBERTY 共 {lib_selection['total_liberty_files']} 个超过阈值 {lib_selection['threshold']}，"
                 f"未命中关键词（{'、'.join(lib_selection['keywords'])}），已按回退策略抽样解析前 "
                 f"{lib_selection['selected_count']} 个、跳过 {lib_selection['skipped_count']} 个（NOT_CHECKED）"
             )
         elif lib_selection['keywords']:
             lf_note = (
-                f"LIBERTY 共 {lib_selection['total_liberty_files']} 个超过阈值 {lib_selection['threshold']}，"
+                f"【日常抽样】LIBERTY 共 {lib_selection['total_liberty_files']} 个超过阈值 {lib_selection['threshold']}，"
                 f"按关键词（{'、'.join(lib_selection['keywords'])}）抽样解析 {lib_selection['selected_count']} 个、"
                 f"跳过 {lib_selection['skipped_count']} 个（NOT_CHECKED）"
             )
         else:
             lf_note = (
-                f"LIBERTY 共 {lib_selection['total_liberty_files']} 个超过阈值 {lib_selection['threshold']}，"
+                f"【日常抽样】LIBERTY 共 {lib_selection['total_liberty_files']} 个超过阈值 {lib_selection['threshold']}，"
                 f"按上限抽样解析 {lib_selection['selected_count']} 个、跳过 {lib_selection['skipped_count']} 个（NOT_CHECKED）"
             )
         dynamic_note = f'{lf_note}；{dynamic_note}'
+    elif lib_selection['total_liberty_files'] > 0:
+        dynamic_note = f"【全量检查】LIBERTY 共 {lib_selection['total_liberty_files']} 个已全量纳入解析；{dynamic_note}"
     if skipped_view_counts:
         skip_parts = '/'.join(f'{v}({c})' for v, c in sorted(skipped_view_counts.items()))
         skip_total = sum(skipped_view_counts.values())
@@ -649,6 +737,7 @@ def _run(
             'revisions': list(index.get('revisions') or []),
             'nl_observed_cutoff': nl_snaps[-1].get('observed_at') if nl_snaps else None,
             'formal_snapshots': formal_snapshot_ids,
+            **({'partition_digest': membership['partition_digest']} if membership is not None else {}),
         },
         'note': dynamic_note,
     }
@@ -669,86 +758,89 @@ def _run(
     #    reuse it instead of generating duplicate garbage files.
     # 2) Guarantees clean_cache(--orphan-facts) can NEVER delete pool files belonging to an in-flight CheckResult.
     from .path_query import find_latest_check
-    with locked(folder):
-        if not _archive_unchanged(
-            work,
-            vendor,
-            library,
-            folder,
-            physical_index,
-            start_stat,
-            already_locked=True,
-            business_ip=ip,
-            start_track_stat=start_track_stat,
-        ):
-            raise ValueError('检查期间归档发生变化')
+    try:
+        with locked(folder):
+            if not _archive_unchanged(
+                work,
+                vendor,
+                library,
+                folder,
+                physical_index,
+                start_stat,
+                already_locked=True,
+                business_ip=ip,
+                start_track_stat=start_track_stat,
+            ):
+                raise ValueError('检查期间归档发生变化')
 
-        existing_hit = find_latest_check(
-            work,
-            vendor,
-            library,
-            revision=revision,
-            baseline=parent,
-            plugins=plugins_executed,
-            business_ip=ip,
-        )
-        matched_existing = None
-        if existing_hit and existing_hit.get('check_path'):
-            ex_path = Path(existing_hit['check_path'])
-            if ex_path.parent.resolve() == log.resolve() and ex_path.is_file() and not ex_path.is_symlink():
-                try:
-                    ex_report = json.loads(ex_path.read_text(encoding='utf-8'))
-                    if _check_semantic_signature(ex_report) == candidate_sig:
-                        matched_existing = (ex_path, ex_report)
-                except (OSError, ValueError, TypeError):
-                    matched_existing = None
+            existing_hit = find_latest_check(
+                work,
+                vendor,
+                library,
+                revision=revision,
+                baseline=parent,
+                plugins=plugins_executed,
+                business_ip=ip,
+            )
+            matched_existing = None
+            if existing_hit and existing_hit.get('check_path'):
+                ex_path = Path(existing_hit['check_path'])
+                if ex_path.parent.resolve() == log.resolve() and ex_path.is_file() and not ex_path.is_symlink():
+                    try:
+                        ex_report = read_json_readonly(ex_path, 'check_result_path')
+                        if _check_semantic_signature(ex_report) == candidate_sig:
+                            matched_existing = (ex_path, ex_report)
+                    except (OSError, ValueError, TypeError):
+                        matched_existing = None
 
-        if matched_existing is not None:
-            check, ex_report = matched_existing
-            run = ex_report['run_id']
-            excel = check.with_suffix('.xlsx')
-            check_rel = str(check.relative_to(folder))
-            for _, (pool_path, pool_data) in sorted(used_pool_blobs.items()):
-                _write_pool_atomic(pool_path, pool_data)
-            update_pointer(folder, latest_json_name, check_rel)
-            if report_cache_is_current(folder, excel, ip):
-                update_pointer(folder, latest_xlsx_name, str(excel.relative_to(folder)))
+            if matched_existing is not None:
+                check, ex_report = matched_existing
+                run = ex_report['run_id']
+                excel = check.with_suffix('.xlsx')
+                check_rel = str(check.relative_to(folder))
+                for _, (pool_path, staged_path) in sorted(used_pool_blobs.items()):
+                    _commit_staged_pool_blob(staged_path, pool_path)
+                update_pointer(folder, latest_json_name, check_rel)
+                if report_cache_is_current(folder, excel, ip):
+                    update_pointer(folder, latest_xlsx_name, str(excel.relative_to(folder)))
+                else:
+                    latest_xlsx_ptr = folder / latest_xlsx_name
+                    if latest_xlsx_ptr.is_symlink():
+                        latest_xlsx_ptr.unlink()
+                reused = True
             else:
+                stem, run = _next_dated_stem(log, base_prefix, date_str)
+                report['run_id'] = run
+                validate(report, 'check_result_path')
+                check = log / (stem + '.json')
+                excel = log / (stem + '.xlsx')
+                check_rel = str(check.relative_to(folder))
+                for _, (pool_path, staged_path) in sorted(used_pool_blobs.items()):
+                    _commit_staged_pool_blob(staged_path, pool_path)
+                write_atomic(check, report, immutable=True)
+                update_pointer(folder, latest_json_name, check_rel)
+                # Keep latest_check.json and latest_check.xlsx strictly paired: remove stale xlsx pointer until/unless rendered for THIS run.
                 latest_xlsx_ptr = folder / latest_xlsx_name
                 if latest_xlsx_ptr.is_symlink():
                     latest_xlsx_ptr.unlink()
-            reused = True
-        else:
-            stem, run = _next_dated_stem(log, base_prefix, date_str)
-            report['run_id'] = run
-            validate(report, 'check_result_path')
-            check = log / (stem + '.json')
-            excel = log / (stem + '.xlsx')
-            check_rel = str(check.relative_to(folder))
-            for _, (pool_path, pool_data) in sorted(used_pool_blobs.items()):
-                _write_pool_atomic(pool_path, pool_data)
-            write_atomic(check, report, immutable=True)
-            update_pointer(folder, latest_json_name, check_rel)
-            # Keep latest_check.json and latest_check.xlsx strictly paired: remove stale xlsx pointer until/unless rendered for THIS run.
-            latest_xlsx_ptr = folder / latest_xlsx_name
-            if latest_xlsx_ptr.is_symlink():
-                latest_xlsx_ptr.unlink()
-            run_event = {
-                'type': 'CHECK',
-                'run_id': run,
-                'revision': revision,
-                'baseline': parent,
-                'plugins': plugins_executed,
-                'state': state,
-                'time': report['run_at'],
-                'json': check_rel,
-                'excel': str(excel.relative_to(folder)) if render else None,
-            }
-            if ip is not None:
-                run_event['business_ip'] = ip
-                run_event['ip_type'] = eff_ip_type
-                run_event['track_id'] = f'{vendor}/{library}::{ip}'
-            _append_run(log, run_event)
+                run_event = {
+                    'type': 'CHECK',
+                    'run_id': run,
+                    'revision': revision,
+                    'baseline': parent,
+                    'plugins': plugins_executed,
+                    'state': state,
+                    'time': report['run_at'],
+                    'json': check_rel,
+                    'excel': str(excel.relative_to(folder)) if render else None,
+                }
+                if ip is not None:
+                    run_event['business_ip'] = ip
+                    run_event['ip_type'] = eff_ip_type
+                    run_event['track_id'] = f'{vendor}/{library}::{ip}'
+                _append_run(log, run_event)
+    finally:
+        _cleanup_staged()
 
     if render and not (reused and report_cache_is_current(folder, excel, ip)):
         renderer = single_renderer or render_excel_from_check
@@ -772,6 +864,8 @@ def _run(
         ret['business_ip'] = ip
         ret['ip_type'] = eff_ip_type
         ret['track_id'] = f'{vendor}/{library}::{ip}'
+    from .catalog_projection import sync_library_projection
+    sync_library_projection(work, vendor, library)
     return ret
 
 
@@ -849,17 +943,6 @@ def run_library(
     for r_idx, revision in enumerate(selected, 1):
         check_cancel(cancel_event, f'库级检查 {vendor}/{library} 在 {revision} 处已终止')
         emit_progress(progress_cb, 'CHECK', f'库级检查 {vendor}/{library} · {revision} ({r_idx}/{total_revs})', completed=r_idx - 1, total=total_revs)
-        if not _archive_unchanged(
-            work,
-            vendor,
-            library,
-            folder,
-            physical_index,
-            start_stat,
-            business_ip=ip,
-            start_track_stat=start_track_stat,
-        ):
-            raise ValueError('整体运行期间归档发生变化')
         if rerun:
             run = _run(
                 work,
@@ -908,7 +991,7 @@ def run_library(
             })
             continue
         runs.append(run)
-        check = json.loads(Path(run['check']).read_text(encoding='utf-8'))
+        check = read_json_readonly(Path(run['check']), 'check_result_path')
         member_cnt, src_add, src_chg, src_rem = _index_source_deltas(index, revision, check['baseline'])
         rows.append({
             'revision': revision,
@@ -943,6 +1026,18 @@ def run_library(
     ov_sig = _overall_semantic_signature(data)
     ov_reused = False
     with locked(folder):
+        if not _archive_unchanged(
+            work,
+            vendor,
+            library,
+            folder,
+            physical_index,
+            start_stat,
+            already_locked=True,
+            business_ip=ip,
+            start_track_stat=start_track_stat,
+        ):
+            raise ValueError('整体运行期间归档发生变化')
         prev_ov = _find_latest_overall_json(log, ip)
         if prev_ov is not None:
             try:
@@ -995,4 +1090,6 @@ def run_library(
         ret['business_ip'] = ip
         ret['ip_type'] = eff_ip_type
         ret['track_id'] = f'{vendor}/{library}::{ip}'
+    from .catalog_projection import sync_library_projection
+    sync_library_projection(work, vendor, library)
     return ret

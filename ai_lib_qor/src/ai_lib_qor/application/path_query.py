@@ -1,12 +1,14 @@
 """Shared read-only queries, unified check lookup, tooling freshness checks, and unadopted-file summaries."""
+from collections import OrderedDict
 import json
 import os
 from pathlib import Path
+import threading
 
 from ai_lib_qor.checks.path_plugins import PATH_CHECK_PLUGINS, evaluate_check_verdict, plugin_versions
 from ai_lib_qor.facts.registry import current_parser_info
 from ai_lib_qor.sources.layout import library_folder
-from ai_lib_qor.versions.store import locked
+from ai_lib_qor.versions.store import locked, read_json_readonly
 from .minimal_effective import _deliveries, _flat, _history, _latest_effective_pointer, _norm_business_ip, list_track_effective_ips
 from .minimal_file_index import _archive_stat_summary, _configured_times, _ordered, build_index, index_manifest_matches, read_manifest, without_formal_snapshot_ids
 from .path_config import (
@@ -16,6 +18,64 @@ from .path_config import (
 
 _UNSET = object()
 _RUNS_TAIL_BYTES = 65536
+_RUNS_CACHE_LOCK = threading.Lock()
+_RUNS_CACHE: OrderedDict = OrderedDict()
+_RUNS_CACHE_MAX = 512
+
+
+def _read_runs_jsonl_cached(runs_path: Path, *, tail_only: bool) -> tuple[list[dict], bool]:
+    """Stat-verified parsed runs.jsonl cache (avoids repeated disk reads across batch/timeline lookups)."""
+    st = runs_path.stat()
+    key = (str(runs_path.resolve()), st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino, tail_only)
+    with _RUNS_CACHE_LOCK:
+        hit = _RUNS_CACHE.get(key)
+        if hit is not None:
+            _RUNS_CACHE.move_to_end(key)
+            return hit
+    if tail_only and st.st_size > _RUNS_TAIL_BYTES:
+        with runs_path.open('rb') as stream:
+            stream.seek(st.st_size - _RUNS_TAIL_BYTES)
+            raw = stream.read().decode('utf-8', errors='replace')
+        raw_lines = [ln for ln in raw.splitlines()[1:] if ln.strip()]
+        read_all = False
+    else:
+        raw_lines = [ln for ln in runs_path.read_text(encoding='utf-8').splitlines() if ln.strip()]
+        read_all = True
+    events = []
+    for ln in raw_lines:
+        try:
+            ev = json.loads(ln)
+            if isinstance(ev, dict):
+                events.append(ev)
+        except (ValueError, TypeError):
+            continue
+    val = (events, read_all)
+    with _RUNS_CACHE_LOCK:
+        _RUNS_CACHE[key] = val
+        _RUNS_CACHE.move_to_end(key)
+        while len(_RUNS_CACHE) > _RUNS_CACHE_MAX:
+            _RUNS_CACHE.popitem(last=False)
+    return val
+
+
+def _has_newer_check_json(folder: Path, log_dir: Path, runs_mtime: int) -> bool:
+    """Return True only if an actual check_*.json file is newer than runs.jsonl (ignores .xlsx/overall writes)."""
+    for base, prefix in ((folder, 'check_run_'), (log_dir, 'check_')):
+        try:
+            if base.is_symlink() or not base.is_dir():
+                continue
+            with os.scandir(base) as it:
+                for entry in it:
+                    name = entry.name
+                    if not name.startswith(prefix) or not name.endswith('.json'):
+                        continue
+                    if entry.is_symlink():
+                        continue
+                    if entry.stat(follow_symlinks=False).st_mtime_ns > runs_mtime:
+                        return True
+        except OSError:
+            return True
+    return False
 
 
 def check_tooling_status(report, *, expected_plugins=None, work=None):
@@ -193,7 +253,7 @@ def _fast_lookup_via_runs_jsonl(
     business_ip=None,
     work=None,
 ):
-    """O(1) tail-seek check lookup using log/runs.jsonl when no out-of-band check file is newer than runs.jsonl."""
+    """O(1) tail-seek check lookup using cached log/runs.jsonl + Schema-validated check_result_path reads."""
     ip = _norm_business_ip(business_ip)
     log_dir = folder / 'log'
     runs_path = log_dir / 'runs.jsonl'
@@ -201,9 +261,9 @@ def _fast_lookup_via_runs_jsonl(
         return None, False
     try:
         runs_mtime = runs_path.stat().st_mtime_ns
-        if folder.stat().st_mtime_ns > runs_mtime or log_dir.stat().st_mtime_ns > runs_mtime:
+        if (folder.stat().st_mtime_ns > runs_mtime or log_dir.stat().st_mtime_ns > runs_mtime) and _has_newer_check_json(folder, log_dir, runs_mtime):
             return None, False
-        tail_lines, read_all = _read_tail_lines(runs_path)
+        tail_events, read_all = _read_runs_jsonl_cached(runs_path, tail_only=True)
     except OSError:
         return None, False
 
@@ -211,12 +271,8 @@ def _fast_lookup_via_runs_jsonl(
     wanted_plugins = sorted(set(plugins)) if plugins is not None else None
     folder_res = folder.resolve()
 
-    def scan(lines):
-        for raw in reversed(lines):
-            try:
-                ev = json.loads(raw)
-            except (ValueError, TypeError):
-                continue
+    def scan(events):
+        for ev in reversed(events):
             if ev.get('type') != 'CHECK' or ev.get('revision') != revision:
                 continue
             if ev.get('business_ip') != ip:
@@ -235,7 +291,7 @@ def _fast_lookup_via_runs_jsonl(
             try:
                 if not target.resolve().is_relative_to(folder_res):
                     continue
-                data = json.loads(target.read_text(encoding='utf-8'))
+                data = read_json_readonly(target, 'check_result_path')
                 if (
                     data.get('schema_version') == 'check_result.path.v1'
                     and (data.get('vendor'), data.get('library')) == (vendor, library)
@@ -249,13 +305,13 @@ def _fast_lookup_via_runs_jsonl(
                 continue
         return None
 
-    hit = scan(tail_lines)
+    hit = scan(tail_events)
     if hit is not None:
         return hit, True
     if not read_all:
         try:
-            full_lines = [ln for ln in runs_path.read_text(encoding='utf-8').splitlines() if ln.strip()]
-            hit = scan(full_lines)
+            full_events, _ = _read_runs_jsonl_cached(runs_path, tail_only=False)
+            hit = scan(full_events)
             if hit is not None:
                 return hit, True
         except OSError:
@@ -264,7 +320,7 @@ def _fast_lookup_via_runs_jsonl(
 
 
 def find_latest_check(work, vendor, library, *, revision, baseline=_UNSET, plugins=None, business_ip=None):
-    """Unified single entry point for looking up the newest saved CheckResult matching (revision, baseline, plugins, business_ip)."""
+    """Unified single entry point for looking up the newest Schema-valid CheckResult matching (revision, baseline, plugins, business_ip)."""
     if not revision:
         return None
     ip = _norm_business_ip(business_ip)
@@ -277,7 +333,7 @@ def find_latest_check(work, vendor, library, *, revision, baseline=_UNSET, plugi
         if path.is_symlink() or not path.is_file():
             continue
         try:
-            data = json.loads(path.read_text(encoding='utf-8'))
+            data = read_json_readonly(path, 'check_result_path')
             if (
                 data.get('schema_version') == 'check_result.path.v1'
                 and (data.get('vendor'), data.get('library')) == (vendor, library)
@@ -325,10 +381,11 @@ def unadopted_new_files(work, vendor, library, *, sample_limit=20, business_ip=N
             return None
 
         deliv_data = None
+        membership = None
         if ip is not None:
-            from .ip_partition import load_partition
-            part = load_partition(work, vendor, library)
-            track_vers = (part or {}).get('tracks', {}).get(ip) or []
+            from .ip_partition import is_member_allowed, resolve_track_membership
+            membership = resolve_track_membership(work, vendor, library, ip)
+            track_vers = membership['versions'] if membership else []
             if not track_vers:
                 return None
             deliveries = _deliveries(folder, vendor, library)
@@ -351,10 +408,13 @@ def unadopted_new_files(work, vendor, library, *, sample_limit=20, business_ip=N
 
         eff_members = set(_flat(eff_data.get('views') or {}).keys())
         ignored = ignored_unadopted_files(work, vendor, library)
+        deliv_ver = deliv_data.get('version')
         active = []
         ignored_count = 0
         for view, paths in sorted((deliv_data.get('views') or {}).items()):
             for rel in sorted(paths):
+                if membership is not None and not is_member_allowed(membership, deliv_ver, view, rel):
+                    continue
                 if (view, rel) in eff_members:
                     continue
                 if (view, rel) in ignored:
@@ -387,22 +447,80 @@ def track_effective_stat(folder: Path, library: str, business_ip) -> list:
     return entries
 
 
-def build_track_index_view(folder: Path, vendor: str, library: str, index: dict, business_ip: str) -> tuple[dict, str | None, list]:
-    """Project a verified physical file_index onto a single business IP track without touching file_index.json."""
+def _infer_work_from_folder(folder: Path) -> Path | None:
+    resolved = folder.resolve()
+    if len(resolved.parents) >= 3 and resolved.parent.parent.name == 'libraries':
+        return resolved.parents[2]
+    return None
+
+
+def resolve_check_allowed_scope(work, vendor: str, library: str, index: dict, *, business_ip=None) -> tuple[set[str], dict | None]:
+    """Single canonical resolver for `(allowed_versions, membership)` shared by CheckContext and check execution."""
+    from .ip_partition import resolve_track_membership
+    from .path_config import excluded_versions
+
+    ip = _norm_business_ip(business_ip)
+    excl_vers = excluded_versions(work, vendor, library)
+    if ip is not None:
+        membership = resolve_track_membership(work, vendor, library, ip)
+        allowed_vers = set(membership['allowed_versions']) if membership is not None else set()
+        # Always include delivery versions already committed into this track's effective revisions.
+        for grp in (index.get('views') or {}).values():
+            for row in grp.values():
+                for eff_row in row.get('effective') or []:
+                    if eff_row.get('version'):
+                        allowed_vers.add(eff_row['version'])
+        allowed_vers -= excl_vers
+        return allowed_vers, membership
+    allowed_vers = {d['version'] for d in (index.get('deliveries') or [])} - excl_vers
+    return allowed_vers, None
+
+
+def build_track_index_view(
+    folder: Path,
+    vendor: str,
+    library: str,
+    index: dict,
+    business_ip: str,
+    *,
+    work=None,
+    membership=None,
+    filter_by_membership: bool = True,
+) -> tuple[dict, str | None, list]:
+    """Project a verified physical file_index onto a single business IP track without touching file_index.json.
+
+    When `filter_by_membership=True` (default), narrows RAW/Formal rows and `deliveries` strictly to the
+    track's TrackMembership plus any members already committed into this track's immutable Effective history.
+    Pass `filter_by_membership=False` for legacy report replay predating file-level partitioning.
+    """
+    from .ip_partition import is_member_allowed, resolve_track_membership
+
     ip = _norm_business_ip(business_ip)
     if ip is None:
         return index, None, []
     history = _history(folder, library, business_ip=ip)
+
+    eff_membership = membership
+    if filter_by_membership and eff_membership is None:
+        eff_work = Path(work) if work is not None else _infer_work_from_folder(Path(folder))
+        if eff_work is not None:
+            try:
+                eff_membership = resolve_track_membership(eff_work, vendor, library, ip)
+            except (OSError, ValueError, TypeError):
+                eff_membership = None
+
     known = {}
-    views_proj = {}
+    abs_to_ver = {}
     for view, group in (index.get('views') or {}).items():
-        g_proj = {}
         for rel, row in group.items():
             for raw_entry in row.get('raw') or []:
                 known[(view, raw_entry['version'], rel)] = raw_entry['path']
-            g_proj[rel] = {'raw': row.get('raw') or [], 'nl': row.get('nl') or [], 'effective': []}
-        views_proj[view] = g_proj
+                abs_to_ver[(view, raw_entry['path'])] = raw_entry['version']
 
+    # Build effective history entries first so committed members are always retained even if partition changed later.
+    eff_entries_by_key: dict[tuple[str, str], list[dict]] = {}
+    committed_triples: set[tuple[str, str, str]] = set()
+    committed_versions: set[str] = set()
     revisions = []
     ip_type = None
     track_stat = []
@@ -426,16 +544,59 @@ def build_track_index_view(folder: Path, vendor: str, library: str, index: dict,
                     src = known.get((view, version, rel))
                     if src is None:
                         raise ValueError(f'轨道 {ip} 有效版本来源不在交付清单中: {view} {version} {rel}')
-                    views_proj.setdefault(view, {}).setdefault(rel, {'raw': [], 'nl': [], 'effective': []})['effective'].append({
+                    committed_triples.add((view, version, rel))
+                    committed_versions.add(version)
+                    eff_entries_by_key.setdefault(key, []).append({
                         'revision': rev,
                         'version': version,
                         'path': src,
                     })
 
+    views_proj = {}
+    for view, group in (index.get('views') or {}).items():
+        g_proj = {}
+        for rel, row in group.items():
+            eff_list = eff_entries_by_key.get((view, rel), [])
+            if eff_membership is not None:
+                raw_list = [
+                    r for r in (row.get('raw') or [])
+                    if is_member_allowed(eff_membership, r['version'], view, rel)
+                    or (view, r['version'], rel) in committed_triples
+                ]
+                nl_list = []
+                for nl_entry in row.get('nl') or []:
+                    target_raw = nl_entry.get('raw_path') or nl_entry.get('resolved_path')
+                    src_ver = abs_to_ver.get((view, target_raw))
+                    if src_ver is None:
+                        if raw_list or eff_list:
+                            nl_list.append(nl_entry)
+                    elif is_member_allowed(eff_membership, src_ver, view, rel) or (view, src_ver, rel) in committed_triples:
+                        nl_list.append(nl_entry)
+                if raw_list or nl_list or eff_list:
+                    g_proj[rel] = {'raw': raw_list, 'nl': nl_list, 'effective': eff_list}
+            else:
+                g_proj[rel] = {'raw': row.get('raw') or [], 'nl': row.get('nl') or [], 'effective': eff_list}
+        if g_proj:
+            views_proj[view] = g_proj
+
+    # Ensure any effective entries whose view wasn't in index['views'] are still attached
+    for (view, rel), eff_list in eff_entries_by_key.items():
+        if rel not in views_proj.get(view, {}):
+            views_proj.setdefault(view, {})[rel] = {'raw': [], 'nl': [], 'effective': eff_list}
+
+    if eff_membership is not None:
+        allowed_delivs = eff_membership['allowed_versions'] | committed_versions
+        proj_deliveries = [d for d in (index.get('deliveries') or []) if d['version'] in allowed_delivs]
+    else:
+        proj_deliveries = index['deliveries']
+
     projected = {
         'vendor': index['vendor'],
         'library': index['library'],
-        'deliveries': index['deliveries'],
+        'business_ip': ip,
+        'ip_type': ip_type,
+        'track_id': f'{vendor}/{library}::{ip}',
+        'deliveries': proj_deliveries,
         'nl_snapshots': index['nl_snapshots'],
         'revisions': revisions,
         'views': views_proj,
@@ -453,16 +614,19 @@ def build_check_context_from_index(
     business_ip=None,
     ip_type=None,
     allowed_versions=None,
+    membership=None,
 ):
     """Build check context purely in-memory from an already-verified file_index (or track-projected view).
 
     Supported `baseline` modes:
     - `None`: default immediate previous effective revision (`revisions[n - 1]`, or `None` for first rev)
     - `'__prev_file__'`: Mode A — per-file chronological predecessor in `file_index.raw` (filtered to
-      `allowed_versions` to prevent cross-IP contamination and skip excluded deliveries)
+      `allowed_versions` and `membership` to prevent cross-IP contamination and skip excluded deliveries)
     - `'__none__'`: explicit static-only check (no baseline comparison)
     - `'rev_XXXX'`: explicit earlier effective revision milestone baseline
     """
+    from .ip_partition import is_member_allowed
+
     ip = _norm_business_ip(business_ip)
     revisions = index['revisions']
     if revision not in revisions:
@@ -503,7 +667,11 @@ def build_check_context_from_index(
             if baseline_mode == 'PREV_FILE':
                 raw_in_scope = [
                     r for r in (history.get('raw') or [])
-                    if r.get('version') in valid_versions or r.get('version') == cur_ver
+                    if r.get('version') == cur_ver
+                    or (
+                        r.get('version') in valid_versions
+                        and (membership is None or is_member_allowed(membership, r['version'], view, path))
+                    )
                 ]
                 pos = next((i for i, r in enumerate(raw_in_scope) if r.get('version') == cur_ver), -1)
                 prev_entry = (
@@ -618,7 +786,10 @@ class PathDataQuery:
         if ip is not None:
             folder = library_folder(self.work, vendor, library)
             ip_cfg = library_ip_config(self.work, vendor, library)
-            projected, eff_ip_type, _ = build_track_index_view(folder, vendor, library, index, ip)
+            projected, eff_ip_type, _ = build_track_index_view(folder, vendor, library, index, ip, work=self.work)
+            allowed_vers, membership = resolve_check_allowed_scope(
+                self.work, vendor, library, projected, business_ip=ip,
+            )
             return build_check_context_from_index(
                 vendor,
                 library,
@@ -627,11 +798,19 @@ class PathDataQuery:
                 baseline=baseline,
                 business_ip=ip,
                 ip_type=eff_ip_type if eff_ip_type is not None else ip_cfg['ip_type'],
+                allowed_versions=allowed_vers,
+                membership=membership,
             )
         ip_cfg = library_ip_config(self.work, vendor, library)
         if ip_cfg['is_multi_track'] and not index.get('revisions'):
             raise ValueError('该库已启用多业务 IP 分轨，请通过 --ip / business_ip 指定目标业务 IP 轨道')
-        return build_check_context_from_index(vendor, library, index, revision, baseline=baseline)
+        allowed_vers, _ = resolve_check_allowed_scope(self.work, vendor, library, index, business_ip=None)
+        return build_check_context_from_index(
+            vendor, library, index, revision, baseline=baseline, allowed_versions=allowed_vers,
+        )
+
+    def delivery_coverage(self, vendor, library, version):
+        return delivery_coverage(self.work, vendor, library, version)
 
     def list_tracks(self, *, vendor=None, library=None, ip_type=None, business_ip=None, include_checks: bool = True):
         """Read-only track inventory across libraries, filterable by vendor/library, ip_type, and business_ip.
@@ -797,7 +976,15 @@ def _formal_link_map(formal_doc: dict) -> dict[tuple[str, str], tuple[str, str]]
     return out
 
 
-def workspace_activity_and_readiness(work, *, days: int | None = 7, now=None, refresh_info=None) -> dict:
+def workspace_activity_and_readiness(
+    work,
+    *,
+    days: int | None = 7,
+    time_basis: str = 'archived',
+    now=None,
+    refresh_info=None,
+    max_raw_rows: int | None = 200,
+) -> dict:
     """Read-only workspace source readiness + recent RAW/new-library & Formal NL change tables (zero RAW scanning)."""
     from datetime import datetime, timedelta, timezone
     from ai_lib_qor.sources.config_reader import raw_root_values
@@ -812,6 +999,8 @@ def workspace_activity_and_readiness(work, *, days: int | None = 7, now=None, re
         skip_parse_views,
     )
 
+    if time_basis not in ('archived', 'delivery'):
+        raise ValueError("时间口径 time_basis 必须是 'delivery' 或 'archived'")
     root = Path(work).resolve()
     now_dt = instant(now) if now is not None else datetime.now(timezone.utc)
     if days is not None:
@@ -882,11 +1071,36 @@ def workspace_activity_and_readiness(work, *, days: int | None = 7, now=None, re
         init_tail = 3
 
     # 2. Recent RAW Deliveries / New Libraries & Formal (NL) Snapshot Changes (from archived JSONs ONLY)
-    raw_changes = []
+    from .catalog_projection import (
+        is_projection_fresh_readonly,
+        load_delivery_discovery_times,
+        query_catalog_activity_deliveries,
+        resolve_archived_time,
+        resolve_delivery_time,
+    )
+    sql_raw = None
+    if is_projection_fresh_readonly(root):
+        sql_raw = query_catalog_activity_deliveries(
+            root,
+            days=days,
+            time_basis=time_basis,
+            now=now_dt,
+            max_rows=max_raw_rows,
+            ensure_fresh=False,
+        )
+
+    discovery_map = load_delivery_discovery_times(root) if sql_raw is None else {}
+    discovery_by_lib: dict[tuple[str, str], dict[str, float]] = {}
+    for (dv, dlib, dver), dts in discovery_map.items():
+        discovery_by_lib.setdefault((dv, dlib), {})[dver] = dts
+
+    raw_changes = list(sql_raw['raw_changes']) if sql_raw is not None else []
+    raw_candidates = []
     nl_changes = []
     new_libraries_set: set[tuple[str, str]] = set()
     active_raw_libs: set[tuple[str, str]] = set()
     active_nl_libs: set[tuple[str, str]] = set()
+    cutoff_ts = cutoff.timestamp() if cutoff is not None else None
 
     libs_root = root / 'libraries'
     if libs_root.is_dir() and not libs_root.is_symlink():
@@ -902,122 +1116,86 @@ def workspace_activity_and_readiness(work, *, days: int | None = 7, now=None, re
             except ValueError:
                 ip_cfg = {'ip_type': None, 'ip_list': [], 'is_multi_track': False}
 
-            track_info = active_tracks_for_library(root, v, lib) if ip_cfg['is_multi_track'] else None
-            ver_to_track: dict[str, str] = {}
-            nr_versions: set[str] = set()
-            if track_info and track_info.get('is_multi_track'):
-                for ip_name, vers in (track_info.get('tracks') or {}).items():
-                    for dv in vers:
-                        ver_to_track[dv] = ip_name
-                nr = track_info.get('needs_review') or {}
-                for item in (nr.get('conflicts') or []):
-                    if isinstance(item, dict) and item.get('version'):
-                        nr_versions.add(item['version'])
-                for item in (nr.get('unassigned') or []):
-                    if isinstance(item, dict) and item.get('version'):
-                        nr_versions.add(item['version'])
-                    elif isinstance(item, str):
-                        nr_versions.add(item)
-
-            # --- RAW deliveries: stat() FIRST; only json.loads() deliveries inside the requested time window ---
-            from ai_lib_qor.versions.store import read_json_readonly
-            cutoff_ts = cutoff.timestamp() if cutoff is not None else None
-            deliv_stats = []
-            for p in archive_files(folder, 'delivery', 'delivery_*.json'):
-                if p.is_symlink() or not p.is_file():
-                    continue
-                try:
-                    st = p.stat()
-                except OSError:
-                    continue
-                deliv_stats.append((p, st.st_mtime))
-
-            recent_deliv_files = [
-                (p, ts) for (p, ts) in deliv_stats
-                if cutoff_ts is None or ts >= cutoff_ts
-            ]
-            if deliv_stats:
-                earliest_ts = min(ts for _, ts in deliv_stats)
-                lib_is_new = bool(cutoff_ts is not None and earliest_ts >= cutoff_ts)
-                if lib_is_new:
-                    new_libraries_set.add((v, lib))
-
-                # Resolve latest Effective adoption ONLY when this library has deliveries inside the window!
-                if recent_deliv_files:
-                    adopted_by_ver: dict[str, list[str]] = {}
-                    eff_has_any = False
-                    if ip_cfg['is_multi_track']:
-                        ips = list(dict.fromkeys([
-                            *((track_info or {}).get('tracks') or {}).keys(),
-                            *list_track_effective_ips(folder, lib),
-                        ]))
-                        for ip_name in ips:
-                            lptr = _resolve_pointer_in_folder(folder, f'latest_effective__{ip_name}.json')
-                            if lptr is not None:
-                                try:
-                                    latest_row = read_json_readonly(lptr)
-                                except (OSError, ValueError, TypeError):
-                                    latest_row = None
-                            else:
-                                hist = _history(folder, lib, business_ip=ip_name)
-                                latest_row = hist[-1][2] if hist else None
-                            if isinstance(latest_row, dict) and latest_row.get('revision'):
-                                eff_has_any = True
-                                for src_ver in set(_flat(latest_row.get('views') or {}).values()):
-                                    adopted_by_ver.setdefault(src_ver, []).append(f"{ip_name}:{latest_row['revision']}")
-                    else:
-                        lptr = _resolve_pointer_in_folder(folder, 'latest_effective.json')
-                        if lptr is not None:
-                            try:
-                                latest_row = read_json_readonly(lptr)
-                            except (OSError, ValueError, TypeError):
-                                latest_row = None
-                        else:
-                            hist = _history(folder, lib)
-                            latest_row = hist[-1][2] if hist else None
-                        if isinstance(latest_row, dict) and latest_row.get('revision'):
-                            eff_has_any = True
-                            for src_ver in set(_flat(latest_row.get('views') or {}).values()):
-                                adopted_by_ver.setdefault(src_ver, []).append(latest_row['revision'])
-
-                    for p, mtime_ts in recent_deliv_files:
+            # --- RAW deliveries Phase 1: skipped entirely when fresh SQLite projection answered it ---
+            if sql_raw is None:
+                lib_disc = discovery_by_lib.get((v, lib)) or {}
+                lib_min_hist = min(lib_disc.values()) if lib_disc else None
+                if time_basis == 'archived':
+                    deliv_stats = []
+                    for p in archive_files(folder, 'delivery', 'delivery_*.json'):
+                        if p.is_symlink() or not p.is_file():
+                            continue
                         try:
+                            st = p.stat()
+                        except OSError:
+                            continue
+                        file_ts = st.st_mtime
+                        eff_ts = file_ts
+                        preloaded = None
+                        if lib_disc:
+                            # Fast zero-read match for canonical delivery_{lib}__{version}.json filenames
+                            prefix = f'delivery_{lib}__'
+                            matched_ver = p.stem[len(prefix):] if p.stem.startswith(prefix) else None
+                            if matched_ver and matched_ver in lib_disc:
+                                eff_ts = min(lib_disc[matched_ver], file_ts)
+                            elif (
+                                (cutoff_ts is None or file_ts >= cutoff_ts)
+                                and lib_min_hist is not None
+                                and lib_min_hist < file_ts - 60.0
+                            ):
+                                # Only read legacy numbered filename if file mtime jumped ahead of history (e.g. cp -r)
+                                try:
+                                    preloaded = read_json_readonly(p)
+                                    if isinstance(preloaded, dict) and isinstance(preloaded.get('version'), str):
+                                        eff_ts = resolve_archived_time(v, lib, preloaded['version'], file_ts, discovery_map)
+                                except (OSError, ValueError, TypeError):
+                                    preloaded = None
+                        deliv_stats.append((p, eff_ts, preloaded))
+
+                    recent_deliv_files = [
+                        (p, ts, pre) for (p, ts, pre) in deliv_stats
+                        if cutoff_ts is None or ts >= cutoff_ts
+                    ]
+                    if deliv_stats:
+                        earliest_ts = min(ts for _, ts, _ in deliv_stats)
+                        lib_is_new = bool(cutoff_ts is not None and earliest_ts >= cutoff_ts)
+                        if lib_is_new:
+                            new_libraries_set.add((v, lib))
+                        if recent_deliv_files:
+                            active_raw_libs.add((v, lib))
+                            for p, arch_ts, pre in recent_deliv_files:
+                                raw_candidates.append((arch_ts, arch_ts, v, lib, p.name, folder, p, lib_is_new, ip_cfg, pre))
+                else:
+                    deliv_entries = []
+                    for p in archive_files(folder, 'delivery', 'delivery_*.json'):
+                        if p.is_symlink() or not p.is_file():
+                            continue
+                        try:
+                            st = p.stat()
                             data = read_json_readonly(p)
                         except (OSError, ValueError, TypeError):
                             continue
                         if not isinstance(data, dict) or not isinstance(data.get('version'), str):
                             continue
-                        archived_dt = datetime.fromtimestamp(mtime_ts, tz=timezone.utc)
-                        views_obj = data.get('views') if isinstance(data.get('views'), dict) else {}
-                        view_counts = {vk: len(vlist) for vk, vlist in sorted(views_obj.items()) if isinstance(vlist, list) and vlist}
-                        ver = data['version']
-                        active_raw_libs.add((v, lib))
-                        adopted_revs = adopted_by_ver.get(ver) or []
-                        if ver in nr_versions:
-                            eff_state, eff_label = 'REVIEW', '分轨待复核'
-                        elif adopted_revs:
-                            eff_state, eff_label = 'ADOPTED', '已入版 ' + ', '.join(adopted_revs[:2])
-                        elif eff_has_any:
-                            eff_state, eff_label = 'ARCHIVED', '已归档（已被新版覆盖或未选入）'
-                        else:
-                            eff_state, eff_label = 'PENDING', '待建有效版'
-                        raw_changes.append({
-                            'vendor': v,
-                            'library': lib,
-                            'ip_type': ip_cfg['ip_type'],
-                            'track_ip': ver_to_track.get(ver),
-                            'is_new_library': lib_is_new,
-                            'change_badge': '新增库' if lib_is_new else '新增交付',
-                            'version': ver,
-                            'version_date': data.get('version_date'),
-                            'directory_mtime': data.get('directory_mtime') or data.get('directory_created_at'),
-                            'archived_at': utc_text(archived_dt),
-                            'archived_ts': mtime_ts,
-                            'file_count': sum(view_counts.values()),
-                            'view_counts': view_counts,
-                            'eff_state': eff_state,
-                            'eff_label': eff_label,
-                        })
+                        arch_ts = resolve_archived_time(v, lib, data['version'], st.st_mtime, discovery_map)
+                        vdate = data.get('version_date')
+                        dmtime = data.get('directory_mtime') or data.get('directory_created_at')
+                        deliv_ts, _deliv_at, _deliv_src = resolve_delivery_time(vdate, dmtime, arch_ts)
+                        deliv_entries.append((p, arch_ts, deliv_ts, data))
+
+                    if deliv_entries:
+                        earliest_ts = min(e[2] for e in deliv_entries)
+                        lib_is_new = bool(cutoff_ts is not None and earliest_ts >= cutoff_ts)
+                        if lib_is_new:
+                            new_libraries_set.add((v, lib))
+                        recent_entries = [
+                            e for e in deliv_entries
+                            if cutoff_ts is None or e[2] >= cutoff_ts
+                        ]
+                        if recent_entries:
+                            active_raw_libs.add((v, lib))
+                            for p, arch_ts, deliv_ts, data in recent_entries:
+                                raw_candidates.append((deliv_ts, arch_ts, v, lib, p.name, folder, p, lib_is_new, ip_cfg, data))
 
             # --- Formal (NL) snapshots: use cached JSON reads and skip parsing snapshots entirely outside window ---
             by_nl_stage: dict[str, list[tuple[datetime, str, dict]]] = {}
@@ -1096,7 +1274,134 @@ def workspace_activity_and_readiness(work, *, days: int | None = 7, now=None, re
                         })
                     prev_map = curr_map
 
-    raw_changes.sort(key=lambda r: (r['archived_ts'], r['vendor'], r['library'], r['version']), reverse=True)
+    # --- RAW deliveries Phase 2: hydrate ONLY Top-K most recent deliveries (avoids reading 15,000+ JSONs) ---
+    raw_candidates.sort(key=lambda r: (r[0], r[2], r[3], r[4]), reverse=True)
+    total_raw_candidates = len(raw_candidates)
+    total_new_lib_delivs = sum(1 for r in raw_candidates if r[7])
+    raw_truncated = bool(max_raw_rows is not None and total_raw_candidates > max_raw_rows)
+    selected_candidates = raw_candidates[:max_raw_rows] if raw_truncated else raw_candidates
+
+    lib_adoption_cache: dict[tuple[str, str], tuple[dict[str, list[str]], bool, dict[str, str], set[str]]] = {}
+    for _sort_ts, mtime_ts, v, lib, _fname, folder, p, lib_is_new, ip_cfg, preloaded_data in selected_candidates:
+        lkey = (v, lib)
+        cached_ad = lib_adoption_cache.get(lkey)
+        if cached_ad is None:
+            track_info = active_tracks_for_library(root, v, lib) if ip_cfg['is_multi_track'] else None
+            ver_to_tracks: dict[str, list[str]] = {}
+            nr_versions: set[str] = set()
+            if track_info and track_info.get('is_multi_track'):
+                for ip_name, vers in (track_info.get('tracks') or {}).items():
+                    for dv in vers:
+                        bucket = ver_to_tracks.setdefault(dv, [])
+                        if ip_name not in bucket:
+                            bucket.append(ip_name)
+                nr = track_info.get('needs_review') or {}
+                for item in (nr.get('conflicts') or []):
+                    if isinstance(item, dict) and item.get('version'):
+                        nr_versions.add(item['version'])
+                for item in (nr.get('unassigned') or []):
+                    if isinstance(item, dict) and item.get('version'):
+                        nr_versions.add(item['version'])
+                    elif isinstance(item, str):
+                        nr_versions.add(item)
+            ver_to_track: dict[str, str] = {
+                dv: (ips[0] if len(ips) == 1 else ','.join(sorted(ips)))
+                for dv, ips in ver_to_tracks.items()
+            }
+            adopted_by_ver: dict[str, list[str]] = {}
+            eff_has_any = False
+            if ip_cfg['is_multi_track']:
+                ips = list(dict.fromkeys([
+                    *((track_info or {}).get('tracks') or {}).keys(),
+                    *list_track_effective_ips(folder, lib),
+                ]))
+                for ip_name in ips:
+                    lptr = _resolve_pointer_in_folder(folder, f'latest_effective__{ip_name}.json')
+                    if lptr is not None:
+                        try:
+                            latest_row = read_json_readonly(lptr)
+                        except (OSError, ValueError, TypeError):
+                            latest_row = None
+                    else:
+                        hist = _history(folder, lib, business_ip=ip_name)
+                        latest_row = hist[-1][2] if hist else None
+                    if isinstance(latest_row, dict) and latest_row.get('revision'):
+                        eff_has_any = True
+                        for src_ver in set(_flat(latest_row.get('views') or {}).values()):
+                            adopted_by_ver.setdefault(src_ver, []).append(f"{ip_name}:{latest_row['revision']}")
+            else:
+                lptr = _resolve_pointer_in_folder(folder, 'latest_effective.json')
+                if lptr is not None:
+                    try:
+                        latest_row = read_json_readonly(lptr)
+                    except (OSError, ValueError, TypeError):
+                        latest_row = None
+                else:
+                    hist = _history(folder, lib)
+                    latest_row = hist[-1][2] if hist else None
+                if isinstance(latest_row, dict) and latest_row.get('revision'):
+                    eff_has_any = True
+                    for src_ver in set(_flat(latest_row.get('views') or {}).values()):
+                        adopted_by_ver.setdefault(src_ver, []).append(latest_row['revision'])
+            cached_ad = (adopted_by_ver, eff_has_any, ver_to_track, nr_versions)
+            lib_adoption_cache[lkey] = cached_ad
+        else:
+            adopted_by_ver, eff_has_any, ver_to_track, nr_versions = cached_ad
+
+        if preloaded_data is not None:
+            data = preloaded_data
+        else:
+            try:
+                data = read_json_readonly(p)
+            except (OSError, ValueError, TypeError):
+                continue
+        if not isinstance(data, dict) or not isinstance(data.get('version'), str):
+            continue
+        archived_dt = datetime.fromtimestamp(mtime_ts, tz=timezone.utc)
+        archived_iso = utc_text(archived_dt)
+        vdate = data.get('version_date')
+        dmtime = data.get('directory_mtime') or data.get('directory_created_at')
+        deliv_ts, deliv_at, deliv_src = resolve_delivery_time(vdate, dmtime, mtime_ts)
+        event_at = deliv_at if time_basis == 'delivery' else archived_iso
+        event_ts = deliv_ts if time_basis == 'delivery' else mtime_ts
+        event_src = deliv_src if time_basis == 'delivery' else 'archived'
+        views_obj = data.get('views') if isinstance(data.get('views'), dict) else {}
+        view_counts = {vk: len(vlist) for vk, vlist in sorted(views_obj.items()) if isinstance(vlist, list) and vlist}
+        ver = data['version']
+        adopted_revs = adopted_by_ver.get(ver) or []
+        if ver in nr_versions:
+            eff_state, eff_label = 'REVIEW', '分轨待复核'
+        elif adopted_revs:
+            eff_state, eff_label = 'ADOPTED', '已入版 ' + ', '.join(adopted_revs[:2])
+        elif eff_has_any:
+            eff_state, eff_label = 'ARCHIVED', '已归档（已被新版覆盖或未选入）'
+        else:
+            eff_state, eff_label = 'PENDING', '待建有效版'
+        raw_changes.append({
+            'vendor': v,
+            'library': lib,
+            'ip_type': ip_cfg['ip_type'],
+            'track_ip': ver_to_track.get(ver),
+            'is_new_library': lib_is_new,
+            'change_badge': '新增库' if lib_is_new else '新增交付',
+            'version': ver,
+            'version_date': vdate,
+            'directory_mtime': dmtime,
+            'archived_at': archived_iso,
+            'archived_ts': mtime_ts,
+            'delivery_at': deliv_at,
+            'delivery_ts': deliv_ts,
+            'delivery_time_source': deliv_src,
+            'event_at': event_at,
+            'event_ts': event_ts,
+            'event_time_source': event_src,
+            'file_count': sum(view_counts.values()),
+            'view_counts': view_counts,
+            'eff_state': eff_state,
+            'eff_label': eff_label,
+        })
+
+    raw_changes.sort(key=lambda r: (r['event_ts'], r['vendor'], r['library'], r['version']), reverse=True)
     nl_changes.sort(key=lambda r: (r['observed_ts'], r['vendor'], r['library'], r['nl_version']), reverse=True)
 
     totals = (refresh_info or {}).get('totals') or {}
@@ -1105,11 +1410,20 @@ def workspace_activity_and_readiness(work, *, days: int | None = 7, now=None, re
     idx_fresh = int(totals.get('index_fresh', 0))
     idx_issue = int(totals.get('index_stale_or_unverified', 0)) + int(totals.get('index_missing', 0))
 
+    raw_deliv_total = sql_raw['total_raw_deliveries'] if sql_raw is not None else (total_raw_candidates if raw_truncated else len(raw_changes))
+    new_lib_deliv_total = (
+        sql_raw['new_library_deliveries']
+        if sql_raw is not None
+        else (total_new_lib_delivs if raw_truncated else sum(1 for r in raw_changes if r['is_new_library']))
+    )
+
     return {
         'work': str(root),
         'now': utc_text(now_dt),
         'window_days': days,
         'window_label': f'近 {days} 日' if days is not None else '全部历史',
+        'time_basis': time_basis,
+        'time_basis_label': '按 RAW 交付日期' if time_basis == 'delivery' else '按工作台发现时间',
         'cutoff': utc_text(cutoff) if cutoff is not None else None,
         'readiness': {
             'config_exists': config_exists,
@@ -1131,12 +1445,16 @@ def workspace_activity_and_readiness(work, *, days: int | None = 7, now=None, re
             'liberty_filter_threshold': lf_cfg.get('threshold'),
         },
         'counts': {
-            'new_libraries': len(new_libraries_set),
-            'raw_deliveries': len(raw_changes),
-            'raw_libraries_touched': len(active_raw_libs),
+            'new_libraries': sql_raw['new_libraries'] if sql_raw is not None else len(new_libraries_set),
+            'raw_deliveries': raw_deliv_total,
+            'new_library_deliveries': new_lib_deliv_total,
+            'existing_library_deliveries': max(0, raw_deliv_total - new_lib_deliv_total),
+            'raw_libraries_touched': sql_raw['raw_libraries_touched'] if sql_raw is not None else len(active_raw_libs),
             'nl_changes': len(nl_changes),
             'nl_libraries_touched': len(active_nl_libs),
         },
+        'raw_changes_truncated': sql_raw['raw_changes_truncated'] if sql_raw is not None else raw_truncated,
+        'raw_changes_shown': len(raw_changes),
         'raw_changes': raw_changes,
         'nl_changes': nl_changes,
     }
@@ -1200,6 +1518,18 @@ def collect_json_inventory(work, refresh_info, libraries, *, include_workspace=T
 
     root = Path(work)
     filters = filters or {}
+    if len(libraries or ()) > 50:
+        from .catalog_projection import is_projection_fresh_readonly, query_catalog_json_inventory
+        if is_projection_fresh_readonly(root):
+            sql_inv = query_catalog_json_inventory(
+                root,
+                include_workspace=include_workspace,
+                filters=filters,
+                page_size=page_size,
+                ensure_fresh=False,
+            )
+            if sql_inv is not None:
+                return sql_inv
     if page_size is None:
         try:
             page_size = workbench_runtime_settings(root)['json_inventory_page_size']
@@ -1762,6 +2092,9 @@ def query_file_index(
     rows = []
     views = []
     nl_versions = []
+    facet_views = {}
+    facet_adoption = {'all': 0, 'adopted': 0, 'unadopted': 0}
+    facet_nl_rel = {}
     if index:
         views = sorted(index['views'])
         nl_versions = sorted({n['nl_version'] for n in index['nl_snapshots']})
@@ -1783,8 +2116,6 @@ def query_file_index(
         if not revision and index['revisions']:
             revision = index['revisions'][-1]
         for kind, group in index['views'].items():
-            if view and kind != view:
-                continue
             for path, history in group.items():
                 if delivery and not any(r['version'] == delivery for r in history['raw']):
                     continue
@@ -1795,12 +2126,28 @@ def query_file_index(
                 effective_in_rev = None
                 if revision:
                     effective_in_rev = next((e for e in history['effective'] if e['revision'] == revision), None)
-                if adoption == 'adopted' and not effective_in_rev:
-                    continue
-                if adoption == 'unadopted' and effective_in_rev:
-                    continue
                 nl_latest, nl_relation = compare_formal_member(latest, history['nl'], effective_in_rev)
-                if nl_rel and nl_relation != nl_rel:
+
+                match_view = (not view or kind == view)
+                match_adopt = (
+                    not adoption
+                    or (adoption == 'adopted' and bool(effective_in_rev))
+                    or (adoption == 'unadopted' and not effective_in_rev)
+                )
+                match_nl = (not nl_rel or nl_relation == nl_rel)
+
+                if match_adopt and match_nl:
+                    facet_views[kind] = facet_views.get(kind, 0) + 1
+                if match_view and match_nl:
+                    facet_adoption['all'] += 1
+                    if effective_in_rev:
+                        facet_adoption['adopted'] += 1
+                    else:
+                        facet_adoption['unadopted'] += 1
+                if match_view and match_adopt:
+                    facet_nl_rel[nl_relation] = facet_nl_rel.get(nl_relation, 0) + 1
+
+                if not (match_view and match_adopt and match_nl):
                     continue
                 rows.append({
                     'view': kind,
@@ -1833,4 +2180,271 @@ def query_file_index(
         'page_size': page_size,
         'total': total,
         'revision': revision,
+        'facet_counts': {
+            'views': facet_views,
+            'adoption': facet_adoption,
+            'nl_rel': facet_nl_rel,
+        },
+    }
+
+
+def delivery_coverage(work, vendor: str, library: str, version: str) -> dict:
+    """Read-only per-delivery coverage view aggregating file-level track membership and saved check results.
+
+    Guarantees 100% file completeness: every `(view, path)` present in the archived physical delivery
+    is accounted for under `EXCLUSIVE`, `SHARED`, `MULTI_TRACK`, `IGNORED`, or `UNASSIGNED`.
+    Never scans RAW and never creates or mutates any CheckResult.
+    """
+    from .ip_partition import (
+        format_file_key,
+        is_member_allowed,
+        load_partition,
+        resolve_track_membership,
+    )
+    from .minimal_effective import list_track_effective_ips
+
+    root = Path(work).resolve(strict=True)
+    folder = library_folder(root, vendor, library)
+    if not folder.is_dir():
+        raise ValueError(f'库目录不存在: {vendor}/{library}')
+
+    deliveries = _deliveries(folder, vendor, library)
+    if version not in deliveries:
+        raise ValueError(f'交付版本不存在: {vendor}/{library} {version}')
+    deliv = deliveries[version]
+
+    ip_cfg = library_ip_config(root, vendor, library)
+    is_multi = bool(ip_cfg['is_multi_track'])
+    part = load_partition(root, vendor, library) if is_multi else None
+    shared_set = set((part.get('shared_files') or {}).get(version) or []) if part else set()
+    multi_map = dict((part.get('multi_track_files') or {}).get(version) or {}) if part else {}
+    ignored_set = set((part.get('ignored_files') or {}).get(version) or []) if part else set()
+
+    # Collect candidate tracks
+    if is_multi:
+        track_ips = list(dict.fromkeys([
+            *(part['tracks'].keys() if part else []),
+            *ip_cfg['ip_list'],
+            *list_track_effective_ips(folder, library),
+        ]))
+        memberships: dict[str | None, dict | None] = {
+            ip: resolve_track_membership(root, vendor, library, ip) for ip in track_ips
+        }
+    else:
+        track_ips = [None]
+        memberships = {None: None}
+
+    # Preload track histories and per-(track, revision) saved check payloads (cached in-memory)
+    track_histories: dict[str | None, list] = {}
+    adopted_revs_map: dict[tuple[str | None, str, str], list[str]] = {}
+    rev_delivery_counts: dict[tuple[str | None, str], int] = {}
+    for ip in track_ips:
+        try:
+            hist = _history(folder, library, business_ip=ip)
+        except (OSError, ValueError):
+            hist = []
+        track_histories[ip] = hist
+        for _, _, row in hist:
+            rev = row['revision']
+            cnt = 0
+            for (v, p), src_ver in _flat(row.get('views') or {}).items():
+                if src_ver == version:
+                    adopted_revs_map.setdefault((ip, v, p), []).append(rev)
+                    cnt += 1
+            if cnt > 0:
+                rev_delivery_counts[(ip, rev)] = cnt
+
+    check_cache: dict[tuple[str | None, str], dict | None] = {}
+
+    def _check_info(ip_val, rev_val):
+        key = (ip_val, rev_val)
+        if key not in check_cache:
+            meta = latest_check_for_revision(root, vendor, library, rev_val, business_ip=ip_val)
+            if not meta:
+                check_cache[key] = None
+            else:
+                file_statuses = {}
+                check_path = Path(meta['check_path'])
+                try:
+                    rep = json.loads(check_path.read_text(encoding='utf-8'))
+                    for frow in rep.get('files') or []:
+                        file_statuses[(frow.get('view'), frow.get('path'))] = frow.get('status') or 'NOT_RUN'
+                except (OSError, ValueError, TypeError):
+                    pass
+                check_cache[key] = {
+                    'check_name': meta['check_name'],
+                    'state': meta['state'],
+                    'failed_checks': meta['failed_checks'],
+                    'inconclusive_checks': meta['inconclusive_checks'],
+                    'failed_files': meta['failed_files'],
+                    'run_at': meta['run_at'],
+                    'file_statuses': file_statuses,
+                }
+        return check_cache[key]
+
+    files_out = []
+    counts = {
+        'exclusive': 0,
+        'shared': 0,
+        'multi_track': 0,
+        'ignored': 0,
+        'unassigned': 0,
+    }
+    tracks_involved_set: set[str | None] = set()
+
+    for view, paths in sorted((deliv.get('views') or {}).items()):
+        for rel in sorted(paths):
+            fkey = format_file_key(view, rel)
+            if fkey in ignored_set:
+                counts['ignored'] += 1
+                files_out.append({
+                    'view': view,
+                    'path': rel,
+                    'file_key': fkey,
+                    'assignment_kind': 'IGNORED',
+                    'tracks': [],
+                })
+                continue
+
+            if is_multi:
+                assigned_ips = []
+                for ip in track_ips:
+                    m = memberships.get(ip)
+                    if (m is not None and is_member_allowed(m, version, view, rel)) or ((ip, view, rel) in adopted_revs_map):
+                        assigned_ips.append(ip)
+                if not assigned_ips:
+                    kind = 'UNASSIGNED'
+                    counts['unassigned'] += 1
+                elif fkey in shared_set:
+                    kind = 'SHARED'
+                    counts['shared'] += 1
+                elif fkey in multi_map or len(assigned_ips) > 1:
+                    kind = 'MULTI_TRACK'
+                    counts['multi_track'] += 1
+                else:
+                    kind = 'EXCLUSIVE'
+                    counts['exclusive'] += 1
+            else:
+                assigned_ips = [None]
+                kind = 'EXCLUSIVE'
+                counts['exclusive'] += 1
+
+            per_track_entries = []
+            for ip in assigned_ips:
+                tracks_involved_set.add(ip)
+                cand_revs = adopted_revs_map.get((ip, view, rel)) or []
+                rev = None
+                cinfo = None
+                # Prefer the latest referencing revision that already has a saved check for this exact file
+                for cand_r in reversed(cand_revs):
+                    ci = _check_info(ip, cand_r)
+                    if ci is not None:
+                        rev, cinfo = cand_r, ci
+                        break
+                if rev is None and cand_revs:
+                    rev = cand_revs[-1]
+                f_status = cinfo['file_statuses'].get((view, rel), 'NOT_RUN') if cinfo else 'NOT_RUN'
+                per_track_entries.append({
+                    'business_ip': ip,
+                    'revision': rev,
+                    'file_status': f_status,
+                    'check_name': cinfo['check_name'] if cinfo else None,
+                    'check_state': cinfo['state'] if cinfo else None,
+                    'failed_checks': cinfo['failed_checks'] if cinfo else None,
+                })
+
+            files_out.append({
+                'view': view,
+                'path': rel,
+                'file_key': fkey,
+                'assignment_kind': kind,
+                'tracks': per_track_entries,
+            })
+
+    # Per-track summary
+    tracks_summary = []
+    ordered_involved = [ip for ip in track_ips if ip in tracks_involved_set]
+    for ip in ordered_involved:
+        revs_for_deliv = sorted({
+            r for (t_ip, r) in rev_delivery_counts if t_ip == ip
+        })
+        target_rev = None
+        if revs_for_deliv:
+            # Prefer revision covering the most files of `version` (ties -> checked rev, then latest rev)
+            target_rev = max(
+                revs_for_deliv,
+                key=lambda r: (rev_delivery_counts.get((ip, r), 0), 1 if _check_info(ip, r) is not None else 0, r),
+            )
+        cinfo = _check_info(ip, target_rev) if target_rev else None
+        track_file_count = sum(1 for f in files_out if any(t['business_ip'] == ip for t in f['tracks']))
+        tracks_summary.append({
+            'business_ip': ip,
+            'file_count': track_file_count,
+            'revisions_referencing_delivery': revs_for_deliv,
+            'latest_revision_for_delivery': target_rev,
+            'checked': cinfo is not None,
+            'check_name': cinfo['check_name'] if cinfo else None,
+            'check_state': cinfo['state'] if cinfo else None,
+            'failed_checks': cinfo['failed_checks'] if cinfo else None,
+        })
+
+    return {
+        'vendor': vendor,
+        'library': library,
+        'version': version,
+        'is_multi_track': is_multi,
+        'is_mixed': is_multi and len(ordered_involved) > 1,
+        'tracks': tracks_summary,
+        'summary': {
+            'total_files': len(files_out),
+            'exclusive_files': counts['exclusive'],
+            'shared_files': counts['shared'],
+            'multi_track_files': counts['multi_track'],
+            'ignored_files': counts['ignored'],
+            'unassigned_files': counts['unassigned'],
+            'total_tracks': len(tracks_summary),
+            'checked_tracks': sum(1 for t in tracks_summary if t['checked']),
+        },
+        'files': files_out,
+    }
+
+
+def query_pvt_inventory(
+    work,
+    vendor: str,
+    library: str,
+    *,
+    revision: str | None = None,
+    business_ip: str | None = None,
+) -> dict:
+    """Read-only PVT / Corner inventory for a saved effective revision (zero RAW scanning)."""
+    from ai_lib_qor.checks.plugins.pvt_inventory import build_pvt_inventory
+    folder = library_folder(work, vendor, library)
+    if not folder.is_dir():
+        raise ValueError(f'库目录不存在: {vendor}/{library}')
+    raw_index = PathDataQuery(work).index(vendor, library)
+    ip = str(business_ip or '').strip() or None
+    if ip:
+        index, _, _ = build_track_index_view(folder, vendor, library, raw_index, ip)
+    else:
+        index = raw_index
+    revs = index.get('revisions') or []
+    target_rev = revision if (revision and revision in revs) else (revs[-1] if revs else None)
+    members = []
+    if target_rev:
+        for view, group in (index.get('views') or {}).items():
+            if view not in ('LIBERTY', 'DB'):
+                continue
+            for rel_path, row in group.items():
+                for entry in row.get('effective') or ():
+                    if entry.get('revision') == target_rev:
+                        members.append({'view': view, 'path': rel_path, 'version': entry.get('version') or ''})
+                        break
+    inv = build_pvt_inventory(members)
+    return {
+        'vendor': vendor,
+        'library': library,
+        'business_ip': ip,
+        'revision': target_rev,
+        **inv,
     }

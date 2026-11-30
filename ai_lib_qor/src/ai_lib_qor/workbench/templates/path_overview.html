@@ -1,10 +1,14 @@
 {% extends "path_base.html" %}
 {% import "json_inventory_controls.html" as json_controls %}
-{% block title %}来源总览{% endblock %}
-{% block breadcrumbs %}<span class="crumb-curr">来源总览</span>{% endblock %}
+{% block title %}工作台总览{% endblock %}
+{% block breadcrumbs %}
+{% set _crumb_labels = {'activity': '工作台总览', 'libraries': 'IP 库清单', 'catalog': '跨库检索', 'pipeline': '同步与系统设置', 'config': '同步与系统设置 · 工作区设置'} %}
+<span id="topbar-crumb-curr" class="crumb-curr">{{ _crumb_labels.get(active_domain if active_domain is defined else 'activity', '工作台总览') }}</span>
+{% endblock %}
 
 {% block content %}
-{% set total_formals = libraries|sum(attribute='formal_count') if libraries else 0 %}
+{% set _libs_total = libraries_total if libraries_total is defined else (libraries|length if libraries else 0) %}
+{% set total_formals = refresh_info.libraries|sum(attribute='formal_count') if (refresh_info and refresh_info.libraries) else (libraries|sum(attribute='formal_count') if libraries else 0) %}
 {% set cur_domain = active_domain if active_domain is defined else 'activity' %}
 {% set cur_pipe = active_pipeline_tab if active_pipeline_tab is defined else 'layers' %}
 {% set cur_view = active_view if active_view is defined else (cur_pipe if cur_domain == 'pipeline' else cur_domain) %}
@@ -12,81 +16,158 @@
 <!-- 侧边栏收起时的紧凑 4 域切换条（侧边栏展开时隐藏，避免重复导航） -->
 <div class="collapsed-view-bar" aria-label="工作区模块快捷切换">
   <div class="seg" id="overview-collapsed-seg" role="tablist" aria-label="工作区模块切换">
-    <button type="button" class="{{ 'active' if cur_domain == 'activity' else '' }}" data-overview-nav="activity" role="tab" aria-selected="{{ 'true' if cur_domain == 'activity' else 'false' }}" onclick="switchOverviewView('activity',this)">总览与动态</button>
-    <button type="button" class="{{ 'active' if cur_domain == 'libraries' else '' }}" data-overview-nav="libraries" role="tab" aria-selected="{{ 'true' if cur_domain == 'libraries' else 'false' }}" onclick="switchOverviewView('libraries',this)">来源库资产 ({{ libraries|length }})</button>
+    <button type="button" class="{{ 'active' if cur_domain == 'activity' else '' }}" data-overview-nav="activity" role="tab" aria-selected="{{ 'true' if cur_domain == 'activity' else 'false' }}" onclick="switchOverviewView('activity',this)">工作台总览</button>
+    <button type="button" class="{{ 'active' if cur_domain == 'libraries' else '' }}" data-overview-nav="libraries" role="tab" aria-selected="{{ 'true' if cur_domain == 'libraries' else 'false' }}" onclick="switchOverviewView('libraries',this)">IP 库清单 ({{ _libs_total }})</button>
+    <button type="button" class="{{ 'active' if cur_domain == 'catalog' else '' }}" data-overview-nav="catalog" role="tab" aria-selected="{{ 'true' if cur_domain == 'catalog' else 'false' }}" onclick="switchOverviewView('catalog',this)">跨库检索</button>
     {% if refresh_info %}
-    <button type="button" class="{{ 'active' if cur_domain == 'pipeline' else '' }}" data-overview-nav="pipeline" role="tab" aria-selected="{{ 'true' if cur_domain == 'pipeline' else 'false' }}" onclick="switchOverviewView('pipeline',this)">同步与数据链</button>
-    <button type="button" class="{{ 'active' if cur_domain == 'config' else '' }}" data-overview-nav="config" role="tab" aria-selected="{{ 'true' if cur_domain == 'config' else 'false' }}" onclick="switchOverviewView('config',this)">工作区设置</button>
+    <button type="button" class="{{ 'active' if cur_domain in ('pipeline', 'config') else '' }}" data-overview-nav="pipeline" role="tab" aria-selected="{{ 'true' if cur_domain in ('pipeline', 'config') else 'false' }}" onclick="switchOverviewView('pipeline',this)">同步与系统设置</button>
     {% endif %}
   </div>
 </div>
 
-<!-- 域 1 页头：总览与动态（含核心 KPI 与待复核提醒，仅在此域展示） -->
+<!-- 域 1 页头：工作台总览（按异常管理：数据源全就绪时收进顶栏胶囊，仅异常弹出告警条） -->
+{% set _ov_rd = activity.readiness if activity else none %}
+{% set _rd_has_issue = (_ov_rd and (_ov_rd.raw_status != 'READY' or _ov_rd.formal_status == 'MISSING' or _ov_rd.formal_observation_status == 'PARTIAL')) %}
 <div id="domain-head-activity" class="domain-head-block" {% if cur_domain != 'activity' %}hidden{% endif %}>
-  <div class="page-head">
+  <div class="page-head page-head-compact page-head-tight">
     <div class="page-title-group">
-      <div class="page-eyebrow">工作区总览</div>
-      <h1>总览与数据动态</h1>
-      <p>核查数据源就绪状态，聚焦近期新增库、RAW 交付与 Formal (NL) 快照变动，浏览不触发目录扫描。</p>
+      <h1>工作台总览</h1>
     </div>
     <div class="toolbar-group">
-      <form class="inline-form" method="post" action="{{ url_for('refresh_layer') }}" data-async-url="{{ url_for('api_job_refresh') }}">
-        <input type="hidden" name="csrf" value="{{ csrf }}">
-        <input type="hidden" name="layer" value="all">
-        <button type="submit">
-          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
-          一键三层自动同步
-        </button>
-      </form>
+      {% if _ov_rd %}
+      {% set r1 = refresh_info.last_by_layer.L1 if refresh_info else none %}
+      <details class="readiness-menu" aria-label="数据源与策略状态">
+        <summary title="查看 RAW / Formal (NL) 目录就绪状态与筛选解析策略">
+          {% if _rd_has_issue %}
+            <span class="dot" style="color:var(--amber)" aria-hidden="true"></span><span>数据源异常 ▾</span>
+          {% else %}
+            <span class="dot" style="color:var(--green)" aria-hidden="true"></span><span>数据源就绪 ▾</span>
+          {% endif %}
+        </summary>
+        <div class="readiness-menu-pop">
+          <div class="readiness-pop-row">
+            <strong>RAW 数据源</strong>
+            {% if _ov_rd.raw_status == 'READY' %}
+              {% set _raw_p = _ov_rd.raw_roots[0].path.rstrip('/') if _ov_rd.raw_roots else '' %}
+              {% set _raw_tail = _raw_p.rsplit('/', 1)[-1] if '/' in _raw_p else _raw_p %}
+              <span class="state-ok-quiet" title="{{ _ov_rd.raw_roots|map(attribute='path')|join('\n') }}"><span class="dot" aria-hidden="true"></span>…/{{ _raw_tail }}{% if _ov_rd.raw_roots|length > 1 %} (+{{ _ov_rd.raw_roots|length - 1 }}){% endif %}</span>
+            {% elif _ov_rd.raw_status == 'PARTIAL' %}
+              <span class="tag tag-partial tag-sm">部分缺失</span>
+            {% elif _ov_rd.raw_status == 'MISSING' %}
+              <span class="tag tag-failed tag-sm">不可访问</span>
+            {% else %}
+              <span class="state-quiet">未配置</span>
+            {% endif %}
+          </div>
+          <div class="readiness-pop-row">
+            <strong>Formal (NL) 数据源</strong>
+            {% if _ov_rd.formal_status == 'READY' %}
+              {% set _nl_p = _ov_rd.formal_root.rstrip('/') if _ov_rd.formal_root else '' %}
+              {% set _nl_tail = _nl_p.rsplit('/', 1)[-1] if '/' in _nl_p else _nl_p %}
+              {% if _ov_rd.formal_observation_status == 'PARTIAL' %}
+                <span class="tag tag-partial tag-sm" title="{{ _ov_rd.formal_root }}">有断链 · …/{{ _nl_tail }}</span>
+              {% else %}
+                <span class="state-ok-quiet" title="{{ _ov_rd.formal_root }}"><span class="dot" aria-hidden="true"></span>{{ _ov_rd.formal_version or '已就绪' }} · …/{{ _nl_tail }}</span>
+              {% endif %}
+            {% elif _ov_rd.formal_status == 'MISSING' %}
+              <span class="tag tag-failed tag-sm">不可访问</span>
+            {% else %}
+              <span class="state-quiet">仅 RAW</span>
+            {% endif %}
+          </div>
+          <div class="readiness-pop-row text-xs muted">
+            <span>检查策略</span>
+            <span class="mono" translate="no">跳过 {{ _ov_rd.skip_parse_views|join('/') if _ov_rd.skip_parse_views else '无' }} · .lib {{ ('>' ~ _ov_rd.liberty_filter_threshold ~ '抽样') if _ov_rd.liberty_filter_enabled else '全量' }}</span>
+          </div>
+          {% if r1 %}
+          <div class="readiness-pop-row text-xs muted">
+            <span>最近来源扫描</span>
+            <span class="mono num js-local-ts" data-utc-iso="{{ r1.at }}" data-fmt="short" title="UTC: {{ r1.at }}" translate="no">{{ r1.at[5:16].replace('T',' ') }}</span>
+          </div>
+          {% endif %}
+          <div class="readiness-pop-actions">
+            <form class="inline-form" method="post" action="{{ url_for('refresh_layer') }}" data-async-url="{{ url_for('api_job_refresh') }}">
+              <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="layer" value="l1">
+              <button type="submit" class="secondary btn-xs">扫描外部来源</button>
+            </form>
+            <form class="inline-form" method="post" action="{{ url_for('refresh_layer') }}" data-async-url="{{ url_for('api_job_refresh') }}">
+              <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="layer" value="l3">
+              <button type="submit" class="secondary btn-xs">更新文件索引</button>
+            </form>
+            {% if formal_health and formal_health.has_observations %}
+            <a class="btn ghost btn-xs" href="{{ url_for('overview', view='layers', _anchor='workspace-formal-health') }}">Formal (NL) 健康</a>
+            {% endif %}
+            <button type="button" class="ghost btn-xs" onclick="this.closest('details').removeAttribute('open');switchOverviewView('config')">工作区设置</button>
+          </div>
+        </div>
+      </details>
+      {% endif %}
       <form class="inline-form" method="post" action="{{ url_for('api_job_check') }}" data-async-url="{{ url_for('api_job_check') }}">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <input type="hidden" name="kind" value="pending">
         <input type="hidden" name="lazy_excel" value="1">
-        <button type="submit" class="secondary">检查待检库</button>
+        <button type="submit" class="secondary btn-sm">批量检查待检库</button>
       </form>
-      <a class="btn secondary" href="{{ url_for('overview_export_excel') }}">
-        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-        导出总览 Excel
-      </a>
+      <a class="btn ghost btn-sm" href="{{ url_for('overview_export_excel') }}">导出 Excel</a>
+      <form class="inline-form" method="post" action="{{ url_for('refresh_layer') }}" data-async-url="{{ url_for('api_job_refresh') }}">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="layer" value="all">
+        <button type="submit" class="btn-sm" title="依次扫描外部 RAW / Formal (NL) 来源、更新有效版本与文件索引">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+          同步全部数据
+        </button>
+      </form>
     </div>
   </div>
 
   {% if summary %}
-  <div class="kpi-strip" aria-label="工作区核心指标">
+  {% set _unaccepted_libs = (summary.with_effective - summary.accepted) if (summary.with_effective > summary.accepted) else 0 %}
+  <div class="kpi-strip kpi-strip-3 kpi-strip-compact" aria-label="工作区核心指标">
     <div class="kpi-cell">
       <div class="kpi-head"><span class="kpi-label">已建有效版</span></div>
       <div class="kpi-val">{{ summary.with_effective }}<span class="kpi-denom">/ {{ summary.libraries }} 库</span></div>
-      <div class="kpi-sub">{{ summary.vendors }} 个供应商 · {{ summary.libraries - summary.with_effective }} 个待建版</div>
+      <div class="kpi-sub">{{ summary.vendors }} 个供应商{% if summary.libraries > summary.with_effective %} · {{ summary.libraries - summary.with_effective }} 库未建有效版{% endif %}</div>
     </div>
-    <div class="kpi-cell">
-      <div class="kpi-head"><span class="kpi-label">有效版本与采纳</span></div>
-      <div class="kpi-val">{{ summary.revisions }}<span class="kpi-denom">版</span><span class="kpi-denom">·</span>{{ summary.accepted }}<span class="kpi-denom">已采纳</span></div>
-      <div class="kpi-sub">最新版本与采纳版本独立维护</div>
+    <div class="kpi-cell" title="最新有效版本与版本签核独立维护，质量检查通过不会自动签核">
+      <div class="kpi-head"><span class="kpi-label">有效版本与版本签核</span></div>
+      <div class="kpi-val">{{ summary.revisions }}<span class="kpi-denom">版</span><span class="kpi-denom">·</span>{{ summary.accepted }}<span class="kpi-denom">已签核</span></div>
+      <div class="kpi-sub">{% if _unaccepted_libs > 0 %}待签核 {{ _unaccepted_libs }} 库{% elif summary.with_effective > 0 %}已建版库均已签核{% else %}—{% endif %}</div>
     </div>
-    <div class="kpi-cell {{ 'ok' if summary.libraries > 0 and summary.issues == 0 else ('warn' if summary.issues > 0 else '') }}">
+    <div class="kpi-cell {{ 'ok' if summary.libraries > 0 and summary.issues == 0 else ('warn' if summary.issues > 0 else '') }}" title="仅校验文件索引与 IP 归属完整性，不含质量检查结论">
       <div class="kpi-head">
-        <span class="kpi-label">{{ '索引与分轨状态' if needs_review_libraries else '索引同步' }}</span>
+        <span class="kpi-label">{{ '索引与归属状态' if needs_review_libraries else '索引同步状态' }}</span>
         {% if summary.issues > 0 %}
           <span class="tag tag-partial tag-sm"><span class="dot" aria-hidden="true"></span>待处理</span>
         {% elif summary.libraries > 0 %}
-          <span class="tag tag-new tag-sm"><span class="dot" aria-hidden="true"></span>正常</span>
+          <span class="state-ok-quiet"><span class="dot" aria-hidden="true"></span>正常</span>
         {% endif %}
       </div>
       <div class="kpi-val">
-        {% if summary.libraries == 0 %}暂无库{% elif summary.issues == 0 %}{{ summary.libraries }}<span class="kpi-denom">可查询</span>{% else %}{{ summary.issues }}<span class="kpi-denom">需处理</span>{% endif %}
+        {% if summary.libraries == 0 %}暂无库{% elif summary.issues == 0 %}{{ summary.libraries }}<span class="kpi-denom">已同步</span>{% else %}{{ summary.issues }}<span class="kpi-denom">需处理</span>{% endif %}
       </div>
+      {% if summary.issues > 0 %}
       <div class="kpi-sub">
-        {% if summary.issues > 0 %}
-          {% if needs_review_libraries %}含 {{ needs_review_libraries|length }} 库分轨待复核 · {% endif %}<a href="?view=libraries#libraries-section" onclick="event.preventDefault();jumpToIssueLibraries()">筛选待处理库</a>
-        {% else %}
-          仅校验索引完整性，不含质检结论
-        {% endif %}
+        {% if needs_review_libraries %}含 {{ needs_review_libraries|length }} 库 IP 归属待复核 · {% endif %}<a href="?view=libraries#libraries-section" onclick="event.preventDefault();jumpToIssueLibraries()">筛选待处理库</a>
       </div>
+      {% endif %}
     </div>
-    <div class="kpi-cell">
-      <div class="kpi-head"><span class="kpi-label">工作区占用</span></div>
-      <div class="kpi-val" translate="no">{{ storage_display.total if storage_display else '—' }}</div>
-      <div class="kpi-sub">{% if storage_display %}归档 {{ storage_display.auth }} · 缓存 {{ storage_display.cache }}{% else %}只读统计{% endif %}</div>
+  </div>
+  {% endif %}
+
+  {% if _rd_has_issue %}
+  {% set _raw_st_zh = {'READY': '就绪', 'PARTIAL': '部分缺失', 'MISSING': '不可访问', 'UNCONFIGURED': '未配置'} %}
+  <div id="activity-readiness-strip" class="alert-strip alert-strip-warn" role="alert" aria-label="数据源异常提醒">
+    <div class="alert-strip-main">
+      <strong>数据源需关注：</strong>
+      {% if _ov_rd.raw_status != 'READY' %}<span class="tag tag-failed tag-sm">RAW {{ _raw_st_zh.get(_ov_rd.raw_status, _ov_rd.raw_status) }}</span>{% endif %}
+      {% if _ov_rd.formal_status == 'MISSING' %}<span class="tag tag-failed tag-sm">Formal (NL) 目录不可访问</span>{% endif %}
+      {% if _ov_rd.formal_observation_status == 'PARTIAL' %}<span class="tag tag-partial tag-sm">Formal (NL) 存在断链</span>{% endif %}
+    </div>
+    <div class="toolbar-group">
+      {% if formal_health and formal_health.has_observations %}
+      <a class="btn secondary btn-xs" href="{{ url_for('overview', view='layers', _anchor='workspace-formal-health') }}">查看断链明细</a>
+      {% endif %}
+      <button type="button" class="ghost btn-xs" onclick="switchOverviewView('config')">工作区设置</button>
     </div>
   </div>
   {% endif %}
@@ -95,11 +176,11 @@
   <div class="alert-strip alert-strip-warn" role="status" aria-label="多业务 IP 分轨待复核提醒">
     <div class="alert-strip-main">
       <svg class="ico notice-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-      <strong>业务 IP 分轨存在待复核项（共 <span class="num">{{ summary.needs_review_total }}</span> 项）</strong>
+      <strong>业务 IP 分轨待复核（<span class="num">{{ summary.needs_review_total }}</span> 项）</strong>
       <div class="sync-lib-pills">
         {% for nr_lib in needs_review_libraries %}
         <a class="chip" href="{{ url_for('library_page',vendor=nr_lib.vendor,library=nr_lib.library) }}#deliveries" translate="no">
-          {{ nr_lib.vendor }}/{{ nr_lib.library }} · 待复核 {{ nr_lib.needs_review_count }}
+          {{ nr_lib.vendor }}/{{ nr_lib.library }} ({{ nr_lib.needs_review_count }})
         </a>
         {% endfor %}
       </div>
@@ -109,54 +190,61 @@
   {% endif %}
 </div>
 
-<!-- 域 2 页头：来源库资产 -->
+<!-- 域 2 页头：IP 库清单 -->
 <div id="domain-head-libraries" class="domain-head-block" {% if cur_domain != 'libraries' %}hidden{% endif %}>
-  <div class="page-head page-head-compact">
+  <div class="page-head page-head-compact page-head-tight">
     <div class="page-title-group">
-      <div class="page-eyebrow">工作区资产</div>
-      <h1>来源库资产清单</h1>
-      <p>逐库查看来源归档（L1）、有效版本与采纳状态（L2）及文件索引同步状态（L3），支持多维即时筛选。</p>
+      <h1>IP 库清单</h1>
     </div>
     <div class="toolbar-group">
+      <span class="muted num text-xs" id="lib-visible-count" aria-live="polite">共 {{ _libs_total }} 个库{% if libraries_pagination %} · 命中 {{ libraries_pagination.total }}（{{ libraries_pagination.page }}/{{ libraries_pagination.total_pages }} 页）{% endif %}</span>
       <form class="inline-form" method="post" action="{{ url_for('api_job_check') }}" data-async-url="{{ url_for('api_job_check') }}">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <input type="hidden" name="kind" value="pending">
         <input type="hidden" name="lazy_excel" value="1">
-        <button type="submit" class="secondary">检查待检库</button>
+        <button type="submit" class="secondary btn-sm">批量检查待检库</button>
       </form>
-      <a class="btn secondary" href="{{ url_for('overview_export_excel') }}">导出总览 Excel</a>
+      <a class="btn ghost btn-sm" href="{{ url_for('overview_export_excel') }}">导出 Excel</a>
     </div>
   </div>
 </div>
 
-<!-- 域 3 页头：同步与数据链 -->
-<div id="domain-head-pipeline" class="domain-head-block" {% if cur_domain != 'pipeline' %}hidden{% endif %}>
-  <div class="page-head page-head-compact">
+<!-- 域 2.5 页头：跨库检索 -->
+<div id="domain-head-catalog" class="domain-head-block" {% if cur_domain != 'catalog' %}hidden{% endif %}>
+  <div class="page-head page-head-compact page-head-tight">
     <div class="page-title-group">
-      <div class="page-eyebrow">数据链路运维</div>
-      <h1>同步与数据链</h1>
-      <p>核对 L1/L2/L3 各层健康状态、底层 JSON 产物更新时间与历史同步批次留痕。</p>
+      <h1>跨库检索</h1>
+    </div>
+    <div class="toolbar-group">
+      <a class="btn ghost btn-sm" href="{{ url_for('overview_export_excel') }}">导出 Excel</a>
+    </div>
+  </div>
+</div>
+
+<!-- 域 3 页头：同步与系统设置 -->
+<div id="domain-head-pipeline" class="domain-head-block" {% if cur_domain != 'pipeline' %}hidden{% endif %}>
+  <div class="page-head page-head-compact page-head-tight">
+    <div class="page-title-group">
+      <h1>同步与系统设置</h1>
     </div>
     <div class="toolbar-group">
       <form class="inline-form" method="post" action="{{ url_for('refresh_layer') }}" data-async-url="{{ url_for('api_job_refresh') }}">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <input type="hidden" name="layer" value="all">
-        <button type="submit">
+        <button type="submit" class="btn-sm">
           <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
-          一键三层自动同步
+          同步全部数据
         </button>
       </form>
     </div>
   </div>
 </div>
 
-<!-- 域 4 页头：工作区设置（独立清爽，无 KPI 与强制同步按钮） -->
+<!-- 域 4 页头：工作区设置（独立清爽，兼容 ?view=config） -->
 <div id="domain-head-config" class="domain-head-block" {% if cur_domain != 'config' %}hidden{% endif %}>
-  <div class="page-head page-head-compact">
+  <div class="page-head page-head-compact page-head-tight">
     <div class="page-title-group">
-      <div class="page-eyebrow">系统配置</div>
       <h1>工作区设置</h1>
-      <p>维护 RAW / Formal 根目录、跳过解析视图、A+ 初始折叠窗口与 Liberty 抽样策略；仅保存配置不触发目录扫描。</p>
     </div>
   </div>
 </div>
@@ -166,233 +254,175 @@
 {% set r2 = refresh_info.last_by_layer.L2 %}
 {% set r3 = refresh_info.last_by_layer.L3 %}
 {% set _sync_meta = {
-  'activity': ('数据源就绪与近期变动', '核查数据源是否就绪，对比当前时间展示' ~ (activity.window_label if activity else '近 7 日') ~ '新增库、RAW 交付与 Formal (NL) 快照变动。'),
-  'layers':   ('三层同步健康状态', '按来源归档（L1）、有效版本（L2）与文件索引（L3）逐层核对规模并按需单独刷新。'),
-  'json':     ('JSON 产物与更新时间明细', '切换下方筛选项自动生效，快速定位各层 JSON 状态与更新时间。'),
-  'history':  ('同步批次记录明细', '按时间倒序留存每次 L1 / L2 / L3 同步批次的变更与异常明细。'),
-  'config':   ('来源目录与检查策略', '修改后可「仅保存配置」即时生效，或选择「保存并立即同步」执行刷新。')
+  'activity': ('工作台总览', ''),
+  'layers':   ('同步状态与 Formal (NL) 健康', ''),
+  'json':     ('数据归档文件明细', ''),
+  'history':  ('同步日志', ''),
+  'config':   ('工作区设置', '')
 } %}
 {% set _cur_meta = _sync_meta.get(cur_view, _sync_meta['activity']) %}
-<section id="sync-center-section" class="card scroll-anchor" aria-label="三层数据刷新中心" {% if cur_domain == 'libraries' %}hidden{% endif %}>
-  <div class="card-head">
+<section id="sync-center-section" class="card scroll-anchor" aria-label="数据同步与设置中心" {% if cur_domain in ('libraries', 'catalog') %}hidden{% endif %}>
+  <div id="sync-center-head" class="card-head" {% if cur_domain == 'activity' %}hidden{% endif %}>
     <div>
       <h2 id="sync-center-title">{{ _cur_meta[0] }}</h2>
-      <p id="sync-center-desc">{{ _cur_meta[1] }}</p>
     </div>
     <div class="toolbar-group">
-      <!-- 仅在「同步与数据链」域显示的 3 项二级页签 -->
-      <div class="seg" id="pipeline-sub-seg" role="tablist" aria-label="同步数据链子视图" {% if cur_domain != 'pipeline' %}hidden{% endif %}>
-        <button type="button" class="{{ 'active' if cur_pipe == 'layers' else '' }}" data-pipe-tab="layers" role="tab" aria-selected="{{ 'true' if cur_pipe == 'layers' else 'false' }}" onclick="switchPipelineTab('layers',this)">三层状态</button>
+      <!-- 在「同步与系统设置」域展示的 4 项二级页签 -->
+      <div class="seg" id="pipeline-sub-seg" role="tablist" aria-label="同步与系统设置子视图" {% if cur_domain not in ('pipeline', 'config') %}hidden{% endif %}>
+        <button type="button" class="{{ 'active' if cur_domain == 'pipeline' and cur_pipe == 'layers' else '' }}" data-pipe-tab="layers" role="tab" aria-selected="{{ 'true' if cur_domain == 'pipeline' and cur_pipe == 'layers' else 'false' }}" onclick="switchPipelineTab('layers',this)">同步状态与 Formal (NL) 健康</button>
         {% if json_inventory %}
-        <button type="button" class="{{ 'active' if cur_pipe == 'json' else '' }}" data-pipe-tab="json" role="tab" aria-selected="{{ 'true' if cur_pipe == 'json' else 'false' }}" onclick="switchPipelineTab('json',this)">JSON 产物 ({{ json_inventory.counts.total }})</button>
+        <button type="button" class="{{ 'active' if cur_domain == 'pipeline' and cur_pipe == 'json' else '' }}" data-pipe-tab="json" role="tab" aria-selected="{{ 'true' if cur_domain == 'pipeline' and cur_pipe == 'json' else 'false' }}" onclick="switchPipelineTab('json',this)">数据归档文件 ({{ json_inventory.counts.total }})</button>
+        {% elif json_inventory_lazy %}
+        <button type="button" class="{{ 'active' if cur_domain == 'pipeline' and cur_pipe == 'json' else '' }}" data-pipe-tab="json" data-lazy-url="{{ url_for('overview', view='json') }}" role="tab" aria-selected="{{ 'true' if cur_domain == 'pipeline' and cur_pipe == 'json' else 'false' }}" onclick="switchPipelineTab('json',this)">数据归档文件（按需）</button>
         {% endif %}
-        <button type="button" class="{{ 'active' if cur_pipe == 'history' else '' }}" data-pipe-tab="history" role="tab" aria-selected="{{ 'true' if cur_pipe == 'history' else 'false' }}" onclick="switchPipelineTab('history',this)">批次记录 ({{ refresh_info.recent_runs|length }})</button>
+        <button type="button" class="{{ 'active' if cur_domain == 'pipeline' and cur_pipe == 'history' else '' }}" data-pipe-tab="history" role="tab" aria-selected="{{ 'true' if cur_domain == 'pipeline' and cur_pipe == 'history' else 'false' }}" onclick="switchPipelineTab('history',this)">同步日志 ({{ refresh_info.recent_runs|length }})</button>
+        <button type="button" class="{{ 'active' if cur_domain == 'config' else '' }}" data-pipe-tab="config" role="tab" aria-selected="{{ 'true' if cur_domain == 'config' else 'false' }}" onclick="switchOverviewView('config')">工作区设置</button>
       </div>
-      <button type="button" id="overview-to-libs-btn" class="ghost btn-xs" {% if cur_domain != 'activity' %}hidden{% endif %} onclick="switchOverviewView('libraries')">查看全部 {{ libraries|length }} 个库 →</button>
+      <button type="button" id="overview-to-libs-btn" class="ghost btn-xs" hidden onclick="switchOverviewView('libraries')">全部 {{ _libs_total }} 库 →</button>
     </div>
   </div>
 
-  <!-- 视图 1（默认）：数据源就绪检查 + 近 7 日 RAW 新增库与 Formal (NL) 变动表格 -->
+  <!-- 视图 1（默认）：近 N 日 RAW 与 Formal (NL) 双 Tab 变动清单 -->
   {% if activity %}
   {% set rd = activity.readiness %}
   <div id="sync-pane-activity" class="sync-pane" role="tabpanel" {% if cur_view != 'activity' %}hidden{% endif %}>
-    <!-- 1. 数据源与工作区就绪检查条 -->
-    <div class="readiness-grid" aria-label="数据源与工作区就绪检查">
-      <div class="readiness-card">
-        <div class="readiness-head">
-          <span class="readiness-title">RAW 数据源</span>
-          {% if rd.raw_status == 'READY' %}
-            <span class="tag tag-new tag-sm"><span class="dot" aria-hidden="true"></span>已就绪 ({{ rd.raw_roots|length }})</span>
-          {% elif rd.raw_status == 'PARTIAL' %}
-            <span class="tag tag-partial tag-sm"><span class="dot" aria-hidden="true"></span>部分缺失</span>
-          {% elif rd.raw_status == 'MISSING' %}
-            <span class="tag tag-failed tag-sm"><span class="dot" aria-hidden="true"></span>目录不可访问</span>
-          {% else %}
-            <span class="tag tag-inherited tag-sm">未配置</span>
-          {% endif %}
-        </div>
-        <div class="readiness-body">
-          {% if rd.raw_roots %}
-            <span class="mono readiness-path" title="{{ rd.raw_roots|map(attribute='path')|join('\n') }}" translate="no">{{ rd.raw_roots[0].path }}{% if rd.raw_roots|length > 1 %} (+{{ rd.raw_roots|length - 1 }}){% endif %}</span>
-          {% else %}
-            <span class="muted text-xs">请在「目录配置」填写 RAW 根目录</span>
-          {% endif %}
-        </div>
-        <div class="readiness-foot">
-          <span class="muted text-xs num">{{ ('最近 ' ~ r1.at[5:16].replace('T',' ') ~ ' UTC') if r1 else '尚未盘点' }}</span>
-          <form class="inline-form" method="post" action="{{ url_for('refresh_layer') }}" data-async-url="{{ url_for('api_job_refresh') }}">
-            <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="layer" value="l1">
-            <button type="submit" class="ghost btn-xs">刷新 L1</button>
-          </form>
-        </div>
+    <!-- 1. 双 Tab 头（RAW 变动 | Formal NL 变动） + 时间窗口与口径切换 -->
+    {% set cur_days = activity.window_days if activity.window_days is not none else 'all' %}
+    {% set cur_basis = activity.time_basis or 'delivery' %}
+    <div class="activity-tab-bar">
+      <div class="activity-tab-list" role="tablist" aria-label="近期数据变动类型切换">
+        <button type="button" class="activity-tab-btn active" id="act-tab-raw" data-act-tab="raw" role="tab" aria-selected="true" aria-controls="act-pane-raw" onclick="switchActivityTab('raw', this)">
+          <span>{% if cur_basis == 'delivery' %}{{ activity.window_label }} RAW 交付变动{% else %}{{ activity.window_label }}工作台新扫入库与交付{% endif %}</span>
+          <span class="activity-tab-count num">{{ activity.counts.raw_deliveries }}</span>
+        </button>
+        <button type="button" class="activity-tab-btn" id="act-tab-nl" data-act-tab="nl" role="tab" aria-selected="false" aria-controls="act-pane-nl" onclick="switchActivityTab('nl', this)">
+          <span>Formal (NL) 快照变动</span>
+          <span class="activity-tab-count num">{{ activity.counts.nl_changes }}</span>
+        </button>
       </div>
-
-      <div class="readiness-card">
-        <div class="readiness-head">
-          <span class="readiness-title">Formal (NL) 数据源</span>
-          {% if rd.formal_status == 'READY' %}
-            {% if rd.formal_observation_status == 'PARTIAL' %}
-              <span class="tag tag-partial tag-sm"><span class="dot" aria-hidden="true"></span>就绪 · 有断链</span>
-            {% else %}
-              <span class="tag tag-new tag-sm"><span class="dot" aria-hidden="true"></span>已就绪</span>
-            {% endif %}
-          {% elif rd.formal_status == 'MISSING' %}
-            <span class="tag tag-failed tag-sm"><span class="dot" aria-hidden="true"></span>目录不可访问</span>
-          {% else %}
-            <span class="tag tag-inherited tag-sm">未配置（仅 RAW 模式）</span>
-          {% endif %}
-        </div>
-        <div class="readiness-body">
-          {% if rd.formal_root %}
-            <span class="mono readiness-path" title="{{ rd.formal_root }}" translate="no">{{ rd.formal_root }}</span>
-          {% else %}
-            <span class="muted text-xs">无 Formal 时按 A+ 窗口从 RAW 自动建版</span>
-          {% endif %}
-        </div>
-        <div class="readiness-foot">
-          <span class="muted text-xs num">
-            {% if rd.formal_version %}阶段 <strong translate="no">{{ rd.formal_version }}</strong>{% else %}自动识别阶段{% endif %}{% if rd.formal_independent_count %} · NL 独立 {{ rd.formal_independent_count }}{% endif %}
-          </span>
-          <button type="button" class="ghost btn-xs" onclick="switchSyncTab('config')">配置</button>
-        </div>
-      </div>
-
-      <div class="readiness-card">
-        <div class="readiness-head">
-          <span class="readiness-title">版本与索引就绪</span>
-          {% if rd.indexes_issue > 0 %}
-            <span class="tag tag-partial tag-sm"><span class="dot" aria-hidden="true"></span>{{ rd.indexes_issue }} 库待处理</span>
-          {% elif rd.libraries_total > 0 %}
-            <span class="tag tag-new tag-sm"><span class="dot" aria-hidden="true"></span>全部就绪</span>
-          {% else %}
-            <span class="tag tag-inherited tag-sm">暂无数据</span>
-          {% endif %}
-        </div>
-        <div class="readiness-body num">
-          <strong>{{ rd.libraries_with_effective }} / {{ rd.libraries_total }}</strong> 库已建版 · <strong>{{ rd.indexes_ready }} / {{ rd.libraries_total }}</strong> 索引同步
-        </div>
-        <div class="readiness-foot">
-          <span class="muted text-xs num">{{ ('最近 ' ~ r3.at[5:16].replace('T',' ') ~ ' UTC') if r3 else '尚未刷新索引' }}</span>
-          <form class="inline-form" method="post" action="{{ url_for('refresh_layer') }}" data-async-url="{{ url_for('api_job_refresh') }}">
-            <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="layer" value="l3">
-            <button type="submit" class="ghost btn-xs">刷新 L3</button>
-          </form>
-        </div>
-      </div>
-
-      <div class="readiness-card">
-        <div class="readiness-head">
-          <span class="readiness-title">检查与演进策略</span>
-          <span class="tag tag-inherited tag-sm">已生效</span>
-        </div>
-        <div class="readiness-body text-xs">
-          <div>跳过解析：<span class="mono" translate="no">{{ rd.skip_parse_views|join('/') if rd.skip_parse_views else '无（全视图）' }}</span></div>
-          <div class="muted mt-2xs">A+ 折叠窗口：<strong class="num">{{ rd.initial_delivery_tail if rd.initial_delivery_tail else '全展开' }}</strong> · .lib 抽样：{{ ('>' ~ rd.liberty_filter_threshold) if rd.liberty_filter_enabled else '全量' }}</div>
-        </div>
-        <div class="readiness-foot">
-          <span class="muted text-xs">可全局或单库覆盖</span>
-          <button type="button" class="ghost btn-xs" onclick="switchSyncTab('config')">调整策略</button>
-        </div>
-      </div>
-    </div>
-
-    <!-- 2. 时间窗口切换与汇总统计栏 -->
-    <div class="activity-toolbar">
       <div class="toolbar-group">
-        <div class="seg" role="group" aria-label="变动统计时间窗口">
-          <a class="seg-link {{ 'active' if activity.window_days == 7 else '' }}" href="{{ url_for('overview', days=7, _anchor='sync-center-section') }}">近 7 日</a>
-          <a class="seg-link {{ 'active' if activity.window_days == 30 else '' }}" href="{{ url_for('overview', days=30, _anchor='sync-center-section') }}">近 30 日</a>
-          <a class="seg-link {{ 'active' if activity.window_days is none else '' }}" href="{{ url_for('overview', days='all', _anchor='sync-center-section') }}">全部历史</a>
+        <div class="seg seg-compact" role="group" aria-label="变动统计时间窗口">
+          <a class="seg-link {{ 'active' if activity.window_days == 7 else '' }}" href="{{ url_for('overview', days=7, basis=cur_basis) }}">近 7 日</a>
+          <a class="seg-link {{ 'active' if activity.window_days == 30 else '' }}" href="{{ url_for('overview', days=30, basis=cur_basis) }}">近 30 日</a>
+          <a class="seg-link {{ 'active' if activity.window_days is none else '' }}" href="{{ url_for('overview', days='all', basis=cur_basis) }}">全部历史</a>
         </div>
-        <div class="json-summary-pills">
-          <span class="{{ 'stat-ok' if activity.counts.new_libraries else '' }}">新增库 <strong>{{ activity.counts.new_libraries }}</strong></span>
-          <span>RAW 新增交付 <strong>{{ activity.counts.raw_deliveries }}</strong>（{{ activity.counts.raw_libraries_touched }} 库）</span>
-          <span class="{{ 'stat-warn' if activity.counts.nl_changes else '' }}">Formal (NL) 变动 <strong>{{ activity.counts.nl_changes }}</strong>（{{ activity.counts.nl_libraries_touched }} 库）</span>
+        <div class="seg seg-compact" role="group" aria-label="RAW 时间统计口径">
+          <a class="seg-link {{ 'active' if cur_basis == 'delivery' else '' }}" href="{{ url_for('overview', days=cur_days, basis='delivery') }}" title="按 RAW 版本目录日期统计（无日期目录时回退源目录 mtime）">按交付日期</a>
+          <a class="seg-link {{ 'active' if cur_basis == 'archived' else '' }}" href="{{ url_for('overview', days=cur_days, basis='archived') }}" title="按工作台 L1 归档发现时间统计（含首次建库扫入的历史版本）">按发现入库</a>
         </div>
+        <span class="muted text-xs num">
+          {% if activity.window_days is not none %}新增库 <strong>{{ activity.counts.new_libraries }}</strong> · {% else %}历史覆盖 <strong>{{ activity.counts.raw_libraries_touched }}</strong> 库 · {% endif %}<span class="mono js-local-ts" data-utc-iso="{{ activity.now }}" data-fmt="short" title="基准时间 (UTC: {{ activity.now }})" translate="no">{{ activity.now[5:16].replace('T',' ') }}</span>
+        </span>
       </div>
-      <span class="muted text-xs mono num" translate="no">基准时间 {{ activity.now[:16].replace('T',' ') }} UTC</span>
     </div>
 
-    <!-- 3. 表格 A：近 N 日新增库与 RAW 交付变动表 -->
-    <div class="activity-subblock">
-      <div class="section-subhead">
-        <div class="toolbar-group">
-          <h3>{{ activity.window_label }} RAW 新增库与交付变动</h3>
-          <span class="muted text-xs">按归档发现时间对比当前时间，切换条件即时生效</span>
-        </div>
-        <span id="raw-act-count" class="muted text-xs num" aria-live="polite">共 {{ activity.raw_changes|length }} 条{% if activity.raw_changes|length > 200 %}（首屏展示最新 200 条）{% endif %}</span>
-      </div>
+    <!-- 2. Tab A：近 N 日新增库与 RAW 交付变动表 -->
+    <div id="act-pane-raw" class="activity-pane" role="tabpanel" aria-labelledby="act-tab-raw">
       {% if activity.raw_changes %}
+      {% set _raw_rows = activity.raw_changes[:200] %}
+      {% set _raw_st = namespace(adopted=0, review=0, pending=0, mixed=0) %}
+      {% for row in _raw_rows %}
+        {% if row.eff_state == 'ADOPTED' %}{% set _raw_st.adopted = _raw_st.adopted + 1 %}
+        {% elif row.eff_state == 'REVIEW' %}{% set _raw_st.review = _raw_st.review + 1 %}
+        {% elif row.eff_state == 'PENDING' %}{% set _raw_st.pending = _raw_st.pending + 1 %}{% endif %}
+        {% if row.track_ip and ',' in row.track_ip %}{% set _raw_st.mixed = _raw_st.mixed + 1 %}{% endif %}
+      {% endfor %}
       <div class="toolbar toolbar-compact">
         <div class="toolbar-group">
+          {% if activity.window_days is not none %}
           <div class="seg" id="raw-act-seg" role="group" aria-label="按 RAW 变动类型筛选">
-            <button type="button" class="active" aria-pressed="true" onclick="setRawActFilter('all',this)">全部</button>
-            <button type="button" aria-pressed="false" onclick="setRawActFilter('new_lib',this)">仅新增库</button>
-            <button type="button" aria-pressed="false" onclick="setRawActFilter('delivery',this)">仅新增交付</button>
+            <button type="button" class="active" aria-pressed="true" onclick="setRawActFilter('kind','all',this)">全部 ({{ activity.counts.raw_deliveries }})</button>
+            {% if activity.counts.new_library_deliveries > 0 %}<button type="button" aria-pressed="false" onclick="setRawActFilter('kind','new_lib',this)">所属新增库 ({{ activity.counts.new_library_deliveries }})</button>{% endif %}
+            {% if activity.counts.existing_library_deliveries > 0 %}<button type="button" aria-pressed="false" onclick="setRawActFilter('kind','delivery',this)">已有库增量 ({{ activity.counts.existing_library_deliveries }})</button>{% endif %}
           </div>
+          {% endif %}
+          {% if ((1 if _raw_st.adopted else 0) + (1 if _raw_st.review else 0) + (1 if _raw_st.pending else 0)) > 1 or _raw_st.mixed %}
+          <div class="filter-chip-group" id="raw-act-state-chips" role="group" aria-label="按入版与混装状态筛选">
+            <button type="button" class="filter-chip active" aria-pressed="true" data-val="" onclick="setRawActFilter('eff','',this)">全部状态</button>
+            {% if _raw_st.adopted %}<button type="button" class="filter-chip" aria-pressed="false" data-val="ADOPTED" onclick="setRawActFilter('eff','ADOPTED',this)">已纳入有效版 <span class="num">{{ _raw_st.adopted }}</span></button>{% endif %}
+            {% if _raw_st.review %}<button type="button" class="filter-chip" aria-pressed="false" data-val="REVIEW" onclick="setRawActFilter('eff','REVIEW',this)">待复核 <span class="num">{{ _raw_st.review }}</span></button>{% endif %}
+            {% if _raw_st.pending %}<button type="button" class="filter-chip" aria-pressed="false" data-val="PENDING" onclick="setRawActFilter('eff','PENDING',this)">未纳入有效版 <span class="num">{{ _raw_st.pending }}</span></button>{% endif %}
+            {% if _raw_st.mixed %}<button type="button" class="filter-chip" aria-pressed="false" data-val="MIXED" onclick="setRawActFilter('eff','MIXED',this)">多 IP 混装 <span class="num">{{ _raw_st.mixed }}</span></button>{% endif %}
+          </div>
+          {% endif %}
         </div>
-        <div class="search-wrap">
-          <svg class="ico ico-sm search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-          <input type="search" id="raw-act-search" class="search-input ctrl-sm" aria-label="搜索近期 RAW 变动" placeholder="搜索库名、供应商、版本或 IP…" autocomplete="off" spellcheck="false" oninput="applyRawActFilters()">
+        <div class="toolbar-group">
+          <div class="search-wrap">
+            <svg class="ico ico-sm search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input type="search" id="raw-act-search" class="search-input ctrl-sm" aria-label="搜索近期 RAW 变动" placeholder="搜索库名、供应商、版本或 IP…" autocomplete="off" spellcheck="false" oninput="applyRawActFilters()">
+          </div>
+          <button type="button" id="raw-act-reset" class="ghost btn-xs" hidden onclick="resetRawActFilters()">重置</button>
+          <span id="raw-act-count" class="muted text-xs num" aria-live="polite">共 {{ activity.raw_changes|length }} 条{% if activity.raw_changes|length > 200 %}（首屏展示最新 200 条）{% endif %}</span>
         </div>
       </div>
-      <div class="table-wrap scroll-box-sm">
-        <table id="recent-raw-table" aria-label="{{ activity.window_label }} RAW 新增库与交付变动表">
+      <div class="table-wrap scroll-box">
+        <table id="recent-raw-table" class="table-dense" aria-label="{{ activity.window_label }} RAW 新增库与交付变动表">
           <thead>
             <tr>
-              <th scope="col" class="w-96">变动类型</th>
-              <th scope="col">供应商 / 来源库</th>
-              <th scope="col">新增交付版本</th>
-              <th scope="col" class="w-180">交付规模</th>
-              <th scope="col" class="w-180">入版状态</th>
-              <th scope="col" class="w-200 align-right">发现时间 (UTC) 与操作</th>
+              <th scope="col" class="w-80">类型</th>
+              <th scope="col">IP 库</th>
+              <th scope="col">交付版本</th>
+              <th scope="col" class="w-96">规模</th>
+              <th scope="col" class="w-180">有效版纳入状态</th>
+              <th scope="col" class="w-110 align-right">{% if cur_basis == 'delivery' %}交付时间{% else %}发现时间{% endif %}</th>
             </tr>
           </thead>
           <tbody>
-            {% for row in activity.raw_changes[:200] %}
+            {% for row in _raw_rows %}
+            {% set _row_ips = (row.track_ip.split(',') if row.track_ip else []) %}
+            {% set _row_primary_ip = (_row_ips[0] if _row_ips else '') %}
+            {% set _view_tip = [] %}
+            {% for vk, vc in row.view_counts.items() %}{% set _ = _view_tip.append(vk ~ ' ' ~ vc) %}{% endfor %}
             <tr data-kind="{{ 'new_lib' if row.is_new_library else 'delivery' }}"
+                data-eff-state="{{ row.eff_state or '' }}"
+                data-mixed="{{ '1' if _row_ips|length > 1 else '0' }}"
                 data-search="{{ (row.vendor ~ ' ' ~ row.library ~ ' ' ~ row.version ~ ' ' ~ (row.ip_type or '') ~ ' ' ~ (row.track_ip or '') ~ ' ' ~ row.eff_label)|lower }}">
               <td class="nowrap">
-                {% if row.is_new_library %}
-                  <span class="tag tag-new tag-sm"><span class="dot" aria-hidden="true"></span>新增库</span>
+                {% if activity.window_days is none %}
+                  <span class="state-quiet">交付记录</span>
+                {% elif row.is_new_library %}
+                  <span class="tag tag-new tag-sm">新增库</span>
                 {% else %}
-                  <span class="tag tag-updated tag-sm"><span class="dot" aria-hidden="true"></span>新增交付</span>
+                  <span class="state-change-quiet">已有库增量</span>
                 {% endif %}
               </td>
-              <td>
-                <div class="lib-name-head">
-                  <span class="chip" translate="no">{{ row.vendor }}</span>
-                  <a href="{{ url_for('library_page',vendor=row.vendor,library=row.library,ip=row.track_ip or '') }}" translate="no"><strong>{{ row.library }}</strong></a>
-                  {% if row.ip_type %}<span class="chip" translate="no">{{ row.ip_type }}</span>{% endif %}
-                </div>
-                {% if row.track_ip %}<span class="sub-text mono" translate="no">业务 IP：{{ row.track_ip }}</span>{% endif %}
+              <td class="nowrap">
+                <span class="mono text-xs muted" translate="no">{{ row.vendor }}</span>
+                <a class="ml-xs" href="{{ url_for('library_page',vendor=row.vendor,library=row.library,ip=_row_primary_ip) }}" translate="no"><strong>{{ row.library }}</strong></a>
+                {% if _row_ips|length > 1 %}
+                  <span class="tag tag-accent tag-sm ml-xs" title="业务 IP：{{ _row_ips|join(' · ') }}">含 {{ _row_ips|length }} 个 IP</span>
+                {% elif row.track_ip %}
+                  <span class="mono text-xs muted ml-xs" translate="no">· {{ row.track_ip }}</span>
+                {% endif %}
               </td>
-              <td>
-                <div class="mono" translate="no"><strong>{{ row.version }}</strong></div>
-                <span class="sub-text num" translate="no">
-                  <span class="nowrap">{% if row.version_date %}目录日期 {{ row.version_date }}{% else %}无日期目录{% endif %}</span>{% if row.directory_mtime %} · <span class="nowrap">mtime {{ row.directory_mtime[:10] }}</span>{% endif %}
-                </span>
-              </td>
-              <td class="num">
-                <div><strong>{{ row.file_count }}</strong> 文件</div>
-                <span class="sub-text">{% for vk, vc in row.view_counts.items() %}{% if loop.index <= 4 %}<span translate="no">{{ vk }}</span> {{ vc }}{% if not loop.last and loop.index < 4 %} · {% endif %}{% endif %}{% endfor %}{% if row.view_counts|length > 4 %} …{% endif %}</span>
-              </td>
-              <td>
+              <td class="mono nowrap" translate="no"><strong>{{ row.version }}</strong></td>
+              <td class="num nowrap" title="{{ _view_tip|join(' · ') }}"><strong>{{ row.file_count }}</strong> 文件</td>
+              <td class="nowrap">
                 {% if row.eff_state == 'ADOPTED' %}
-                  <span class="tag tag-new tag-sm">{{ row.eff_label }}</span>
+                  {% if ',' in (row.eff_label or '') and row.eff_label.startswith('已入版 ') %}
+                    {% set _parts = row.eff_label[4:].split(',') %}
+                    <span class="state-ok-quiet" title="{{ row.eff_label }}"><span class="dot" aria-hidden="true"></span>已纳入 {{ _parts|length }} 个 IP</span>
+                  {% else %}
+                    <span class="state-ok-quiet"><span class="dot" aria-hidden="true"></span>{{ row.eff_label }}</span>
+                  {% endif %}
                 {% elif row.eff_state == 'REVIEW' %}
                   <span class="tag tag-partial tag-sm"><span class="dot" aria-hidden="true"></span>{{ row.eff_label }}</span>
                 {% elif row.eff_state == 'PENDING' %}
-                  <span class="tag tag-inherited tag-sm">{{ row.eff_label }}</span>
+                  <span class="state-quiet">{{ row.eff_label }}</span>
                 {% else %}
-                  <span class="muted text-xs">{{ row.eff_label }}</span>
+                  <span class="state-quiet">{{ row.eff_label }}</span>
                 {% endif %}
               </td>
               <td class="align-right nowrap">
-                <div class="sync-time-cell">
-                  <span class="mono num text-xs muted" translate="no">{{ row.archived_at[5:16].replace('T',' ') }}</span>
-                  <a class="btn ghost btn-xs" href="{{ url_for('library_page',vendor=row.vendor,library=row.library,ip=row.track_ip or '') }}">查看</a>
-                </div>
+                {% if cur_basis == 'delivery' %}
+                  {% if row.event_time_source == 'version_date' %}
+                    <span class="mono num text-xs muted" title="RAW 目录日期{% if row.directory_mtime %} · 源目录 mtime {{ row.directory_mtime[:10] }}{% endif %} · 归档 {{ row.archived_at[:10] }}" translate="no">{{ row.event_at }}</span>
+                  {% else %}
+                    <span class="mono num text-xs muted js-local-ts" data-utc-iso="{{ row.event_at }}" data-fmt="short" title="{{ '按源目录 mtime' if row.event_time_source == 'directory_mtime' else '工作台归档时间' }} (UTC: {{ row.event_at }})" translate="no">{{ row.event_at[5:16].replace('T',' ') }}</span>
+                  {% endif %}
+                {% else %}
+                  <span class="mono num text-xs muted js-local-ts" data-utc-iso="{{ row.archived_at }}" data-fmt="short" title="目录日期 {{ row.version_date or '无' }} · 归档 UTC: {{ row.archived_at }}" translate="no">{{ row.archived_at[5:16].replace('T',' ') }}</span>
+                {% endif %}
               </td>
             </tr>
             {% endfor %}
@@ -401,84 +431,96 @@
       </div>
       {% else %}
       <div class="activity-empty">
-        <span>{{ activity.window_label }}内无新增库或新增 RAW 交付。</span>
+        <span>{{ activity.window_label }}内按 {{ 'RAW 交付日期' if cur_basis == 'delivery' else '工作台发现时间' }}无新增库或新交付。</span>
         {% if activity.window_days == 7 %}
-          <a href="{{ url_for('overview', days=30, _anchor='sync-center-section') }}">查看近 30 日</a>
+          <a href="{{ url_for('overview', days=30, basis=cur_basis) }}">查看近 30 日</a>
           <span>·</span>
-          <a href="{{ url_for('overview', days='all', _anchor='sync-center-section') }}">查看全部历史</a>
+          <a href="{{ url_for('overview', days='all', basis=cur_basis) }}">查看全部历史</a>
         {% elif activity.window_days == 30 %}
-          <a href="{{ url_for('overview', days='all', _anchor='sync-center-section') }}">查看全部历史</a>
+          <a href="{{ url_for('overview', days='all', basis=cur_basis) }}">查看全部历史</a>
+        {% endif %}
+        {% if cur_basis == 'delivery' %}
+          <span>·</span>
+          <a href="{{ url_for('overview', days=cur_days, basis='archived') }}">查看按发现入库时间</a>
         {% endif %}
       </div>
       {% endif %}
     </div>
 
-    <!-- 4. 表格 B：近 N 日 Formal (NL) 快照变动表 -->
-    <div class="activity-subblock">
-      <div class="section-subhead">
-        <div class="toolbar-group">
-          <h3>{{ activity.window_label }} Formal (NL) 快照变动</h3>
-          <span class="muted text-xs">对比同阶段前一次已归档快照，切换条件即时生效</span>
-        </div>
-        <span id="nl-act-count" class="muted text-xs num" aria-live="polite">共 {{ activity.nl_changes|length }} 条{% if activity.nl_changes|length > 120 %}（首屏展示最新 120 条）{% endif %}</span>
-      </div>
+    <!-- 3. Tab B：近 N 日 Formal (NL) 快照变动表 -->
+    <div id="act-pane-nl" class="activity-pane" role="tabpanel" aria-labelledby="act-tab-nl" hidden>
       {% if activity.nl_changes %}
+      {% set _nl_rows = activity.nl_changes[:120] %}
+      {% set _nl_st = namespace(initial=0, updated=0, stages={}) %}
+      {% for row in _nl_rows %}
+        {% if row.change_kind == 'INITIAL' %}{% set _nl_st.initial = _nl_st.initial + 1 %}
+        {% elif row.change_kind == 'UPDATED' %}{% set _nl_st.updated = _nl_st.updated + 1 %}{% endif %}
+        {% if row.nl_version %}{% set _ = _nl_st.stages.update({row.nl_version: _nl_st.stages.get(row.nl_version, 0) + 1}) %}{% endif %}
+      {% endfor %}
       <div class="toolbar toolbar-compact">
         <div class="toolbar-group">
           <div class="seg" id="nl-act-seg" role="group" aria-label="按 Formal NL 变动类型筛选">
-            <button type="button" class="active" aria-pressed="true" onclick="setNlActFilter('all',this)">全部</button>
-            <button type="button" aria-pressed="false" onclick="setNlActFilter('INITIAL',this)">首次快照</button>
-            <button type="button" aria-pressed="false" onclick="setNlActFilter('UPDATED',this)">链接变动</button>
+            <button type="button" class="active" aria-pressed="true" onclick="setNlActFilter('kind','all',this)">全部 <span class="seg-cnt num">{{ _nl_rows|length }}</span></button>
+            {% if _nl_st.initial > 0 %}<button type="button" aria-pressed="false" onclick="setNlActFilter('kind','INITIAL',this)">首次快照 <span class="seg-cnt num">{{ _nl_st.initial }}</span></button>{% endif %}
+            {% if _nl_st.updated > 0 %}<button type="button" aria-pressed="false" onclick="setNlActFilter('kind','UPDATED',this)">链接变动 <span class="seg-cnt num">{{ _nl_st.updated }}</span></button>{% endif %}
           </div>
+          {% if _nl_st.stages|length > 1 and _nl_st.stages|length <= 5 %}
+          <div class="filter-chip-group" id="nl-act-stage-chips" role="group" aria-label="按 Formal 阶段筛选">
+            <button type="button" class="filter-chip active" aria-pressed="true" data-val="" onclick="setNlActFilter('stage','',this)">全部阶段</button>
+            {% for stg, scnt in _nl_st.stages.items()|sort %}
+            <button type="button" class="filter-chip" aria-pressed="false" data-val="{{ stg }}" onclick="setNlActFilter('stage',{{ stg|tojson|forceescape }},this)" translate="no">{{ stg }} <span class="num">{{ scnt }}</span></button>
+            {% endfor %}
+          </div>
+          {% endif %}
         </div>
-        <div class="search-wrap">
-          <svg class="ico ico-sm search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-          <input type="search" id="nl-act-search" class="search-input ctrl-sm" aria-label="搜索 Formal NL 变动" placeholder="搜索库名、阶段或变动明细…" autocomplete="off" spellcheck="false" oninput="applyNlActFilters()">
+        <div class="toolbar-group">
+          <div class="search-wrap">
+            <svg class="ico ico-sm search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input type="search" id="nl-act-search" class="search-input ctrl-sm" aria-label="搜索 Formal NL 变动" placeholder="搜索库名、阶段或变动明细…" autocomplete="off" spellcheck="false" oninput="applyNlActFilters()">
+          </div>
+          <button type="button" id="nl-act-reset" class="ghost btn-xs" hidden onclick="resetNlActFilters()">重置</button>
+          <span id="nl-act-count" class="muted text-xs num" aria-live="polite">共 {{ activity.nl_changes|length }} 条</span>
         </div>
       </div>
-      <div class="table-wrap scroll-box-sm">
-        <table id="recent-nl-table" aria-label="{{ activity.window_label }} Formal NL 快照变动表">
+      <div class="table-wrap scroll-box">
+        <table id="recent-nl-table" class="table-dense" aria-label="{{ activity.window_label }} Formal NL 快照变动表">
           <thead>
             <tr>
-              <th scope="col" class="w-110">变动类型</th>
-              <th scope="col" class="w-240">供应商 / 来源库</th>
-              <th scope="col" class="w-110">Formal 阶段</th>
+              <th scope="col" class="w-100">变动类型</th>
+              <th scope="col">供应商 / 来源库</th>
+              <th scope="col" class="w-100">Formal 阶段</th>
               <th scope="col">链接变动明细</th>
-              <th scope="col" class="w-200 align-right">观察时间 (UTC) 与操作</th>
+              <th scope="col" class="w-130 align-right">观察时间</th>
             </tr>
           </thead>
           <tbody>
-            {% for row in activity.nl_changes[:120] %}
+            {% for row in _nl_rows %}
             <tr data-kind="{{ row.change_kind }}"
+                data-stage="{{ row.nl_version or '' }}"
                 data-search="{{ (row.vendor ~ ' ' ~ row.library ~ ' ' ~ row.nl_version ~ ' ' ~ (row.ip_type or '') ~ ' ' ~ row.summary_text ~ ' ' ~ (row.samples|join(' ')))|lower }}">
               <td class="nowrap">
                 {% if row.change_kind == 'INITIAL' %}
-                  <span class="tag tag-updated tag-sm"><span class="dot" aria-hidden="true"></span>首次快照</span>
+                  <span class="state-change-quiet">首次快照</span>
                 {% elif row.change_kind == 'UPDATED' %}
                   <span class="tag tag-partial tag-sm"><span class="dot" aria-hidden="true"></span>链接变动</span>
                 {% else %}
-                  <span class="tag tag-inherited tag-sm">无变动</span>
+                  <span class="state-quiet">无变动</span>
                 {% endif %}
               </td>
               <td>
-                <div class="lib-name-head">
-                  <span class="chip" translate="no">{{ row.vendor }}</span>
-                  <a href="{{ url_for('library_page',vendor=row.vendor,library=row.library) }}" translate="no"><strong>{{ row.library }}</strong></a>
-                  {% if row.ip_type %}<span class="chip" translate="no">{{ row.ip_type }}</span>{% endif %}
+                <div class="inline-cell-row">
+                  <span class="mono text-xs muted" translate="no">{{ row.vendor }}</span>
+                  <a href="{{ url_for('library_page',vendor=row.vendor,library=row.library) }}#formal" title="打开 {{ row.library }} Formal 体检" translate="no"><strong>{{ row.library }}</strong></a>
+                  {% if row.ip_type %}<span class="muted text-xs" translate="no">· {{ row.ip_type }}</span>{% endif %}
                 </div>
               </td>
-              <td class="nowrap"><span class="chip chip-accent" translate="no">{{ row.nl_version }}</span></td>
-              <td>
-                <div class="num"><strong>{{ row.summary_text }}</strong></div>
-                {% if row.samples %}
-                <div class="sub-text mono" translate="no">{{ row.samples|join(' · ') }}</div>
-                {% endif %}
+              <td class="nowrap"><span class="mono text-xs" translate="no">{{ row.nl_version }}</span></td>
+              <td title="{{ row.samples|join(' · ') if row.samples else row.summary_text }}">
+                <span class="num">{{ row.summary_text }}</span>
+                {% if row.samples %}<span class="muted text-xs mono ml-xs" translate="no">{{ row.samples[0] }}{% if row.samples|length > 1 %} +{{ row.samples|length - 1 }}{% endif %}</span>{% endif %}
               </td>
               <td class="align-right nowrap">
-                <div class="sync-time-cell">
-                  <span class="mono num text-xs muted" translate="no">{{ row.observed_at[5:16].replace('T',' ') }}</span>
-                  <a class="btn ghost btn-xs" href="{{ url_for('index_page',vendor=row.vendor,library=row.library) }}">索引</a>
-                </div>
+                <span class="mono num text-xs muted js-local-ts" data-utc-iso="{{ row.observed_at }}" data-fmt="short" title="Formal 快照观察时间 (UTC: {{ row.observed_at }})" translate="no">{{ row.observed_at[5:16].replace('T',' ') }}</span>
               </td>
             </tr>
             {% endfor %}
@@ -489,20 +531,40 @@
       <div class="activity-empty">
         <span>{{ activity.window_label }}内 Formal (NL) 快照无变动。</span>
         {% if activity.window_days == 7 %}
-          <a href="{{ url_for('overview', days=30, _anchor='sync-center-section') }}">查看近 30 日</a>
+          <a href="{{ url_for('overview', days=30, basis=cur_basis) }}">查看近 30 日</a>
           <span>·</span>
-          <a href="{{ url_for('overview', days='all', _anchor='sync-center-section') }}">查看全部历史</a>
+          <a href="{{ url_for('overview', days='all', basis=cur_basis) }}">查看全部历史</a>
         {% elif activity.window_days == 30 %}
-          <a href="{{ url_for('overview', days='all', _anchor='sync-center-section') }}">查看全部历史</a>
+          <a href="{{ url_for('overview', days='all', basis=cur_basis) }}">查看全部历史</a>
         {% endif %}
       </div>
       {% endif %}
     </div>
   </div>
+  {% elif activity_lazy %}
+  <div id="sync-pane-activity" class="sync-pane" role="tabpanel" data-lazy-url="{{ url_for('overview', view='activity') }}" {% if cur_view != 'activity' %}hidden{% endif %}>
+    <div class="empty-state">
+      <p class="empty-state-title">动态与数据源就绪视图已启用按需加载</p>
+      <div class="empty-state-action">
+        <a class="btn secondary btn-sm" href="{{ url_for('overview', view='activity') }}">加载动态与就绪视图</a>
+      </div>
+    </div>
+  </div>
   {% endif %}
 
-  <!-- 视图 2：紧凑三层健康状态（固定 3 行，供按层核对与单独刷新） -->
+  <!-- 视图 2：紧凑三层健康状态 + 存储边界 + Formal 全区健康 -->
   <div id="sync-pane-layers" class="sync-pane" role="tabpanel" {% if cur_view != 'layers' %}hidden{% endif %}>
+    {% if storage_display %}
+    <div class="storage-compact-strip" title="权威不可变包含 deliveries/formal/effective 及 log/ 下的 check_*.json、overall_*.json 与审计日志，切勿整目录删除 log/；可清理缓存包含 Excel 缓存、孤儿 Facts 与 SQLite 投影，请通过 cache-clean 清理。">
+      <div class="toolbar-group">
+        <strong>工作区占用</strong>
+        <span class="mono num" translate="no">{{ storage_display.total }}</span>
+        <span class="muted">· 权威不可变 <strong class="num" translate="no">{{ storage_display.auth }}</strong></span>
+        <span class="muted">· 可清理缓存 <strong class="num" translate="no">{{ storage_display.cache }}</strong></span>
+      </div>
+      <span class="muted text-xs">切勿整目录删除 log/（含不可变检查报告与审计日志）；缓存清理请使用 <code>cache-clean</code></span>
+    </div>
+    {% endif %}
     <div class="table-wrap">
       <table id="pipeline-layers-table" aria-label="各层同步健康状态与最新执行摘要">
         <thead>
@@ -543,7 +605,7 @@
               <div class="sync-detail-list">
                 {% if r1 %}
                   <div class="num">
-                    RAW 新增 <strong>+{{ r1.delivery_created }}</strong>（沿用 {{ r1.delivery_unchanged }}）· Formal 新增 <strong>+{{ r1.formal_created }}</strong>（一致 {{ r1.formal_unchanged }}）{% if r1.formal_independent_count %} · NL 独立 {{ r1.formal_independent_count }}{% endif %}
+                    RAW 新增 <strong>+{{ r1.delivery_created }}</strong><span class="nowrap">（沿用 {{ r1.delivery_unchanged }}）</span> · Formal 新增 <strong>+{{ r1.formal_created }}</strong><span class="nowrap">（一致 {{ r1.formal_unchanged }}）</span>{% if r1.formal_independent_count %} · NL 独立 {{ r1.formal_independent_count }}{% endif %}
                   </div>
                   {% if r1.warnings %}
                     {% for w in r1.warnings[:2] %}
@@ -583,12 +645,16 @@
             <td class="align-right">
               <div class="sync-time-cell">
                 <div class="sync-time-stack">
-                  <div class="mono num text-xs" translate="no">{{ r1.at[:16].replace('T',' ') if r1 else '未同步' }}</div>
+                  {% if r1 %}
+                  <div class="mono num text-xs js-local-ts" data-utc-iso="{{ r1.at }}" data-fmt="datetime" title="UTC: {{ r1.at }}" translate="no">{{ r1.at[:16].replace('T',' ') }}</div>
+                  {% else %}
+                  <div class="mono num text-xs muted">未同步</div>
+                  {% endif %}
                   <div class="muted text-xs">{{ (r1.actor|actor_label) if r1 else '—' }}</div>
                 </div>
                 <form class="inline-form" method="post" action="{{ url_for('refresh_layer') }}" data-async-url="{{ url_for('api_job_refresh') }}">
                   <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="layer" value="l1">
-                  <button type="submit" class="secondary btn-xs">刷新 L1</button>
+                  <button type="submit" class="secondary btn-xs">扫描外部来源</button>
                 </form>
               </div>
             </td>
@@ -609,7 +675,7 @@
                 {% elif r2.warnings or r2.unadopted_new_files_total %}
                   <span class="tag tag-partial tag-sm"><span class="dot" aria-hidden="true"></span>待关注</span>
                 {% elif (r2.initialized or 0) > 0 or (r2.effective_published or 0) > 0 %}
-                  <span class="tag tag-updated tag-sm"><span class="dot" aria-hidden="true"></span>有新版本</span>
+                  <span class="tag tag-new tag-sm"><span class="dot" aria-hidden="true"></span>已同步 · 上轮推进</span>
                 {% else %}
                   <span class="tag tag-new tag-sm"><span class="dot" aria-hidden="true"></span>已同步</span>
                 {% endif %}
@@ -679,12 +745,16 @@
             <td class="align-right">
               <div class="sync-time-cell">
                 <div class="sync-time-stack">
-                  <div class="mono num text-xs" translate="no">{{ r2.at[:16].replace('T',' ') if r2 else '未推进' }}</div>
+                  {% if r2 %}
+                  <div class="mono num text-xs js-local-ts" data-utc-iso="{{ r2.at }}" data-fmt="datetime" title="UTC: {{ r2.at }}" translate="no">{{ r2.at[:16].replace('T',' ') }}</div>
+                  {% else %}
+                  <div class="mono num text-xs muted">未推进</div>
+                  {% endif %}
                   <div class="muted text-xs">{{ (r2.actor|actor_label) if r2 else '—' }}</div>
                 </div>
                 <form class="inline-form" method="post" action="{{ url_for('refresh_layer') }}" data-async-url="{{ url_for('api_job_refresh') }}">
                   <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="layer" value="l2">
-                  <button type="submit" class="secondary btn-xs">推进 L2</button>
+                  <button type="submit" class="secondary btn-xs">更新有效版本</button>
                 </form>
               </div>
             </td>
@@ -712,7 +782,7 @@
             <td class="num nowrap">
               <div><strong>{{ refresh_info.totals.index_fresh }} / {{ refresh_info.totals.libraries }}</strong> 已同步</div>
               <span class="sub-text">
-                待刷新 {{ refresh_info.totals.index_stale_or_unverified }} · 缺失 {{ refresh_info.totals.index_missing }}{% if json_inventory %} · <a href="{{ url_for('overview', json_layer='L3', _anchor='sync-json-section') }}">{{ json_inventory.counts.L3 }} 项</a>{% endif %}
+                待刷新 {{ refresh_info.totals.index_stale_or_unverified }} · 缺失 {{ refresh_info.totals.index_missing }}{% if json_inventory %} · <a href="{{ url_for('overview', json_layer='L3', _anchor='sync-json-section') }}">{{ json_inventory.counts.L3 }} 份 JSON</a>{% endif %}
               </span>
             </td>
             <td>
@@ -758,12 +828,16 @@
             <td class="align-right">
               <div class="sync-time-cell">
                 <div class="sync-time-stack">
-                  <div class="mono num text-xs" translate="no">{{ r3.at[:16].replace('T',' ') if r3 else '未刷新' }}</div>
+                  {% if r3 %}
+                  <div class="mono num text-xs js-local-ts" data-utc-iso="{{ r3.at }}" data-fmt="datetime" title="UTC: {{ r3.at }}" translate="no">{{ r3.at[:16].replace('T',' ') }}</div>
+                  {% else %}
+                  <div class="mono num text-xs muted">未刷新</div>
+                  {% endif %}
                   <div class="muted text-xs">{{ (r3.actor|actor_label) if r3 else '—' }}</div>
                 </div>
                 <form class="inline-form" method="post" action="{{ url_for('refresh_layer') }}" data-async-url="{{ url_for('api_job_refresh') }}">
                   <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="layer" value="l3">
-                  <button type="submit" class="secondary btn-xs">刷新 L3</button>
+                  <button type="submit" class="secondary btn-xs">更新文件索引</button>
                 </form>
               </div>
             </td>
@@ -771,6 +845,93 @@
         </tbody>
       </table>
     </div>
+
+    {% if formal_health and formal_health.has_observations %}
+    <section id="workspace-formal-health" class="card mt-md scroll-anchor" aria-label="全工作区 Formal (NL) 链接健康检查">
+      <div class="card-head">
+        <div>
+          <h3>Formal (NL) 链接健康检查（只读已保存观察日志）</h3>
+          <p class="num">
+            共 <strong>{{ formal_health.totals.stages }}</strong> 个 NL 阶段 · 已匹配 RAW <strong>{{ formal_health.totals.matched }}</strong> 条
+            · 断链 / 归属异常 <strong class="{{ 'stat-bad' if formal_health.totals.unresolved else '' }}">{{ formal_health.totals.unresolved }}</strong> 条
+            · 仅 Formal 存在（无对应 RAW）<strong>{{ formal_health.totals.nl_only }}</strong> 条
+          </p>
+        </div>
+        <div class="toolbar-group">
+          <span class="tag {{ formal_health.health_cls }}"><span class="dot" aria-hidden="true"></span>{{ formal_health.health_text }}</span>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th scope="col" class="w-130">NL 阶段</th>
+              <th scope="col" class="w-130">盘点完整度</th>
+              <th scope="col" class="w-170">健康摘要</th>
+              <th scope="col">NL 根目录</th>
+              <th scope="col" class="w-160 align-right">最近观察时间</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for st in formal_health.stages %}
+            <tr>
+              <td><span class="chip chip-accent" translate="no">{{ st.nl_version }}</span></td>
+              <td>
+                {% if st.observation_status == 'PARTIAL' %}
+                <span class="tag tag-failed tag-sm" title="{{ st.observation_status }}">部分断链</span>
+                {% else %}
+                <span class="state-ok-quiet" title="{{ st.observation_status }}"><span class="dot" aria-hidden="true"></span>完整观察</span>
+                {% endif %}
+              </td>
+              <td class="num text-xs">
+                匹配 <strong>{{ st.matched_count }}</strong> · 异常 <strong class="{{ 'stat-bad' if st.unresolved_count else '' }}">{{ st.unresolved_count }}</strong> · 独立 <strong>{{ st.nl_only_count }}</strong>
+              </td>
+              <td class="mono text-xs muted" translate="no">{{ st.nl_root }}</td>
+              <td class="mono text-xs num align-right js-local-ts" data-utc-iso="{{ st.observed_at }}" data-fmt="datetime" title="UTC: {{ st.observed_at }}" translate="no">{{ st.observed_at[:19].replace('T',' ') }} UTC</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% if formal_health.unresolved_items or formal_health.nl_only_items %}
+      <div class="card-body">
+        <details class="scope-note-details" {% if formal_health.unresolved_items %}open{% endif %}>
+          <summary>展开异常与仅 Formal 存在明细（异常 {{ formal_health.totals.unresolved }} 项 · 仅 Formal 存在 {{ formal_health.totals.nl_only }} 项）</summary>
+          <div class="table-wrap scroll-box-sm mt-xs">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col" class="w-100">NL 阶段</th>
+                  <th scope="col" class="w-165">类别 / 原因</th>
+                  <th scope="col">NL 相对路径</th>
+                  <th scope="col">链接目标 / 解析路径</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for u in formal_health.unresolved_items %}
+                <tr>
+                  <td class="mono text-xs" translate="no">{{ u.nl_version }}</td>
+                  <td><span class="tag tag-failed tag-sm">{{ u.reason_label }}</span></td>
+                  <td class="mono text-xs" translate="no">{{ u.path }}</td>
+                  <td class="mono text-xs muted" translate="no">{{ u.target or u.resolved or '—' }}</td>
+                </tr>
+                {% endfor %}
+                {% for x in formal_health.nl_only_items %}
+                <tr>
+                  <td class="mono text-xs" translate="no">{{ x.nl_version }}</td>
+                  <td><span class="tag tag-partial tag-sm">{{ x.kind_label }}</span></td>
+                  <td class="mono text-xs" translate="no">{{ x.path }}</td>
+                  <td class="mono text-xs muted" translate="no">{{ x.target or x.resolved or '—' }}</td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </details>
+      </div>
+      {% endif %}
+    </section>
+    {% endif %}
   </div>
 
   {% if json_inventory %}
@@ -779,12 +940,13 @@
     <div id="sync-json-section" class="scroll-anchor">
       <div class="section-subhead">
         <div class="toolbar-group">
-          <h3>JSON 数据产物与更新时间明细</h3>
+          <h3>数据归档文件与更新时间明细</h3>
           <div class="json-summary-pills">
-            <span>共 <strong>{{ json_inventory.counts.total }}</strong> 项</span>
-            <span class="stat-ok">本轮更新 <strong>{{ json_inventory.counts.updated }}</strong></span>
-            <span class="stat-warn">待刷新 / 未生成 <strong>{{ json_inventory.counts.issue }}</strong></span>
-            <span>未变化 <strong>{{ json_inventory.counts.unchanged }}</strong></span>
+            {% set _jq = json_inventory.query %}
+            <a class="summary-pill-btn {{ 'active' if not _jq.json_status and not _jq.json_layer else '' }}" href="{{ url_for('overview', view='json', json_layer='', json_status='', json_scope=_jq.json_scope, json_q=_jq.json_q, json_sort=_jq.json_sort, _anchor='sync-json-section') }}">共 <strong>{{ json_inventory.counts.total }}</strong> 项</a>
+            <a class="summary-pill-btn stat-ok {{ 'active' if _jq.json_status == 'updated' else '' }}" href="{{ url_for('overview', view='json', json_layer=_jq.json_layer, json_status=('' if _jq.json_status == 'updated' else 'updated'), json_scope=_jq.json_scope, json_q=_jq.json_q, json_sort=_jq.json_sort, _anchor='sync-json-section') }}">本轮更新 <strong>{{ json_inventory.counts.updated }}</strong></a>
+            <a class="summary-pill-btn stat-warn {{ 'active' if _jq.json_status == 'issue' else '' }}" href="{{ url_for('overview', view='json', json_layer=_jq.json_layer, json_status=('' if _jq.json_status == 'issue' else 'issue'), json_scope=_jq.json_scope, json_q=_jq.json_q, json_sort=_jq.json_sort, _anchor='sync-json-section') }}">待更新 / 缺失 <strong>{{ json_inventory.counts.issue }}</strong></a>
+            <a class="summary-pill-btn {{ 'active' if _jq.json_status == 'unchanged' else '' }}" href="{{ url_for('overview', view='json', json_layer=_jq.json_layer, json_status=('' if _jq.json_status == 'unchanged' else 'unchanged'), json_scope=_jq.json_scope, json_q=_jq.json_q, json_sort=_jq.json_sort, _anchor='sync-json-section') }}">已归档 <strong>{{ json_inventory.counts.unchanged }}</strong></a>
           </div>
         </div>
       </div>
@@ -795,12 +957,12 @@
         <table id="sync-json-table" aria-label="各层 JSON 数据产物同步与更新时间明细">
           <thead>
             <tr>
-              <th scope="col" class="w-96">层级</th>
+              <th scope="col" class="w-80">层级</th>
               <th scope="col">JSON 数据文件与类别</th>
-              <th scope="col" class="w-210">所属来源库</th>
-              <th scope="col" class="w-190">同步状态</th>
-              <th scope="col" class="w-165">更新时间 (UTC)</th>
-              <th scope="col" class="w-140 align-right">大小与操作</th>
+              <th scope="col" class="w-155">所属来源库</th>
+              <th scope="col" class="w-140">同步状态</th>
+              <th scope="col" class="w-140">更新时间</th>
+              <th scope="col" class="w-110 align-right">大小与操作</th>
             </tr>
           </thead>
           <tbody>
@@ -837,7 +999,7 @@
               </td>
               <td class="mono num text-xs nowrap" translate="no">
                 {% if item.exists %}
-                  <strong>{{ item.updated_at }}</strong>
+                  <strong class="js-local-ts" data-utc-iso="{{ item.updated_at }}" data-fmt="datetime-sec" title="UTC: {{ item.updated_at }}">{{ item.updated_at }}</strong>
                 {% else %}
                   <span class="muted">尚未生成</span>
                 {% endif %}
@@ -869,16 +1031,57 @@
       {{ json_controls.pagination(json_inventory, 'overview', 'sync-json-section', scope={'view': 'json'}) }}
     </div>
   </div>
+  {% elif json_inventory_lazy %}
+  <div id="sync-pane-json" class="sync-pane" role="tabpanel" data-lazy-url="{{ url_for('overview', view='json') }}" {% if cur_view != 'json' %}hidden{% endif %}>
+    <div class="empty-state">
+      <p class="empty-state-title">JSON 产物明细已启用按需加载（当前工作区共 {{ _libs_total }} 个库）</p>
+      <div class="empty-state-action">
+        <a class="btn secondary btn-sm" href="{{ url_for('overview', view='json') }}">立即加载 JSON 产物明细</a>
+      </div>
+    </div>
+  </div>
   {% endif %}
 
   <!-- 视图 3：同步批次记录明细 -->
   <div id="sync-pane-history" class="sync-pane" role="tabpanel" {% if cur_view != 'history' %}hidden{% endif %}>
     {% if refresh_info.recent_runs %}
+    {% set _sr_cnt = namespace(layers={}, warn=0, ok=0) %}
+    {% for r in refresh_info.recent_runs %}
+      {% set _ = _sr_cnt.layers.update({r.layer: _sr_cnt.layers.get(r.layer, 0) + 1}) %}
+      {% if r.warnings or r.libraries_failed or r.effective_failures %}{% set _sr_cnt.warn = _sr_cnt.warn + 1 %}{% else %}{% set _sr_cnt.ok = _sr_cnt.ok + 1 %}{% endif %}
+    {% endfor %}
+    <div class="toolbar toolbar-surface">
+      <div class="toolbar-group">
+        <div class="seg" id="sync-runs-layer-seg" role="group" aria-label="按同步层级筛选">
+          <button type="button" class="active" aria-pressed="true" onclick="setSyncRunsFilter('layer','all',this)">全部 <span class="seg-cnt num">{{ refresh_info.recent_runs|length }}</span></button>
+          {% for lyr in ('L1', 'L2', 'L3', 'ALL') %}
+          {% if _sr_cnt.layers.get(lyr, 0) > 0 %}
+          <button type="button" aria-pressed="false" onclick="setSyncRunsFilter('layer','{{ lyr }}',this)">{{ '全层' if lyr == 'ALL' else lyr }} <span class="seg-cnt num">{{ _sr_cnt.layers.get(lyr, 0) }}</span></button>
+          {% endif %}
+          {% endfor %}
+        </div>
+        <div class="filter-chip-group" id="sync-runs-status-chips" role="group" aria-label="按批次结果筛选">
+          <button type="button" class="filter-chip active" aria-pressed="true" data-val="" onclick="setSyncRunsFilter('status','',this)">全部结果</button>
+          <button type="button" class="filter-chip" aria-pressed="false" data-val="warn" onclick="setSyncRunsFilter('status','warn',this)">需关注 <span class="num">{{ _sr_cnt.warn }}</span></button>
+          <button type="button" class="filter-chip" aria-pressed="false" data-val="ok" onclick="setSyncRunsFilter('status','ok',this)">同步正常 <span class="num">{{ _sr_cnt.ok }}</span></button>
+        </div>
+      </div>
+      <div class="toolbar-group">
+        <div class="search-wrap">
+          <svg class="ico ico-sm search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input type="search" id="sync-runs-search" class="search-input ctrl-sm" aria-label="搜索批次记录" placeholder="搜索库名、操作者或提示…" autocomplete="off" spellcheck="false" oninput="applySyncRunsFilters()">
+        </div>
+        <div class="filter-feedback">
+          <span id="sync-runs-count" class="muted text-xs num" aria-live="polite">共 {{ refresh_info.recent_runs|length }} 条</span>
+          <button type="button" id="sync-runs-reset" class="ghost btn-xs" hidden onclick="resetSyncRunsFilters()">重置</button>
+        </div>
+      </div>
+    </div>
     <div class="table-wrap">
       <table id="recent-sync-runs-table" aria-label="同步批次记录明细">
         <thead>
           <tr>
-            <th scope="col" class="w-155">时间 (UTC)</th>
+            <th scope="col" class="w-155">时间</th>
             <th scope="col" class="w-120">层级 / 范围</th>
             <th scope="col" class="w-230">同步数据统计</th>
             <th scope="col">涉及库与变更明细</th>
@@ -887,9 +1090,12 @@
         </thead>
         <tbody>
           {% for r in refresh_info.recent_runs %}
-          <tr>
+          {% set _r_warn = (r.warnings or r.libraries_failed or r.effective_failures) %}
+          {% set _r_libs = (r.libraries_changed or [])|map(attribute='library')|join(' ') %}
+          {% set _r_scope = (r.scope.vendor ~ '/' ~ r.scope.library) if (r.scope and r.scope.library) else ((r.scope.vendor) if (r.scope and r.scope.vendor) else '全工作区') %}
+          <tr data-layer="{{ r.layer }}" data-status="{{ 'warn' if _r_warn else 'ok' }}" data-search="{{ (r.layer ~ ' ' ~ _r_scope ~ ' ' ~ (r.actor or '') ~ ' ' ~ _r_libs ~ ' ' ~ ((r.warnings or [])|join(' ')))|lower }}">
             <td class="mono num text-xs nowrap" translate="no">
-              <div><strong>{{ r.at[:19].replace('T',' ') }}</strong></div>
+              <div><strong class="js-local-ts" data-utc-iso="{{ r.at }}" data-fmt="datetime-sec" title="UTC: {{ r.at }}">{{ r.at[:19].replace('T',' ') }}</strong></div>
               <span class="sub-text">{{ r.actor|actor_label }}</span>
             </td>
             <td class="nowrap">
@@ -973,145 +1179,211 @@
     {% endif %}
   </div>
 
-  <!-- 视图 4：来源目录与同步选项配置 -->
-  <div id="sync-pane-config" class="sync-pane" role="tabpanel" {% if cur_view != 'config' %}hidden{% endif %}>
-    <form class="card-body" method="post" action="{{ url_for('update') }}">
-      <input type="hidden" name="csrf" value="{{ csrf }}">
-      <input type="hidden" name="save_settings" value="1">
-      <div class="form-grid">
-        <div class="field">
-          <label for="cfg-raw-root">RAW 根目录（每行一个）</label>
-          <textarea id="cfg-raw-root" name="raw_roots" rows="3" placeholder="/path/to/3rd_IP" spellcheck="false">{{ config.raw_roots|join('\n') }}</textarea>
-        </div>
-        <div class="field">
-          <label for="cfg-nl-root">Formal 根目录</label>
-          <input id="cfg-nl-root" type="text" name="nl_root" value="{{ config.nl_root|default('') }}" placeholder="/path/to/lib_NL2.5_3…" autocomplete="off" spellcheck="false">
-        </div>
-        <div class="field">
-          <label for="cfg-nl-version">Formal 阶段标识</label>
-          <input id="cfg-nl-version" type="text" name="nl_version" value="{{ config.nl_version|default('') }}" placeholder="自动识别…" autocomplete="off" spellcheck="false">
-        </div>
-      </div>
-      <div class="toolbar-group mt-sm mb-md">
-        <label class="check-inline"><input type="checkbox" name="raw" value="1" {% if config.get("update_raw",true) %}checked{% endif %}> 同步 RAW 交付</label>
-        <label class="check-inline"><input type="checkbox" name="formal" value="1" {% if config.get("update_formal",true) %}checked{% endif %}> 同步 Formal 快照</label>
-        <label class="check-inline"><input type="checkbox" name="index" value="1" {% if config.get("update_index",true) %}checked{% endif %}> 刷新文件索引</label>
-        <label class="check-inline"><input type="checkbox" name="auto_effective" value="1" {% if config.get("auto_effective",true) %}checked{% endif %}> 自动推进有效版本</label>
-      </div>
-      {% set lf_cfg = (config.get('liberty_parse_filter') or {}) if 'liberty_parse_filter' in config else (effective_liberty_filter or {}) %}
-      <div class="config-subsection">
-        <div class="config-subsection-head">
-          <strong>Liberty (.lib) 抽样解析策略（默认保护已开启）</strong>
-          <span class="muted text-xs">内置默认保护：超过 12 个 .lib 自动抽样（优先 tt / ss / ff，最多 6 个）；跳过文件标为 NOT_CHECKED 不读磁盘，填 0 可关闭，单库可单独覆盖</span>
-        </div>
-        <div class="form-grid-4">
-          <div class="field">
-            <label for="cfg-lib-threshold">触发阈值（超过多少个 .lib）</label>
-            <input id="cfg-lib-threshold" type="number" min="0" step="1" name="lib_filter_threshold" value="{{ lf_cfg.threshold if lf_cfg.get('enabled', true) and lf_cfg.get('threshold') else '' }}" placeholder="默认 12（填 0 关闭抽样）">
+  <!-- 视图 4：工作区配置中心（三子页签：数据源与同步 / 全局检查策略与 Corner 表 / 工作台运行参数） -->
+  {% set _cfg_tab = request.args.get('cfg_tab', 'sources') if request is defined else 'sources' %}
+  {% if _cfg_tab not in ('sources', 'policy', 'runtime') %}{% set _cfg_tab = 'sources' %}{% endif %}
+  <div id="sync-pane-config" class="sync-pane" role="tabpanel" data-csrf="{{ csrf }}" data-initial-cfg-tab="{{ _cfg_tab }}" {% if cur_view != 'config' %}hidden{% endif %}>
+    <div class="cfg-subtab-bar" role="tablist" aria-label="工作区配置分类">
+      <button type="button" class="cfg-subtab {{ 'active' if _cfg_tab == 'sources' else '' }}" id="cfg-tab-sources" data-cfg-tab="sources" role="tab" aria-selected="{{ 'true' if _cfg_tab == 'sources' else 'false' }}" aria-controls="cfg-pane-sources" onclick="switchConfigSubTab('sources', this)">
+        数据源与同步
+      </button>
+      <button type="button" class="cfg-subtab {{ 'active' if _cfg_tab == 'policy' else '' }}" id="cfg-tab-policy" data-cfg-tab="policy" role="tab" aria-selected="{{ 'true' if _cfg_tab == 'policy' else 'false' }}" aria-controls="cfg-pane-policy" onclick="switchConfigSubTab('policy', this)">
+        全局检查策略与 Corner 表
+      </button>
+      <button type="button" class="cfg-subtab {{ 'active' if _cfg_tab == 'runtime' else '' }}" id="cfg-tab-runtime" data-cfg-tab="runtime" role="tab" aria-selected="{{ 'true' if _cfg_tab == 'runtime' else 'false' }}" aria-controls="cfg-pane-runtime" onclick="switchConfigSubTab('runtime', this)">
+        工作台运行参数
+      </button>
+    </div>
+
+    <!-- 子页签 1：数据源与同步（写入 path_sources.json，可选仅保存或立即同步） -->
+    <div id="cfg-pane-sources" class="cfg-subpane" role="tabpanel" aria-labelledby="cfg-tab-sources" {% if _cfg_tab != 'sources' %}hidden{% endif %}>
+      <form class="card-body" method="post" action="{{ url_for('update') }}">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="save_settings" value="1">
+        <div class="cfg-section">
+          <div class="cfg-section-head">
+            <div>
+              <h3>外部数据源路径</h3>
+              <p class="muted text-xs">定义 RAW 交付根目录与 Formal (NL) 软链目录；打开配置页不会触发磁盘扫描。</p>
+            </div>
           </div>
-          <div class="field">
-            <label for="cfg-lib-keywords">优先关键词（逗号分隔）</label>
-            <input id="cfg-lib-keywords" type="text" name="lib_filter_keywords" value="{{ (lf_cfg.get('keywords') or [])|join(', ') }}" placeholder="例如：tt, ss, ff" autocomplete="off" spellcheck="false">
-          </div>
-          <div class="field">
-            <label for="cfg-lib-exclude">排除关键词（可选）</label>
-            <input id="cfg-lib-exclude" type="text" name="lib_filter_exclude" value="{{ (lf_cfg.get('exclude_keywords') or [])|join(', ') }}" placeholder="例如：ccs, ecsm, lvf" autocomplete="off" spellcheck="false">
-          </div>
-          <div class="field">
-            <label for="cfg-lib-max">最多解析数（可选）</label>
-            <input id="cfg-lib-max" type="number" min="0" step="1" name="lib_filter_max_selected" value="{{ lf_cfg.max_selected or '' }}" placeholder="留空表示命中关键词全解析">
+          <div class="form-grid">
+            <div class="field">
+              <label for="cfg-raw-root">RAW 根目录（每行一个）</label>
+              <textarea id="cfg-raw-root" name="raw_roots" rows="3" placeholder="/path/to/3rd_IP" spellcheck="false">{{ config.raw_roots|join('\n') }}</textarea>
+            </div>
+            <div class="field">
+              <label for="cfg-nl-root">Formal 根目录</label>
+              <input id="cfg-nl-root" type="text" name="nl_root" value="{{ config.nl_root|default('') }}" placeholder="/path/to/lib_NL2.5_3…" autocomplete="off" spellcheck="false">
+            </div>
+            <div class="field">
+              <label for="cfg-nl-version">Formal 阶段标识</label>
+              <input id="cfg-nl-version" type="text" name="nl_version" value="{{ config.nl_version|default('') }}" placeholder="自动识别…" autocomplete="off" spellcheck="false">
+            </div>
           </div>
         </div>
-      </div>
-      {% set spv_cfg = config.get('skip_parse_views') if 'skip_parse_views' in config and config.get('skip_parse_views') is not none else ['CDL', 'SPICE', 'VERILOG'] %}
-      <div class="config-subsection">
-        <div class="config-subsection-head">
-          <strong>暂不解析视图 &amp; 初始折叠窗口（A+）</strong>
-          <span class="muted text-xs">勾选的视图仍保留在文件清单与索引中，检查时跳过磁盘读取与解析（标为 NOT_CHECKED）；无 Formal 库初始化时自动将早期多版折叠为 rev_0001 并保留最近 N 版演进</span>
+
+        <div class="cfg-section">
+          <div class="cfg-section-head">
+            <div>
+              <h3>同步选项与首次建版保留演进版数</h3>
+              <p class="muted text-xs">控制同步时执行的阶段；无 Formal (NL) 基准的库首次建版时，自动将早期交付合并为 rev_0001 并保留最近 N 次交付逐版展开。</p>
+            </div>
+          </div>
+          <div class="toolbar-group mb-sm">
+            <label class="check-inline"><input type="checkbox" name="raw" value="1" {% if config.get("update_raw",true) %}checked{% endif %}> 同步 RAW 交付</label>
+            <label class="check-inline"><input type="checkbox" name="formal" value="1" {% if config.get("update_formal",true) %}checked{% endif %}> 同步 Formal (NL) 快照</label>
+            <label class="check-inline"><input type="checkbox" name="index" value="1" {% if config.get("update_index",true) %}checked{% endif %}> 更新文件索引</label>
+            <label class="check-inline"><input type="checkbox" name="auto_effective" value="1" {% if config.get("auto_effective",true) %}checked{% endif %}> 自动更新有效版本</label>
+          </div>
+          <div class="toolbar-group">
+            <label class="check-inline" for="cfg-init-tail">
+              首次建版保留最近演进版数
+              <input id="cfg-init-tail" class="ctrl-sm w-80" type="number" min="0" step="1" name="initial_delivery_tail" value="{{ config.initial_delivery_tail if 'initial_delivery_tail' in config and config.initial_delivery_tail is not none else 3 }}" placeholder="默认 3">
+              <span class="muted text-xs">版（0 为不折叠，单库可自定义）</span>
+            </label>
+          </div>
         </div>
-        <input type="hidden" name="skip_parse_views_present" value="1">
-        <div class="toolbar-group">
-          <label class="check-inline"><input type="checkbox" name="skip_parse_views" value="CDL" {% if 'CDL' in spv_cfg %}checked{% endif %}> 跳过 CDL 网表</label>
-          <label class="check-inline"><input type="checkbox" name="skip_parse_views" value="SPICE" {% if 'SPICE' in spv_cfg %}checked{% endif %}> 跳过 SPICE 网表</label>
-          <label class="check-inline"><input type="checkbox" name="skip_parse_views" value="VERILOG" {% if 'VERILOG' in spv_cfg %}checked{% endif %}> 跳过 VERILOG</label>
-          <label class="check-inline" for="cfg-init-tail">
-            初始尾部演进窗口
-            <input id="cfg-init-tail" class="ctrl-sm w-80" type="number" min="0" step="1" name="initial_delivery_tail" value="{{ config.initial_delivery_tail if 'initial_delivery_tail' in config and config.initial_delivery_tail is not none else 3 }}" placeholder="默认 3">
-            <span class="muted text-xs">版（0 为不折叠）</span>
-          </label>
+
+        <div class="action-bar mt-md">
+          <button type="submit" name="save_only" value="1" class="btn-sm">仅保存配置</button>
+          <button type="submit" class="secondary btn-sm">保存并立即同步</button>
+          <span class="muted text-xs">「仅保存配置」立即更新 <code>path_sources.json</code>，不触发外部目录扫描。</span>
         </div>
+      </form>
+    </div>
+
+    <!-- 子页签 2：全局检查策略、IP 类型模板与 Corner 验收表（纯 /api/v1/config & /api/v1/corner-table 驱动） -->
+    <div id="cfg-pane-policy" class="cfg-subpane" role="tabpanel" aria-labelledby="cfg-tab-policy" {% if _cfg_tab != 'policy' %}hidden{% endif %}>
+      <div class="card-body" id="ws-policy-root">
+        <p class="muted text-xs">正在加载全局检查策略与 Corner 验收表…</p>
       </div>
+    </div>
+
+    <!-- 子页签 3：工作台运行参数（独立保存，不触发扫描） -->
+    <div id="cfg-pane-runtime" class="cfg-subpane" role="tabpanel" aria-labelledby="cfg-tab-runtime" {% if _cfg_tab != 'runtime' %}hidden{% endif %}>
       {% set wb_cfg = config.get('workbench') or {} %}
       {% set rt_src = (runtime_settings.sources if runtime_settings else {}) %}
-      <div class="config-subsection">
-        <div class="config-subsection-head">
-          <strong>工作台运行参数（支持环境变量覆盖）</strong>
-          <span class="muted text-xs">优先级：<code>AI_LIB_QOR_MAX_WORKERS</code> / <code>AI_LIB_QOR_INDEX_PAGE_SIZE</code> / <code>AI_LIB_QOR_INVENTORY_PAGE_SIZE</code> &gt; <code>path_sources.json</code> &gt; 默认值</span>
+      <form class="card-body" id="ws-runtime-form" onsubmit="event.preventDefault(); saveWorkspaceRuntimeConfig();">
+        <div class="cfg-section">
+          <div class="cfg-section-head">
+            <div>
+              <h3>工作台并发与分页参数</h3>
+              <p class="muted text-xs">生效优先级：环境变量（<code>AI_LIB_QOR_*</code>） &gt; <code>path_sources.json</code> &gt; 内置默认。</p>
+            </div>
+          </div>
+          <div class="form-grid-3">
+            <div class="field">
+              <label for="cfg-wb-workers">
+                后台并发任务数（1~32）
+                {% if rt_src.get('max_workers') == 'env' %}<span class="tag tag-accent tag-sm">环境变量生效: {{ runtime_settings.max_workers }}</span>{% endif %}
+              </label>
+              <input id="cfg-wb-workers" type="number" min="1" max="32" step="1" name="wb_max_workers" value="{{ wb_cfg.max_workers if wb_cfg.get('max_workers') is not none else '' }}" placeholder="默认 2">
+              <span class="muted text-xs">修改并发数后需重启工作台服务生效；留空使用默认值 2。</span>
+            </div>
+            <div class="field">
+              <label for="cfg-wb-idx-ps">
+                文件索引每页行数（10~500）
+                {% if rt_src.get('index_page_size') == 'env' %}<span class="tag tag-accent tag-sm">环境变量生效: {{ runtime_settings.index_page_size }}</span>{% endif %}
+              </label>
+              <input id="cfg-wb-idx-ps" type="number" min="10" max="500" step="1" name="wb_index_page_size" value="{{ wb_cfg.index_page_size if wb_cfg.get('index_page_size') is not none else '' }}" placeholder="默认 80">
+              <span class="muted text-xs">控制文件索引页单页展示行数，留空使用默认值 80。</span>
+            </div>
+            <div class="field">
+              <label for="cfg-wb-inv-ps">
+                归档文件列表每页行数（10~500）
+                {% if rt_src.get('json_inventory_page_size') == 'env' %}<span class="tag tag-accent tag-sm">环境变量生效: {{ runtime_settings.json_inventory_page_size }}</span>{% endif %}
+              </label>
+              <input id="cfg-wb-inv-ps" type="number" min="10" max="500" step="1" name="wb_inventory_page_size" value="{{ wb_cfg.json_inventory_page_size if wb_cfg.get('json_inventory_page_size') is not none else '' }}" placeholder="默认 100">
+              <span class="muted text-xs">控制数据归档文件明细页单页展示行数，留空使用默认值 100。</span>
+            </div>
+          </div>
         </div>
-        <div class="form-grid-4">
-          <div class="field">
-            <label for="cfg-wb-workers">
-              后台并发任务数（1~32）
-              {% if rt_src.get('max_workers') == 'env' %}<span class="tag tag-accent tag-sm">环境变量生效: {{ runtime_settings.max_workers }}</span>{% endif %}
-            </label>
-            <input id="cfg-wb-workers" type="number" min="1" max="32" step="1" name="wb_max_workers" value="{{ wb_cfg.max_workers if wb_cfg.get('max_workers') is not none else '' }}" placeholder="默认 2（重启生效）">
-          </div>
-          <div class="field">
-            <label for="cfg-wb-idx-ps">
-              文件索引每页行数（10~500）
-              {% if rt_src.get('index_page_size') == 'env' %}<span class="tag tag-accent tag-sm">环境变量生效: {{ runtime_settings.index_page_size }}</span>{% endif %}
-            </label>
-            <input id="cfg-wb-idx-ps" type="number" min="10" max="500" step="1" name="wb_index_page_size" value="{{ wb_cfg.index_page_size if wb_cfg.get('index_page_size') is not none else '' }}" placeholder="默认 80">
-          </div>
-          <div class="field">
-            <label for="cfg-wb-inv-ps">
-              JSON 盘点每页行数（10~500）
-              {% if rt_src.get('json_inventory_page_size') == 'env' %}<span class="tag tag-accent tag-sm">环境变量生效: {{ runtime_settings.json_inventory_page_size }}</span>{% endif %}
-            </label>
-            <input id="cfg-wb-inv-ps" type="number" min="10" max="500" step="1" name="wb_inventory_page_size" value="{{ wb_cfg.json_inventory_page_size if wb_cfg.get('json_inventory_page_size') is not none else '' }}" placeholder="默认 100">
-          </div>
+        <div class="action-bar mt-md">
+          <button type="submit" class="btn-sm" id="ws-runtime-save-btn">保存运行参数</button>
+          <span id="ws-runtime-status" class="text-xs muted" aria-live="polite">仅保存工作台运行参数，不触发外部目录扫描。</span>
         </div>
-      </div>
-      <div class="action-bar mt-md">
-        <button type="submit" name="save_only" value="1" class="btn-sm">仅保存配置</button>
-        <button type="submit" class="secondary btn-sm">保存并立即同步</button>
-        <span class="muted text-xs">「仅保存配置」立即更新 <code>path_sources.json</code>，不触发外部目录扫描。</span>
-      </div>
-    </form>
+      </form>
+    </div>
   </div>
 </section>
 {% endif %}
 
-<section id="libraries-section" class="card scroll-anchor" aria-label="来源库清单" {% if refresh_info and cur_domain != 'libraries' %}hidden{% endif %}>
-  <div class="card-head">
-    <div>
-      <h2>来源库清单</h2>
-      <p>逐库展示来源归档（L1）、有效版本与采纳状态（L2）及索引同步状态（L3），切换筛选条件即时生效。</p>
-    </div>
-    <div class="toolbar-group">
-      <span class="muted num text-xs" id="lib-visible-count" aria-live="polite">共 {{ libraries|length }} 个库</span>
-      {% if refresh_info %}
-      <button type="button" class="ghost btn-xs" onclick="switchOverviewView('activity')">← 动态与就绪</button>
-      {% endif %}
+<section id="libraries-section" class="card scroll-anchor" aria-label="IP 库清单"{% if libraries_lazy %} data-lazy-url="{{ url_for('overview', view='libraries') }}"{% endif %} {% if refresh_info and cur_domain != 'libraries' %}hidden{% endif %}>
+  {% if libraries_lazy %}
+  <div class="empty-state">
+    <p class="empty-state-title">IP 库清单已启用分页按需加载（共 {{ _libs_total }} 个库）</p>
+    <div class="empty-state-action">
+      <a class="btn secondary btn-sm" href="{{ url_for('overview', view='libraries') }}">打开 IP 库分页清单</a>
     </div>
   </div>
-
-  {% set vendor_groups = libraries|groupby('vendor') %}
+  {% else %}
+  {% if libraries_pagination %}
+  {% set _lp = libraries_pagination %}
+  {% set _lp_has_filter = (_lp.status != 'all' or _lp.vendor or _lp.ip_type or _lp.q) %}
+  <form class="toolbar" method="get" action="{{ url_for('overview') }}" data-auto-filter="1">
+    <input type="hidden" name="view" value="libraries">
+    <input type="hidden" name="lib_status" value="{{ _lp.status }}">
+    <div class="toolbar-group">
+      <div class="seg" role="group" aria-label="按库状态筛选">
+        <a class="{{ 'active' if _lp.status == 'all' else '' }}" href="{{ url_for('overview', view='libraries', lib_status='all', lib_vendor=_lp.vendor, lib_iptype=_lp.ip_type, lib_q=_lp.q) }}">全部 <span class="seg-cnt num">{{ summary.libraries }}</span></a>
+        <a class="{{ 'active' if _lp.status == 'has_rev' else '' }}" href="{{ url_for('overview', view='libraries', lib_status='has_rev', lib_vendor=_lp.vendor, lib_iptype=_lp.ip_type, lib_q=_lp.q) }}">已建有效版 <span class="seg-cnt num">{{ summary.with_effective }}</span></a>
+        {% if summary.libraries > summary.with_effective %}<a class="{{ 'active' if _lp.status == 'no_rev' else '' }}" href="{{ url_for('overview', view='libraries', lib_status='no_rev', lib_vendor=_lp.vendor, lib_iptype=_lp.ip_type, lib_q=_lp.q) }}">未建有效版 <span class="seg-cnt num">{{ summary.libraries - summary.with_effective }}</span></a>{% endif %}
+        {% if summary.issues > 0 %}<a class="{{ 'active' if _lp.status == 'issue' else '' }}" href="{{ url_for('overview', view='libraries', lib_status='issue', lib_vendor=_lp.vendor, lib_iptype=_lp.ip_type, lib_q=_lp.q) }}">待处理 <span class="seg-cnt num">{{ summary.issues }}</span></a>{% endif %}
+      </div>
+      <select name="lib_vendor" class="ctrl-sm" aria-label="按供应商筛选">
+        <option value="">全部供应商</option>
+        {% for v_name, v_cnt in vendor_summary %}
+        <option value="{{ v_name }}" {% if _lp.vendor == v_name %}selected{% endif %}>{{ v_name }} ({{ v_cnt }})</option>
+        {% endfor %}
+      </select>
+      {% if ip_types %}
+      <select name="lib_iptype" class="ctrl-sm" aria-label="按 IP 类型筛选">
+        <option value="">全部 IP 类型</option>
+        {% for it in ip_types %}
+        <option value="{{ it }}" {% if _lp.ip_type == it %}selected{% endif %}>{{ it }}</option>
+        {% endfor %}
+      </select>
+      {% endif %}
+    </div>
+    <div class="toolbar-group">
+      <div class="search-wrap">
+        <svg class="ico ico-sm search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input type="search" name="lib_q" value="{{ _lp.q }}" class="search-input ctrl-sm" aria-label="搜索库名、供应商或业务 IP" placeholder="搜索库名、供应商或业务 IP…" autocomplete="off" spellcheck="false">
+      </div>
+      {% if _lp_has_filter %}
+      <a class="btn ghost btn-sm" href="{{ url_for('overview', view='libraries') }}">重置</a>
+      {% endif %}
+    </div>
+  </form>
+  {% else %}
+  {% set vendor_groups = libraries|groupby('vendor')|list %}
+  {% set _lib_cnt = namespace(has_rev=0, no_rev=0, issue=0, multi=0, accepted=0, unaccepted=0) %}
+  {% for row in libraries %}
+    {% if (row.revision_count or 0) > 0 %}{% set _lib_cnt.has_rev = _lib_cnt.has_rev + 1 %}{% else %}{% set _lib_cnt.no_rev = _lib_cnt.no_rev + 1 %}{% endif %}
+    {% if row.error or (row.needs_review_count|default(0)) > 0 %}{% set _lib_cnt.issue = _lib_cnt.issue + 1 %}{% endif %}
+    {% if row.is_multi_track %}{% set _lib_cnt.multi = _lib_cnt.multi + 1 %}{% endif %}
+    {% if row.accepted_revision or (row.accepted_track_count|default(0)) > 0 %}{% set _lib_cnt.accepted = _lib_cnt.accepted + 1 %}{% else %}{% set _lib_cnt.unaccepted = _lib_cnt.unaccepted + 1 %}{% endif %}
+  {% endfor %}
+  {% set _use_v_chips = (vendor_groups|length > 1 and vendor_groups|length <= 4) %}
+  {% set _use_ip_chips = (ip_types|length >= 1 and ip_types|length <= 4) %}
   <div class="toolbar">
     <div class="toolbar-group">
       <div class="seg" id="lib-status-seg" role="group" aria-label="按库状态筛选">
-        <button type="button" class="active" aria-pressed="true" onclick="setLibFilter('status','all',this)">全部</button>
-        <button type="button" aria-pressed="false" onclick="setLibFilter('status','has_rev',this)">已建有效版</button>
-        <button type="button" aria-pressed="false" onclick="setLibFilter('status','no_rev',this)">待建版</button>
-        <button type="button" aria-pressed="false" onclick="setLibFilter('status','issue',this)">待处理</button>
+        <button type="button" class="active" aria-pressed="true" data-status="all" onclick="setLibFilter('status','all',this)">全部 <span class="seg-cnt num">{{ libraries|length }}</span></button>
+        {% if _lib_cnt.has_rev > 0 and _lib_cnt.has_rev < libraries|length %}<button type="button" aria-pressed="false" data-status="has_rev" onclick="setLibFilter('status','has_rev',this)">已建有效版 <span class="seg-cnt num">{{ _lib_cnt.has_rev }}</span></button>{% endif %}
+        {% if _lib_cnt.no_rev > 0 %}<button type="button" aria-pressed="false" data-status="no_rev" onclick="setLibFilter('status','no_rev',this)">未建有效版 <span class="seg-cnt num">{{ _lib_cnt.no_rev }}</span></button>{% endif %}
+        {% if _lib_cnt.issue > 0 %}<button type="button" aria-pressed="false" data-status="issue" onclick="setLibFilter('status','issue',this)">待处理 <span class="seg-cnt num">{{ _lib_cnt.issue }}</span></button>{% endif %}
       </div>
+      {% if not _use_v_chips and vendor_groups|length > 1 %}
       <select id="lib-vendor-select" class="ctrl-sm" aria-label="按供应商筛选" onchange="setLibFilter('vendor',this.value)">
         <option value="">全部供应商</option>
         {% for g in vendor_groups %}
         <option value="{{ g.grouper }}">{{ g.grouper }} ({{ g.list|length }})</option>
         {% endfor %}
       </select>
-      {% if ip_types %}
+      {% endif %}
+      {% if not _use_ip_chips and ip_types|length > 1 %}
       <select id="lib-iptype-select" class="ctrl-sm" aria-label="按 IP 类型筛选" onchange="setLibFilter('ipType',this.value)">
         <option value="">全部 IP 类型</option>
         {% for it in ip_types %}
@@ -1120,23 +1392,59 @@
       </select>
       {% endif %}
     </div>
-    <div class="search-wrap">
-      <svg class="ico ico-sm search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-      <input type="search" id="lib-search-input" class="search-input ctrl-sm" aria-label="搜索库名、供应商或业务 IP" placeholder="搜索库名、供应商或业务 IP…" autocomplete="off" spellcheck="false" oninput="applyLibFilters()">
+    <div class="toolbar-group">
+      <div class="search-wrap">
+        <svg class="ico ico-sm search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input type="search" id="lib-search-input" class="search-input ctrl-sm" aria-label="搜索库名、供应商或业务 IP" placeholder="搜索库名、供应商或业务 IP…" autocomplete="off" spellcheck="false" oninput="applyLibFilters()">
+      </div>
+      <button type="button" id="lib-filter-reset" class="ghost btn-xs" hidden onclick="resetLibFilters()">重置</button>
     </div>
   </div>
+  {% if _use_v_chips or _use_ip_chips or _lib_cnt.multi > 0 or (_lib_cnt.accepted > 0 and _lib_cnt.unaccepted > 0) %}
+  <div class="toolbar-subrow" aria-label="来源库快捷维度切换">
+    {% if _use_v_chips %}
+    <div class="filter-chip-group" id="lib-vendor-chips" role="group" aria-label="按供应商切换">
+      <span class="filter-chip-label">供应商</span>
+      <button type="button" class="filter-chip active" aria-pressed="true" data-val="" onclick="setLibFilter('vendor','',this)">全部</button>
+      {% for g in vendor_groups %}
+      <button type="button" class="filter-chip" aria-pressed="false" data-val="{{ g.grouper }}" onclick="setLibFilter('vendor',{{ g.grouper|tojson|forceescape }},this)" translate="no">{{ g.grouper }} <span class="num">{{ g.list|length }}</span></button>
+      {% endfor %}
+    </div>
+    {% endif %}
+    {% if _use_ip_chips %}
+    <div class="filter-chip-group" id="lib-iptype-chips" role="group" aria-label="按 IP 类型切换">
+      <span class="filter-chip-label">IP 类型</span>
+      <button type="button" class="filter-chip active" aria-pressed="true" data-val="" onclick="setLibFilter('ipType','',this)">全部</button>
+      {% for it in ip_types %}
+      {% set _it_cnt = libraries|selectattr('ip_type', 'equalto', it)|list|length %}
+      <button type="button" class="filter-chip" aria-pressed="false" data-val="{{ it }}" onclick="setLibFilter('ipType',{{ it|tojson|forceescape }},this)" translate="no">{{ it }} <span class="num">{{ _it_cnt }}</span></button>
+      {% endfor %}
+    </div>
+    {% endif %}
+    {% if _lib_cnt.multi > 0 or (_lib_cnt.accepted > 0 and _lib_cnt.unaccepted > 0) %}
+    <div class="filter-chip-group" id="lib-trait-chips" role="group" aria-label="按业务 IP 与签核状态筛选">
+      <span class="filter-chip-label">属性</span>
+      <button type="button" class="filter-chip active" aria-pressed="true" data-val="" onclick="setLibFilter('trait','',this)">全部</button>
+      {% if _lib_cnt.multi > 0 %}<button type="button" class="filter-chip" aria-pressed="false" data-val="multi" onclick="setLibFilter('trait','multi',this)">多业务 IP 库 <span class="num">{{ _lib_cnt.multi }}</span></button>{% endif %}
+      {% if _lib_cnt.accepted > 0 %}<button type="button" class="filter-chip" aria-pressed="false" data-val="accepted" onclick="setLibFilter('trait','accepted',this)">已签核 <span class="num">{{ _lib_cnt.accepted }}</span></button>{% endif %}
+      {% if _lib_cnt.unaccepted > 0 %}<button type="button" class="filter-chip" aria-pressed="false" data-val="unaccepted" onclick="setLibFilter('trait','unaccepted',this)">待签核 <span class="num">{{ _lib_cnt.unaccepted }}</span></button>{% endif %}
+    </div>
+    {% endif %}
+  </div>
+  {% endif %}
+  {% endif %}
 
   {% if libraries %}
   <div class="table-wrap scroll-box">
-    <table id="libraries-table">
+    <table id="libraries-table" class="table-dense">
       <thead>
         <tr>
-          <th scope="col" class="w-110">供应商</th>
-          <th scope="col">来源库</th>
-          <th scope="col" class="w-155">来源归档 (L1)</th>
-          <th scope="col" class="w-240">有效版本与采纳 (L2)</th>
-          <th scope="col" class="w-200">索引状态 (L3)</th>
-          <th scope="col" class="w-140 align-right">操作</th>
+          <th scope="col" class="w-80">供应商</th>
+          <th scope="col">IP 库</th>
+          <th scope="col" class="w-130">交付与快照</th>
+          <th scope="col" class="w-140">最新有效版</th>
+          <th scope="col" class="w-140">版本签核</th>
+          <th scope="col" class="w-120 align-right">索引</th>
         </tr>
       </thead>
       <tbody>
@@ -1146,89 +1454,92 @@
             data-ip-type="{{ row.ip_type or '' }}"
             data-search="{{ (row.vendor + ' ' + row.library + ' ' + (row.ip_type or '') + ' ' + ((row.ip_list or [])|join(' ')))|lower }}"
             data-has-rev="{{ '1' if (row.revision_count or 0) > 0 else '0' }}"
+            data-multi="{{ '1' if row.is_multi_track else '0' }}"
+            data-accepted="{{ '1' if (row.accepted_revision or (row.accepted_track_count|default(0)) > 0) else '0' }}"
             data-issue="{{ '1' if (row.error or (row.needs_review_count|default(0)) > 0) else '0' }}">
-          <td><span class="chip" translate="no">{{ row.vendor }}</span></td>
-          <td>
-            <div class="lib-name-head">
-              <strong translate="no">{{ row.library }}</strong>
-              {% if row.ip_type %}<span class="chip" translate="no">{{ row.ip_type }}</span>{% endif %}
-              {% if row.needs_review_count %}<span class="tag tag-partial tag-sm"><span class="dot" aria-hidden="true"></span>待复核 {{ row.needs_review_count }}</span>{% endif %}
-            </div>
+          <td class="mono text-xs muted nowrap" translate="no">{{ row.vendor }}</td>
+          <td class="nowrap">
+            <a href="{{ url_for('library_page',vendor=row.vendor,library=row.library) }}" translate="no"><strong>{{ row.library }}</strong></a>
+            {% if row.ip_type %}<span class="muted text-xs ml-xs" translate="no">{{ row.ip_type }}</span>{% endif %}
             {% if row.is_multi_track and row.track_items %}
-            <div class="sync-lib-pills mt-xs">
-              {% for tr in row.track_items %}
-              <a class="chip {{ 'chip-accent' if tr.accepted_revision else '' }}" href="{{ url_for('library_page',vendor=row.vendor,library=row.library,ip=tr.business_ip) }}" translate="no" title="{{ tr.business_ip }} · 最新 {{ tr.latest_revision or '待建版' }} · 采纳 {{ tr.accepted_revision or '未采纳' }}">
-                {{ tr.business_ip }} · {{ tr.latest_revision or '待建版' }}
-              </a>
-              {% endfor %}
-            </div>
+              <a class="muted text-xs ml-xs" href="{{ url_for('library_page',vendor=row.vendor,library=row.library) }}#all-ips" title="业务 IP：{{ row.track_items|map(attribute='business_ip')|join(' · ') }}">· {{ row.track_items|length }} 个 IP</a>
             {% endif %}
+            {% if row.needs_review_count %}<span class="tag tag-partial tag-sm ml-xs" title="业务 IP 归属存在待复核项">待复核 {{ row.needs_review_count }}</span>{% endif %}
           </td>
-          <td class="num">
-            <div class="nowrap"><strong>{{ row.delivery_count if row.delivery_count is not none else 0 }}</strong> 交付 · <strong>{{ row.formal_count|default(0) }}</strong> 快照</div>
-            <span class="sub-text" title="{{ row.raw_verification_note }}">{% if row.formal_verification_notes %}{% for stage, note in row.formal_verification_notes.items() %}{{ stage }}{% if not loop.last %}, {% endif %}{% endfor %} 已快照{% else %}无 Formal 快照{% endif %}</span>
+          <td class="num nowrap" title="{{ row.raw_verification_note }}">
+            <strong>{{ row.delivery_count if row.delivery_count is not none else 0 }}</strong> 交付{% if row.formal_count %} · <strong>{{ row.formal_count }}</strong> NL{% endif %}
           </td>
-          <td class="num">
+          <td class="num nowrap">
             {% if row.is_multi_track %}
               {% if (row.revision_count or 0) > 0 %}
-                <div class="toolbar-group">
-                  <span class="chip chip-accent">{{ row.track_items|length }} 条轨道</span>
-                  {% if row.accepted_track_count > 0 %}
-                    <span class="tag tag-new tag-sm">已采纳 {{ row.accepted_track_count }}/{{ row.track_items|length }}</span>
-                  {% else %}
-                    <span class="tag tag-partial tag-sm">待人工采纳</span>
-                  {% endif %}
-                </div>
-                <span class="sub-text">多业务 IP 分轨 · 合计 {{ row.revision_count }} 版</span>
+                <span class="mono text-xs">共 {{ row.revision_count }} 版</span>
               {% else %}
-                <span class="tag tag-inherited">多轨待建版</span>
+                <span class="state-quiet">未建有效版</span>
               {% endif %}
             {% elif (row.revision_count or 0) > 0 %}
-              <div class="toolbar-group">
-                <span class="chip" translate="no">{{ row.latest_revision or (row.revision_count ~ ' 版') }}</span>
-                {% if row.accepted_revision %}
-                  <span class="tag tag-new tag-sm">已采纳 <span translate="no">{{ row.accepted_revision }}</span></span>
-                {% else %}
-                  <span class="tag tag-partial tag-sm">待人工采纳</span>
-                {% endif %}
-              </div>
-              <span class="sub-text">共 {{ row.revision_count }} 版{% if row.unadopted_new_files_count %} · <a href="{{ url_for('index_page',vendor=row.vendor,library=row.library,revision=row.latest_revision,adoption='unadopted') }}">+{{ row.unadopted_new_files_count }} 个新文件</a>{% endif %}</span>
+              <strong class="mono text-xs" translate="no" title="共 {{ row.revision_count }} 个有效版本">{{ row.latest_revision or (row.revision_count ~ ' 版') }}</strong>
+              {% if row.unadopted_new_files_count %}<a class="text-xs ml-xs" href="{{ url_for('index_page',vendor=row.vendor,library=row.library,revision=row.latest_revision,adoption='unadopted') }}">+{{ row.unadopted_new_files_count }}新</a>{% endif %}
             {% else %}
-              <span class="tag tag-inherited">未建有效版</span>
+              <span class="state-quiet">未建有效版</span>
             {% endif %}
           </td>
-          <td>
-            {% if row.error %}
-              <span class="tag tag-partial"><span class="dot" aria-hidden="true"></span>需处理</span>
-              <span class="sub-text">{{ row.error }}{% if row.index_refreshed_at %} · 上次 <span class="mono num" translate="no">{{ row.index_refreshed_at[5:16].replace('T',' ') }}</span>{% endif %}</span>
-            {% elif row.index_status == 'FRESH' %}
-              <span class="tag tag-new"><span class="dot" aria-hidden="true"></span>已同步</span>
-              {% if row.index_refreshed_at %}<span class="sub-text mono num nowrap" translate="no">{{ row.index_refreshed_at[:16].replace('T',' ') }} UTC</span>{% endif %}
+          <td class="nowrap">
+            {% if row.is_multi_track %}
+              {% if row.accepted_track_count > 0 %}
+                <span class="state-ok-quiet"><span class="dot" aria-hidden="true"></span>已签核 {{ row.accepted_track_count }}/{{ row.track_items|length }}</span>
+              {% elif (row.revision_count or 0) > 0 %}
+                <span class="state-skip-quiet"><span class="dot" aria-hidden="true"></span>待签核</span>
+              {% else %}
+                <span class="state-quiet">—</span>
+              {% endif %}
+            {% elif row.accepted_revision %}
+              <span class="state-ok-quiet"><span class="dot" aria-hidden="true"></span><span class="mono" translate="no">{{ row.accepted_revision }}</span></span>
+            {% elif (row.revision_count or 0) > 0 %}
+              <span class="state-skip-quiet"><span class="dot" aria-hidden="true"></span>待签核</span>
             {% else %}
-              <span class="tag tag-inherited"><span class="dot" aria-hidden="true"></span>可查询</span>
-              {% if row.index_refreshed_at %}<span class="sub-text mono num nowrap" translate="no">{{ row.index_refreshed_at[:16].replace('T',' ') }} UTC</span>{% endif %}
+              <span class="state-quiet">—</span>
             {% endif %}
           </td>
           <td class="align-right nowrap">
-            <div class="row-link-group">
-              <a class="btn secondary btn-xs" href="{{ url_for('library_page',vendor=row.vendor,library=row.library) }}">库与版本</a>
-              <a class="btn ghost btn-xs" href="{{ url_for('index_page',vendor=row.vendor,library=row.library) }}">索引</a>
-            </div>
+            {% if row.error %}
+              <span class="tag tag-partial tag-sm" title="{{ row.error }}">需处理</span>
+            {% elif row.index_status == 'FRESH' %}
+              <span class="state-ok-quiet" title="已同步{% if row.index_refreshed_at %} · UTC: {{ row.index_refreshed_at }}{% endif %}"><span class="dot" aria-hidden="true"></span>已同步</span>
+            {% else %}
+              <span class="state-quiet" title="索引待更新（可查旧索引）{% if row.index_refreshed_at %} · UTC: {{ row.index_refreshed_at }}{% endif %}">待更新</span>
+            {% endif %}
+            <a class="cell-link-muted ml-xs" href="{{ url_for('index_page',vendor=row.vendor,library=row.library) }}">索引</a>
           </td>
         </tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
-  {% else %}
-  <div class="empty-state">
-    <svg class="ico ico-lg empty-state-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>
-    <p class="empty-state-title">暂无已归档来源库</p>
-    <p class="empty-state-desc">请前往上方“目录配置”设置 RAW 与 Formal 根目录，并执行 L1 刷新。</p>
-    <div class="empty-state-action">
-      <button type="button" class="secondary btn-sm" onclick="switchSyncTab('config')">配置来源目录</button>
+  {% if libraries_pagination and libraries_pagination.total_pages > 1 %}
+  <div class="toolbar mt-sm" aria-label="来源库分页">
+    <span class="muted text-xs num">第 {{ libraries_pagination.page }} / {{ libraries_pagination.total_pages }} 页 · 共 {{ libraries_pagination.total }} 个库</span>
+    <div class="toolbar-group">
+      {% if libraries_pagination.has_prev %}
+      <a class="btn ghost btn-xs" href="{{ url_for('overview', view='libraries', lib_page=libraries_pagination.page - 1, lib_status=libraries_pagination.status, lib_vendor=libraries_pagination.vendor, lib_iptype=libraries_pagination.ip_type, lib_q=libraries_pagination.q) }}">← 上一页</a>
+      {% endif %}
+      {% if libraries_pagination.has_next %}
+      <a class="btn secondary btn-xs" href="{{ url_for('overview', view='libraries', lib_page=libraries_pagination.page + 1, lib_status=libraries_pagination.status, lib_vendor=libraries_pagination.vendor, lib_iptype=libraries_pagination.ip_type, lib_q=libraries_pagination.q) }}">下一页 →</a>
+      {% endif %}
     </div>
   </div>
   {% endif %}
+  {% else %}
+  <div class="empty-state">
+    <svg class="ico ico-lg empty-state-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>
+    <p class="empty-state-title">暂无已归档 IP 库</p>
+    <p class="empty-state-desc">请前往「工作区设置」配置 RAW 与 Formal (NL) 根目录，并执行「扫描外部来源」。</p>
+    <div class="empty-state-action">
+      <button type="button" class="secondary btn-sm" onclick="switchSyncTab('config')">前往工作区设置</button>
+    </div>
+  </div>
+  {% endif %}
+  {% endif %}
 </section>
+
+{% include "catalog_search_panel.html" %}
 {% endblock %}

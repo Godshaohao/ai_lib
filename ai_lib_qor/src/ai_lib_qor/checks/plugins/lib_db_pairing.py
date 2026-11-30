@@ -6,6 +6,8 @@ Strictly zero disk reading of `.db` binary files or `.lib` contents — operates
 import fnmatch
 from pathlib import Path
 
+from ._path_context import extract_dir_context_key
+
 
 def _matches_any(rel_path: str, patterns: list[str]) -> bool:
     if not patterns:
@@ -25,8 +27,9 @@ def _canonical_stem(
     strip_suffixes: list[str] | None = None,
     extra_trim: list[str] | None = None,
     case_sensitive: bool = False,
+    context_path: str | None = None,
 ) -> str:
-    raw = Path(rel_path).name if match_scope == 'basename' else rel_path.replace('\\', '/')
+    raw = Path(rel_path).name if match_scope in ('basename', 'context_basename') else rel_path.replace('\\', '/')
     s = raw
     for suf in (strip_suffixes or ['.gz']):
         if suf and s.lower().endswith(suf.lower()):
@@ -37,19 +40,24 @@ def _canonical_stem(
     for trim in (extra_trim or []):
         if trim and s.lower().endswith(trim.lower()):
             s = s[:-len(trim)]
-    return s if case_sensitive else s.casefold()
+    base = s if case_sensitive else s.casefold()
+    if match_scope == 'context_basename':
+        ctx_key = extract_dir_context_key(rel_path) or (extract_dir_context_key(context_path) if context_path else ())
+        if ctx_key:
+            return '/'.join(ctx_key) + ' :: ' + base
+    return base
 
 
 def run_lib_db_pairing(ctx: dict) -> dict:
-    """Verify 1:1 naming/presence correspondence between LIBERTY (.lib) and DB (.db) in effective target."""
+    """Verify 1:1 naming/presence correspondence between LIBERTY (.lib) and DB (.db) in target."""
     target = ctx.get('target') or {}
     params = (ctx.get('plugin_params') or {}).get('LIB_DB_PAIRING') or {}
     explicit = bool(ctx.get('explicit_plugins'))
 
     ignore_patterns = [str(p) for p in (params.get('ignore_patterns') or []) if str(p).strip()]
-    match_scope = str(params.get('match_scope') or 'basename').strip().lower()
-    if match_scope not in ('basename', 'relative_path'):
-        match_scope = 'basename'
+    match_scope = str(params.get('match_scope') or 'auto').strip().lower()
+    if match_scope not in ('auto', 'basename', 'context_basename', 'relative_path'):
+        match_scope = 'auto'
     strip_suffixes = list(params.get('strip_suffixes') or ['.gz'])
     lib_trim = list(params.get('lib_suffix_trim') or [])
     db_trim = list(params.get('db_suffix_trim') or [])
@@ -73,29 +81,42 @@ def run_lib_db_pairing(ctx: dict) -> dict:
     if lib_paths and not db_paths and not require_db and not explicit:
         return {'checks': []}
 
-    lib_by_stem: dict[str, list[str]] = {}
-    for p in lib_paths:
-        stem = _canonical_stem(
-            p,
-            view='LIBERTY',
-            match_scope=match_scope,
-            strip_suffixes=strip_suffixes,
-            extra_trim=lib_trim,
-            case_sensitive=case_sensitive,
-        )
-        lib_by_stem.setdefault(stem, []).append(p)
+    def _link_for(view: str, path: str) -> str | None:
+        entry = target.get((view, path))
+        return str(entry.get('link_path') or '') if isinstance(entry, dict) and entry.get('link_path') else None
 
-    db_by_stem: dict[str, list[str]] = {}
-    for p in db_paths:
-        stem = _canonical_stem(
-            p,
-            view='DB',
-            match_scope=match_scope,
-            strip_suffixes=strip_suffixes,
-            extra_trim=db_trim,
-            case_sensitive=case_sensitive,
-        )
-        db_by_stem.setdefault(stem, []).append(p)
+    def _bucket(scope_mode: str):
+        l_map: dict[str, list[str]] = {}
+        for p in lib_paths:
+            st = _canonical_stem(
+                p, view='LIBERTY', match_scope=scope_mode,
+                strip_suffixes=strip_suffixes, extra_trim=lib_trim,
+                case_sensitive=case_sensitive, context_path=_link_for('LIBERTY', p),
+            )
+            l_map.setdefault(st, []).append(p)
+        d_map: dict[str, list[str]] = {}
+        for p in db_paths:
+            st = _canonical_stem(
+                p, view='DB', match_scope=scope_mode,
+                strip_suffixes=strip_suffixes, extra_trim=db_trim,
+                case_sensitive=case_sensitive, context_path=_link_for('DB', p),
+            )
+            d_map.setdefault(st, []).append(p)
+        return l_map, d_map
+
+    context_promoted = False
+    if match_scope == 'auto':
+        lib_by_stem, db_by_stem = _bucket('basename')
+        has_base_dup = any(len(v) > 1 for v in lib_by_stem.values()) or any(len(v) > 1 for v in db_by_stem.values())
+        if has_base_dup:
+            ctx_lib, ctx_db = _bucket('context_basename')
+            base_dup_cnt = sum(1 for v in lib_by_stem.values() if len(v) > 1) + sum(1 for v in db_by_stem.values() if len(v) > 1)
+            ctx_dup_cnt = sum(1 for v in ctx_lib.values() if len(v) > 1) + sum(1 for v in ctx_db.values() if len(v) > 1)
+            if ctx_dup_cnt < base_dup_cnt:
+                lib_by_stem, db_by_stem = ctx_lib, ctx_db
+                context_promoted = True
+    else:
+        lib_by_stem, db_by_stem = _bucket(match_scope)
 
     lib_stems = set(lib_by_stem)
     db_stems = set(db_by_stem)
@@ -146,7 +167,11 @@ def run_lib_db_pairing(ctx: dict) -> dict:
         })
 
     scope_keys = sorted(set(lib_paths) | set(db_paths))
-    summary_parts = [f'已配对 {len(matched_stems)} 组（.lib={len(lib_paths)}，.db={len(db_paths)}）']
+    summary_parts = [
+        f'已配对 {len(matched_stems)} 组（.lib={len(lib_paths)}，.db={len(db_paths)}'
+        + ('，已按目录上下文/金属层栈自动消歧' if context_promoted else '')
+        + '）'
+    ]
 
     if missing_db_stems:
         sample = ', '.join(Path(lib_by_stem[s][0]).name for s in missing_db_stems[:6])

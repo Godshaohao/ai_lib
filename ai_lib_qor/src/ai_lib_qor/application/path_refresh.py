@@ -9,7 +9,12 @@ from ai_lib_qor.sources.root_inventory import inventory_sources, update_pointer
 from ai_lib_qor.sources.timestamps import instant, utc_text
 from ai_lib_qor.versions.runtime import check_cancel, emit_progress
 from ai_lib_qor.versions.store import locked, write_atomic
-from .ip_partition import active_tracks_for_library, partition_library_ips
+from .ip_partition import (
+    active_tracks_for_library,
+    is_member_allowed,
+    partition_library_ips,
+    resolve_track_membership,
+)
 from .minimal_effective import (
     _audit_recover,
     _candidate,
@@ -47,14 +52,16 @@ from .path_config import (
 from .path_query import unadopted_new_files
 
 
-def _build_auto_evolution_ops(members, delivery, ver, ranks, *, processed_set, ignored):
+def _build_auto_evolution_ops(members, delivery, ver, ranks, *, processed_set, ignored, membership=None):
     """Build L2 auto-evolution set ops for a candidate delivery.
 
     Rules:
-    - Existing members present in `delivery` upgrade whenever `ranks[ver] > ranks[current_ver]`.
-    - Brand-new file paths in `delivery` (not in `members` and not in `ignored`) are automatically merged
-      ONLY when `ver` is strictly newer than the current baseline (`ranks[ver] > baseline_rank`),
-      where `baseline_rank` spans current member sources and already-processed versions.
+    - Existing members present in `delivery` upgrade whenever `ranks[ver] > ranks[current_ver]`
+      and `(ver, view, path)` is permitted by `membership`.
+    - Brand-new file paths in `delivery` (not in `members`, not in `ignored`, and permitted by
+      `membership`) are automatically merged ONLY when `ver` is strictly newer than the current
+      baseline (`ranks[ver] > baseline_rank`), where `baseline_rank` spans current member sources
+      and already-processed versions.
     - Missing members in `delivery` are always inherited (never deleted).
     """
     baseline_rank = max((ranks[v] for v in (*members.values(), *processed_set) if v in ranks), default=-1)
@@ -63,6 +70,8 @@ def _build_auto_evolution_ops(members, delivery, ver, ranks, *, processed_set, i
     added_count = 0
 
     for view, path in sorted(members):
+        if not is_member_allowed(membership, ver, view, path):
+            continue
         if path in delivery['views'].get(view, []) and members[(view, path)] in ranks and ranks[ver] > ranks[members[(view, path)]]:
             ops_set.append({'view': view, 'version': ver, 'path': path})
             updated_count += 1
@@ -70,6 +79,8 @@ def _build_auto_evolution_ops(members, delivery, ver, ranks, *, processed_set, i
     if ranks[ver] > baseline_rank:
         for view, paths in sorted((delivery.get('views') or {}).items()):
             for path in sorted(paths):
+                if not is_member_allowed(membership, ver, view, path):
+                    continue
                 if (view, path) not in members and (view, path) not in ignored:
                     ops_set.append({'view': view, 'version': ver, 'path': path})
                     added_count += 1
@@ -196,56 +207,69 @@ def _evolve_library_l2_locked(
 
     published = 0
     events = []
-    for ver in candidates:
-        if ver in excluded:
+    state_dirty = bool(state['_legacy_root'])
+    try:
+        for ver in candidates:
+            if ver in excluded:
+                if ver in pending_list:
+                    pending_list.remove(ver)
+                    state_dirty = True
+                continue
+            parent_num, _, parent_row = history[-1]
+            members = _flat(parent_row['views'])
+            delivery = deliveries[ver]
+            ops, updated_cnt, added_cnt = _build_auto_evolution_ops(
+                members, delivery, ver, ranks, processed_set=processed_set, ignored=ignored,
+            )
+            if ops['set']:
+                _, _, row = _candidate(
+                    folder,
+                    vendor,
+                    library,
+                    ops,
+                    work=work,
+                    history=history,
+                    deliveries=deliveries,
+                    excluded=excluded,
+                )
+                next_num = parent_num + 1
+                res = _save(
+                    folder,
+                    library,
+                    next_num,
+                    row,
+                    work,
+                    actor=actor,
+                    action='AUTO_UPDATE',
+                    refresh_idx=not defer_index,
+                    watermark_versions=[ver],
+                    parent_row=parent_row,
+                )
+                history.append((next_num, Path(res['path']), row))
+                published += 1
+                events.append({
+                    'action': 'AUTO_UPDATE',
+                    'revision': res['revision'],
+                    'source': ver,
+                    'updated_files': len(ops['set']),
+                    'upgraded_files': updated_cnt,
+                    'added_files': added_cnt,
+                })
+                if not defer_index and res.get('state') == 'PUBLISHED_INDEX_STALE':
+                    raise ValueError('有效版本已发布，但索引刷新失败: ' + res['index_error'])
+            elif ver not in derived_processed:
+                record_l2_acknowledged(folder, library, ver, actor=actor, revision=parent_row['revision'])
+                derived_processed.add(ver)
             if ver in pending_list:
                 pending_list.remove(ver)
-                save_auto_effective_state(folder, pending_list, processed_list)
-            continue
-        history = _history(folder, library)
-        update_pointer(folder, 'latest_effective.json', str(history[-1][1].relative_to(folder)))
-        _audit_recover(folder, history[-1][2]['revision'])
-        members = _flat(history[-1][2]['views'])
-        delivery = deliveries[ver]
-        ops, updated_cnt, added_cnt = _build_auto_evolution_ops(
-            members, delivery, ver, ranks, processed_set=processed_set, ignored=ignored,
-        )
-        if ops['set']:
-            hist, _, row = _candidate(folder, vendor, library, ops, work=work)
-            res = _save(
-                folder,
-                library,
-                hist[-1][0] + 1,
-                row,
-                work,
-                actor=actor,
-                action='AUTO_UPDATE',
-                refresh_idx=not defer_index,
-                watermark_versions=[ver],
-            )
-            published += 1
-            events.append({
-                'action': 'AUTO_UPDATE',
-                'revision': res['revision'],
-                'source': ver,
-                'updated_files': len(ops['set']),
-                'upgraded_files': updated_cnt,
-                'added_files': added_cnt,
-            })
-            if not defer_index and res.get('state') == 'PUBLISHED_INDEX_STALE':
-                raise ValueError('有效版本已发布，但索引刷新失败: ' + res['index_error'])
-        elif ver not in derived_processed:
-            record_l2_acknowledged(folder, library, ver, actor=actor, revision=history[-1][2]['revision'])
-            derived_processed.add(ver)
-        if ver in pending_list:
-            pending_list.remove(ver)
-        if ver not in processed_set:
-            processed_list.append(ver)
-            processed_set.add(ver)
-        save_auto_effective_state(folder, pending_list, processed_list)
-
-    if state['_legacy_root'] and not candidates:
-        save_auto_effective_state(folder, pending_list, processed_list)
+                state_dirty = True
+            if ver not in processed_set:
+                processed_list.append(ver)
+                processed_set.add(ver)
+                state_dirty = True
+    finally:
+        if state_dirty:
+            save_auto_effective_state(folder, pending_list, processed_list)
 
     return {
         'published': published,
@@ -336,7 +360,6 @@ def refresh_l1(work, raw_root=None, nl_root=None, *, nl_version=None, raw=None, 
     effective_nl = nl_root if nl_root is not None else config.get('nl_root')
     effective_nl_ver = nl_version if nl_version is not None else (config.get('nl_version') or None)
 
-    before = _snapshot_library_l1(work, vendor, library)
     inv = inventory_sources(
         effective_raw,
         effective_nl,
@@ -352,18 +375,17 @@ def refresh_l1(work, raw_root=None, nl_root=None, *, nl_version=None, raw=None, 
         cancel_event=cancel_event,
     )
     # Queue newly discovered deliveries into canonical log/.auto_effective_state.json for libraries with Effective
-    for (v, lib), new_vers in sorted(inv.get('new_deliveries_by_lib', {}).items()):
+    new_deliveries_by_lib = inv.get('new_deliveries_by_lib') or {}
+    new_formals_by_lib = inv.get('new_formals_by_lib') or {}
+    for (v, lib), new_vers in sorted(new_deliveries_by_lib.items()):
         folder = library_folder(work, v, lib)
         with locked(folder):
             _enqueue_pending_locked(folder, lib, new_vers)
 
-    after = _snapshot_library_l1(work, vendor, library)
     libraries_changed = []
-    for key in sorted(after):
-        prev = before.get(key, {'deliveries': {}, 'formals': set()})
-        curr = after[key]
-        new_deliveries = sorted(set(curr['deliveries']) - set(prev['deliveries']))
-        new_formals = sorted(curr['formals'] - prev['formals'])
+    for key in sorted(set(new_deliveries_by_lib) | set(new_formals_by_lib)):
+        new_deliveries = sorted(set(new_deliveries_by_lib.get(key) or ()))
+        new_formals = sorted(set(new_formals_by_lib.get(key) or ()))
         if new_deliveries or new_formals:
             libraries_changed.append({
                 'vendor': key[0],
@@ -391,6 +413,9 @@ def refresh_l1(work, raw_root=None, nl_root=None, *, nl_version=None, raw=None, 
         'warnings': inv['warnings'],
     }
     _append_refresh_history(work, summary)
+    from .catalog_projection import sync_libraries_projection
+    if libraries_changed:
+        sync_libraries_projection(work, [(ch['vendor'], ch['library']) for ch in libraries_changed])
     emit_progress(progress_cb, 'L1', f"L1 完成：新增交付 {inv['delivery_created']} · 跳过已归档版本 {inv.get('raw_versions_skipped', 0)}")
     return summary
 
@@ -412,12 +437,25 @@ def _latest_formal_file(folder):
     return candidates[-1][2]
 
 
-def _formal_covers_versions(formal_path: Path, allowed_versions: set[str]) -> bool:
+def _formal_covers_versions(formal_path: Path, allowed_versions: set[str], *, deliveries=None, membership=None) -> bool:
     try:
         formal = json.loads(formal_path.read_text(encoding='utf-8'))
-        for versions in (formal.get('views') or {}).values():
-            if any(ver in allowed_versions and links for ver, links in versions.items()):
-                return True
+        for view, versions in (formal.get('views') or {}).items():
+            for ver, links in versions.items():
+                if ver not in allowed_versions or not links:
+                    continue
+                if membership is None or membership['selections'].get(ver) is None:
+                    return True
+                delivery = (deliveries or {}).get(ver)
+                if not delivery:
+                    continue
+                d_root = Path(delivery['root'])
+                for link in links:
+                    resolved = Path(link.get('raw_path', link['resolved']))
+                    if d_root.is_absolute() and resolved.is_absolute() and resolved.is_relative_to(d_root):
+                        raw = resolved.relative_to(d_root).as_posix()
+                        if is_member_allowed(membership, ver, view, raw):
+                            return True
     except (OSError, ValueError, TypeError, AttributeError):
         return False
     return False
@@ -457,6 +495,7 @@ def _evolve_track_l2_locked(
         return {'initialized': 0, 'published': 0, 'events': [], 'unchanged': 1}
 
     allowed_set = set(ordered_track)
+    membership = resolve_track_membership(work, vendor, library, ip)
     initialized = 0
     published = 0
     events = []
@@ -466,7 +505,7 @@ def _evolve_track_l2_locked(
         if not auto_init_from_formal:
             return {'initialized': 0, 'published': 0, 'events': [], 'unchanged': 1}
         formal_path = _latest_formal_file(folder)
-        if formal_path is not None and _formal_covers_versions(formal_path, allowed_set):
+        if formal_path is not None and _formal_covers_versions(formal_path, allowed_set, deliveries=deliveries, membership=membership):
             res = initialize_from_formal(
                 work,
                 vendor,
@@ -477,6 +516,7 @@ def _evolve_track_l2_locked(
                 business_ip=ip,
                 ip_type=ip_type,
                 allowed_versions=allowed_set,
+                membership=membership,
                 _folder_locked=True,
             )
             if res.get('state') in ('PUBLISHED', 'PUBLISHED_INDEX_STALE'):
@@ -493,6 +533,7 @@ def _evolve_track_l2_locked(
                 ip_type=ip_type,
                 actor=actor,
                 refresh_idx=False,
+                membership=membership,
                 _folder_locked=True,
             )
             if res.get('state') in ('PUBLISHED', 'PUBLISHED_INDEX_STALE'):
@@ -527,57 +568,68 @@ def _evolve_track_l2_locked(
     processed_list = list(dict.fromkeys([*processed_list, *sorted(derived_processed - set(pending_list))]))
 
     candidates = [ver for ver in ordered_track if ver not in processed_set]
-    for ver in candidates:
-        history = _history(folder, library, business_ip=ip)
-        update_pointer(folder, _latest_effective_pointer(ip), str(history[-1][1].relative_to(folder)))
-        _audit_recover(folder, history[-1][2]['revision'], business_ip=ip)
-        members = _flat(history[-1][2]['views'])
-        delivery = deliveries[ver]
-        ops, updated_cnt, added_cnt = _build_auto_evolution_ops(
-            members, delivery, ver, ranks, processed_set=processed_set, ignored=ignored,
-        )
-        if ops['set']:
-            hist, _, row = _candidate(
-                folder,
-                vendor,
-                library,
-                ops,
-                work=work,
-                business_ip=ip,
-                ip_type=ip_type,
-                allowed_versions=allowed_set,
+    state_dirty = False
+    try:
+        for ver in candidates:
+            parent_num, _, parent_row = history[-1]
+            members = _flat(parent_row['views'])
+            delivery = deliveries[ver]
+            ops, updated_cnt, added_cnt = _build_auto_evolution_ops(
+                members, delivery, ver, ranks, processed_set=processed_set, ignored=ignored, membership=membership,
             )
-            res = _save(
-                folder,
-                library,
-                hist[-1][0] + 1,
-                row,
-                work,
-                actor=actor,
-                action='AUTO_UPDATE',
-                refresh_idx=False,
-                watermark_versions=[ver],
-                business_ip=ip,
-            )
-            published += 1
-            events.append({
-                'action': 'AUTO_UPDATE',
-                'business_ip': ip,
-                'revision': res['revision'],
-                'source': ver,
-                'updated_files': len(ops['set']),
-                'upgraded_files': updated_cnt,
-                'added_files': added_cnt,
-            })
-        elif ver not in derived_processed:
-            record_l2_acknowledged(folder, library, ver, actor=actor, revision=history[-1][2]['revision'], business_ip=ip)
-            derived_processed.add(ver)
-        if ver in pending_list:
-            pending_list.remove(ver)
-        if ver not in processed_set:
-            processed_list.append(ver)
-            processed_set.add(ver)
-        save_auto_effective_state(folder, pending_list, processed_list, business_ip=ip)
+            if ops['set']:
+                _, _, row = _candidate(
+                    folder,
+                    vendor,
+                    library,
+                    ops,
+                    work=work,
+                    business_ip=ip,
+                    ip_type=ip_type,
+                    allowed_versions=allowed_set,
+                    membership=membership,
+                    history=history,
+                    deliveries=deliveries,
+                    excluded=excluded,
+                )
+                next_num = parent_num + 1
+                res = _save(
+                    folder,
+                    library,
+                    next_num,
+                    row,
+                    work,
+                    actor=actor,
+                    action='AUTO_UPDATE',
+                    refresh_idx=False,
+                    watermark_versions=[ver],
+                    business_ip=ip,
+                    parent_row=parent_row,
+                )
+                history.append((next_num, Path(res['path']), row))
+                published += 1
+                events.append({
+                    'action': 'AUTO_UPDATE',
+                    'business_ip': ip,
+                    'revision': res['revision'],
+                    'source': ver,
+                    'updated_files': len(ops['set']),
+                    'upgraded_files': updated_cnt,
+                    'added_files': added_cnt,
+                })
+            elif ver not in derived_processed:
+                record_l2_acknowledged(folder, library, ver, actor=actor, revision=parent_row['revision'], business_ip=ip)
+                derived_processed.add(ver)
+            if ver in pending_list:
+                pending_list.remove(ver)
+                state_dirty = True
+            if ver not in processed_set:
+                processed_list.append(ver)
+                processed_set.add(ver)
+                state_dirty = True
+    finally:
+        if state_dirty:
+            save_auto_effective_state(folder, pending_list, processed_list, business_ip=ip)
 
     return {
         'initialized': initialized,
@@ -839,6 +891,9 @@ def refresh_l2(
     if partitions:
         summary['partitions'] = partitions
     _append_refresh_history(work, summary)
+    from .catalog_projection import sync_libraries_projection
+    if libraries_changed:
+        sync_libraries_projection(work, [(ch['vendor'], ch['library']) for ch in libraries_changed])
     return summary
 
 
@@ -888,6 +943,9 @@ def refresh_l3(work, *, force_verify=False, vendor=None, library=None, actor='lo
         'warnings': warnings,
     }
     _append_refresh_history(work, summary)
+    from .catalog_projection import sync_libraries_projection
+    if libraries_changed:
+        sync_libraries_projection(work, [(ch['vendor'], ch['library']) for ch in libraries_changed])
     emit_progress(progress_cb, 'L3', f'L3 结束：更新 {updated} · 跳过重建 {skipped_rebuild} · 失败 {len(libraries_failed)}', completed=total, total=total)
     return summary
 
@@ -1018,7 +1076,12 @@ def read_refresh_history(work, *, limit=10):
 
 
 def refresh_status(work, *, limit=10):
-    """Read-only status across L1/L2/L3 without scanning RAW or rebuilding indexes."""
+    """Read-only status across L1/L2/L3 without scanning RAW or rebuilding indexes (SQLite fast-path when fresh)."""
+    from .catalog_projection import is_projection_fresh_readonly, query_catalog_refresh_status
+    if is_projection_fresh_readonly(work):
+        projected = query_catalog_refresh_status(work, limit=limit, ensure_fresh=False)
+        if projected is not None:
+            return projected
     root = Path(work)
     recent, last_by_layer, source_verifications, index_attempts = read_refresh_history(work, limit=limit)
     libraries = []

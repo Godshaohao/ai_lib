@@ -10,7 +10,7 @@ from pathlib import Path, PurePosixPath
 from ai_lib_qor.sources.layout import library_folder,archive_files
 from ai_lib_qor.sources.minimal_delivery import order_deliveries
 from ai_lib_qor.sources.timestamps import instant,utc_text
-from ai_lib_qor.versions.store import locked,write_atomic,validate
+from ai_lib_qor.versions.store import locked, read_json_readonly, validate, write_atomic
 from .minimal_effective import _deliveries,_history
 
 
@@ -53,8 +53,7 @@ def build_index(work,vendor,library):
     snapshots=[]
     for p in archive_files(folder,'formal','formal_*.json'):
         if p.is_symlink():raise ValueError('正式快照不能为软链接')
-        f=json.loads(p.read_text(encoding='utf-8'))
-        validate(f,'formal_path')
+        f=read_json_readonly(p,'formal_path')
         if set(f)!={'version','vendor','library','root','observed_at','views'} or (f['vendor'],f['library'])!=(vendor,library):raise ValueError('正式快照范围或格式不正确')
         snapshots.append((instant(f['observed_at']),p.name,f))
     snapshots.sort(key=lambda x:(x[0],x[1]))
@@ -274,7 +273,7 @@ def read_manifest(work, vendor, library):
     if mpath.is_symlink() or not mpath.is_file():
         return None
     try:
-        data = json.loads(mpath.read_text(encoding='utf-8'))
+        data = read_json_readonly(mpath)
         if isinstance(data, dict) and data.get('schema') == 'file_index_manifest.v1' and (data.get('vendor'), data.get('library')) == (vendor, library):
             return data
     except (OSError, ValueError, TypeError):

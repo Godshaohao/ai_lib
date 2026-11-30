@@ -29,11 +29,15 @@ from pathlib import Path
 
 from jsonschema import Draft202012Validator
 
+from .fast_validate import FAST_VALIDATORS
+
 SCHEMAS = Path(__file__).resolve().parents[3] / 'schemas'
 _LOCK_STACK = threading.local()
 _READ_CACHE_LOCK = threading.Lock()
 _READ_CACHE: OrderedDict = OrderedDict()
-_READ_CACHE_MAX = 2048
+_READ_CACHE_MAX = 8192
+_INDEX_READ_CACHE: OrderedDict = OrderedDict()
+_INDEX_READ_CACHE_MAX = 64
 
 
 def now():
@@ -58,6 +62,19 @@ def _resolve_schema_path(name: str) -> Path:
     return direct
 
 
+class _CachedValidationError:
+    __slots__ = ('message',)
+
+    def __init__(self, message: str):
+        self.message = message
+
+
+def _schema_stamp(name: str) -> tuple[str, int, int]:
+    path = _resolve_schema_path(name)
+    st = path.stat()
+    return (str(path), st.st_mtime_ns, st.st_size)
+
+
 @functools.lru_cache(maxsize=64)
 def _compiled_validator(schema_path_str: str, mtime_ns: int, size: int) -> Draft202012Validator:
     schema = json.loads(Path(schema_path_str).read_text(encoding='utf-8'))
@@ -65,9 +82,11 @@ def _compiled_validator(schema_path_str: str, mtime_ns: int, size: int) -> Draft
 
 
 def validate(data, name):
-    path = _resolve_schema_path(name)
-    st = path.stat()
-    validator = _compiled_validator(str(path), st.st_mtime_ns, st.st_size)
+    fast_fn = FAST_VALIDATORS.get(name)
+    if fast_fn is not None and fast_fn(data):
+        return
+    schema_path_str, mtime_ns, size = _schema_stamp(name)
+    validator = _compiled_validator(schema_path_str, mtime_ns, size)
     errors = sorted(validator.iter_errors(data), key=lambda e: str(list(e.absolute_path)))
     if errors:
         path_txt = '.'.join(str(p) for p in errors[0].absolute_path)
@@ -76,23 +95,37 @@ def validate(data, name):
 
 
 def _read_json_cached(path, schema=None):
-    """Thread-safe stat-verified JSON+Schema read cache (validates mtime_ns, ctime_ns, size, ino)."""
+    """Thread-safe stat+schema-verified JSON read cache (isolates large file_index_path from metadata churn)."""
     p = Path(path)
     st = p.stat()
-    key = (str(p.resolve()), st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino, schema)
+    schema_key = _schema_stamp(schema) if schema is not None else None
+    key = (str(p.resolve()), st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino, schema, schema_key)
+    bucket = _INDEX_READ_CACHE if schema == 'file_index_path' else _READ_CACHE
+    limit = _INDEX_READ_CACHE_MAX if schema == 'file_index_path' else _READ_CACHE_MAX
     with _READ_CACHE_LOCK:
-        hit = _READ_CACHE.get(key)
+        hit = bucket.get(key)
         if hit is not None:
-            _READ_CACHE.move_to_end(key)
+            bucket.move_to_end(key)
+            if isinstance(hit, _CachedValidationError):
+                raise ValueError(hit.message)
             return hit
-    data = json.loads(p.read_text(encoding='utf-8'))
-    if schema is not None:
-        validate(data, schema)
+    try:
+        data = json.loads(p.read_text(encoding='utf-8'))
+        if schema is not None:
+            validate(data, schema)
+    except ValueError as exc:
+        err = _CachedValidationError(str(exc))
+        with _READ_CACHE_LOCK:
+            bucket[key] = err
+            bucket.move_to_end(key)
+            while len(bucket) > limit:
+                bucket.popitem(last=False)
+        raise
     with _READ_CACHE_LOCK:
-        _READ_CACHE[key] = data
-        _READ_CACHE.move_to_end(key)
-        while len(_READ_CACHE) > _READ_CACHE_MAX:
-            _READ_CACHE.popitem(last=False)
+        bucket[key] = data
+        bucket.move_to_end(key)
+        while len(bucket) > limit:
+            bucket.popitem(last=False)
     return data
 
 

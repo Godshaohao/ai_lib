@@ -1,14 +1,14 @@
 {% extends "path_base.html" %}
 {% block title %}确认有效版本变更 · {{ library }}{% endblock %}
 {% block breadcrumbs %}
-  <a href="{{ url_for('overview') }}">来源总览</a>
+  <a href="{{ url_for('overview') }}">工作台总览</a>
   <span class="crumb-sep" aria-hidden="true">/</span>
   <a href="{{ url_for('library_page',vendor=vendor,library=library,ip=draft.business_ip) }}" translate="no">{{ vendor }} · {{ library }}{% if draft.business_ip %} / {{ draft.business_ip }}{% endif %}</a>
   <span class="crumb-sep" aria-hidden="true">/</span>
   <span class="crumb-curr">版本变更预览</span>
 {% endblock %}
 {% block topbar_right %}
-  <a class="btn secondary btn-sm" href="{{ url_for('library_page',vendor=vendor,library=library,ip=draft.business_ip) }}">返回库与版本</a>
+  <a class="btn secondary btn-sm" href="{{ url_for('library_page',vendor=vendor,library=library,ip=draft.business_ip) }}">返回当前库</a>
 {% endblock %}
 
 {% block content %}
