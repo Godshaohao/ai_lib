@@ -2,7 +2,7 @@
 """One-command validator for ai_lib_qor check plugins, corner tables, and EDA script templates.
 
 Verifies:
-1. Strict 7-layer unidirectional DAG (zero upward cross-layer imports across src/ai_lib_qor).
+1. Strict 8-layer unidirectional DAG (zero upward cross-layer imports across src/ai_lib_qor; agent/ bans Flask).
 2. Zero UTF-8 BOM Python files in src/ai_lib_qor.
 3. Every registered check plugin has complete metadata in PATH_CHECK_PLUGIN_META.
 4. Built-in (and optional --work) EDA Jinja2 script templates compile cleanly under StrictUndefined.
@@ -25,7 +25,8 @@ LAYER_RANK = {
     'checks': 3,
     'application': 4,
     'reporting': 5,
-    'workbench': 6,
+    'agent': 6,
+    'workbench': 7,
 }
 
 
@@ -48,6 +49,8 @@ def check_dag_and_bom() -> list[str]:
                 elif isinstance(node, ast.ImportFrom) and node.module:
                     mods = [node.module]
                 for m in mods:
+                    if layer == 'agent' and (m == 'flask' or m.startswith('flask.')):
+                        errors.append(f'Forbidden Flask import in agent layer: {rel}:{node.lineno} -> {m}')
                     if not m.startswith('ai_lib_qor.'):
                         continue
                     parts = m.split('.')
@@ -233,7 +236,7 @@ def main() -> int:
 
     dag_errs = check_dag_and_bom()
     all_errors.extend(dag_errs)
-    print(f'[1/5] Strict 7-layer DAG & UTF-8 BOM : {"OK" if not dag_errs else f"FAIL ({len(dag_errs)})"}')
+    print(f'[1/5] Strict 8-layer DAG & UTF-8 BOM : {"OK" if not dag_errs else f"FAIL ({len(dag_errs)})"}')
 
     plg_errs, plg_cnt = check_plugins(work)
     all_errors.extend(plg_errs)

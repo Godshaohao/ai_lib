@@ -134,7 +134,7 @@ class WorkspaceActivityReadinessTests(unittest.TestCase):
                 r_api = client.get('/api/v1/activity?days=30')
             self.assertEqual(r_page.status_code, 200)
             html = r_page.get_data(as_text=True)
-            self.assertIn('动态与就绪', html)
+            self.assertIn('工作台总览', html)
             self.assertIn('id="app-sidebar"', html)
             self.assertIn('id="sidebar-toggle-btn"', html)
             self.assertIn('id="raw-act-seg"', html)
@@ -151,8 +151,8 @@ class WorkspaceActivityReadinessTests(unittest.TestCase):
             self.assertEqual(r_libs.status_code, 200)
             libs_html = r_libs.get_data(as_text=True)
             self.assertIn('id="domain-head-activity" class="domain-head-block" hidden', libs_html)
-            self.assertIn('id="sync-center-section" class="card scroll-anchor" aria-label="三层数据刷新中心" hidden', libs_html)
-            self.assertIn('id="libraries-section" class="card scroll-anchor" aria-label="来源库清单" >', libs_html)
+            self.assertIn('id="sync-center-section" class="card scroll-anchor" aria-label="数据同步与设置中心" hidden', libs_html)
+            self.assertIn('id="libraries-section" class="card scroll-anchor" aria-label="IP 库清单" >', libs_html)
 
             # Focused ?view=config decouples KPI & sync buttons and supports save_only=1 without scanning RAW
             r_cfg = client.get('/?view=config')
@@ -208,18 +208,24 @@ class WorkspaceActivityReadinessTests(unittest.TestCase):
             raw, work = root / 'raw', root / 'work'
             work.mkdir()
 
-            # Historical library imported today: old 2025-06-20 delivery + recent 2026-11-23 delivery
+            now_dt = datetime.now(timezone.utc).replace(microsecond=0)
+            recent_d1 = (now_dt - timedelta(days=2)).strftime('%Y%m%d')
+            recent_d2 = (now_dt - timedelta(days=3)).strftime('%Y%m%d')
+            recent_v1 = f'{recent_d1}_v2'
+            recent_v2 = f'{recent_d2}_r1'
+            recent_iso1 = (now_dt - timedelta(days=2)).strftime('%Y-%m-%d')
+
+            # Historical library imported today: old 2025-06-20 delivery + recent delivery (2 days ago)
             d_old = raw / 'V1/LIB_HIST/20250620_v1/LEF/a.lef'
-            d_recent = raw / 'V1/LIB_HIST/20261123_v2/LEF/a.lef'
-            # Brand-new library with recent 2026-11-22 delivery
-            d_new = raw / 'V2/LIB_FRESH/20261122_r1/LEF/b.lef'
+            d_recent = raw / f'V1/LIB_HIST/{recent_v1}/LEF/a.lef'
+            # Brand-new library with recent delivery (3 days ago)
+            d_new = raw / f'V2/LIB_FRESH/{recent_v2}/LEF/b.lef'
             # Non-dated library with old directory_mtime
             d_nodate = raw / 'V3/LIB_NODATE/V01/LEF/c.lef'
             for p in (d_old, d_recent, d_new, d_nodate):
                 p.parent.mkdir(parents=True)
                 p.write_text(_lef(8), encoding='utf-8')
 
-            now_dt = datetime(2026, 11, 26, 12, 0, 0, tzinfo=timezone.utc)
             old_dir_ts = (now_dt - timedelta(days=45)).timestamp()
             os.utime(raw / 'V3/LIB_NODATE/V01', (old_dir_ts, old_dir_ts))
 
@@ -250,11 +256,11 @@ class WorkspaceActivityReadinessTests(unittest.TestCase):
                 self.assertEqual(act_deliv['counts']['new_library_deliveries'], 1, f'sqlite={env_flag}')
                 self.assertEqual(act_deliv['counts']['existing_library_deliveries'], 1, f'sqlite={env_flag}')
                 by_v = {r['version']: r for r in act_deliv['raw_changes']}
-                self.assertEqual(set(by_v), {'20261123_v2', '20261122_r1'})
-                self.assertFalse(by_v['20261123_v2']['is_new_library'])
-                self.assertTrue(by_v['20261122_r1']['is_new_library'])
-                self.assertEqual(by_v['20261123_v2']['event_at'], '2026-11-23')
-                self.assertEqual(by_v['20261123_v2']['event_time_source'], 'version_date')
+                self.assertEqual(set(by_v), {recent_v1, recent_v2})
+                self.assertFalse(by_v[recent_v1]['is_new_library'])
+                self.assertTrue(by_v[recent_v2]['is_new_library'])
+                self.assertEqual(by_v[recent_v1]['event_at'], recent_iso1)
+                self.assertEqual(by_v[recent_v1]['event_time_source'], 'version_date')
 
                 # Under archived basis: all 4 freshly scanned deliveries (3 libs) appear in 7-day window
                 self.assertEqual(act_arch['time_basis'], 'archived')
@@ -267,7 +273,7 @@ class WorkspaceActivityReadinessTests(unittest.TestCase):
                 self.assertEqual(act_all['counts']['raw_deliveries'], 4, f'sqlite={env_flag}')
                 all_by_v = {r['version']: r for r in act_all['raw_changes']}
                 self.assertEqual(all_by_v['V01']['event_time_source'], 'directory_mtime')
-                self.assertEqual(act_all['raw_changes'][0]['version'], '20261123_v2')
+                self.assertEqual(act_all['raw_changes'][0]['version'], recent_v1)
                 self.assertEqual(act_all['raw_changes'][-1]['version'], '20250620_v1')
 
             # 2) Web routes default to delivery basis, support basis=archived & days=all, and API validates basis
@@ -283,8 +289,8 @@ class WorkspaceActivityReadinessTests(unittest.TestCase):
             self.assertIn('所属新增库 (1)', html_def)
             self.assertIn('已有库增量 (1)', html_def)
             raw_tbl_def = html_def.split('id="recent-raw-table"', 1)[1].split('</table>', 1)[0]
-            self.assertIn('20261123_v2', raw_tbl_def)
-            self.assertIn('20261122_r1', raw_tbl_def)
+            self.assertIn(recent_v1, raw_tbl_def)
+            self.assertIn(recent_v2, raw_tbl_def)
             self.assertNotIn('20250620_v1', raw_tbl_def)
 
             r_arch = client.get('/?days=7&basis=archived')
@@ -298,7 +304,7 @@ class WorkspaceActivityReadinessTests(unittest.TestCase):
             self.assertEqual(r_all.status_code, 200)
             html_all = r_all.get_data(as_text=True)
             self.assertIn('历史覆盖', html_all)
-            self.assertIn('历史归档', html_all)
+            self.assertIn('交付记录', html_all)
             self.assertNotIn('新增库 <strong>0</strong>', html_all)
 
             r_api_deliv = client.get('/api/v1/activity?days=7&basis=delivery')

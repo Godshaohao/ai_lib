@@ -12,3 +12,6 @@ archive/20261122_旧版Excel报告归档/
 archive/20261122_历史测试脚本与旧输出归档/examples_legacy/
 archive/20261122_历史测试脚本与旧输出归档/outputs_legacy/
 archive/20261124_旧平铺Work产物归档/
+**/agent_config.json
+**/.env
+*.secret.json

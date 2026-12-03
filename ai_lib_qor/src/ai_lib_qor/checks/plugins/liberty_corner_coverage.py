@@ -128,6 +128,7 @@ def resolve_ip_corner_groups(
     vendor: str | None,
     library: str | None,
     business_ip: str | None,
+    ip_type: str | None = None,
 ) -> tuple[list[str], list[str]]:
     """Return `(matched_group_names, matched_rule_notes)` for the given Business IP (or single-track library).
 
@@ -135,6 +136,8 @@ def resolve_ip_corner_groups(
       1. Exact Business IP / library name match (no wildcard)
       2. Wildcard Business IP / library pattern match (e.g. `sram22_256x16*`)
       3. `*` catch-all fallback (only if explicitly written in `ip_groups`)
+    Then evaluates `ip_rules` (supporting `match_vendor`, `match_library`, `match_ip`, `match_ip_type`),
+    and finally falls back to `default_groups` when no explicit rule matched.
     """
     groups_out: list[str] = []
     notes: list[str] = []
@@ -176,7 +179,7 @@ def resolve_ip_corner_groups(
     for rule in table.get('ip_rules') or []:
         has_constraint = any(
             rule.get(k) is not None and str(rule.get(k)).strip()
-            for k in ('match_vendor', 'match_library', 'match_ip')
+            for k in ('match_vendor', 'match_library', 'match_ip', 'match_ip_type')
         )
         if not has_constraint:
             continue
@@ -186,6 +189,9 @@ def resolve_ip_corner_groups(
             continue
         if rule.get('match_ip') is not None and str(rule.get('match_ip')).strip():
             if not _pattern_match(target_ip, rule.get('match_ip')):
+                continue
+        if rule.get('match_ip_type') is not None and str(rule.get('match_ip_type')).strip():
+            if not _pattern_match(ip_type, rule.get('match_ip_type')):
                 continue
         for g in rule.get('groups') or []:
             if g not in groups_out:
@@ -229,15 +235,33 @@ def run_liberty_corner_coverage(ctx: dict) -> dict:
     if not lib_paths and not explicit:
         return {'checks': []}
 
+    delta_info = ctx.get('delta_info') if isinstance(ctx.get('delta_info'), dict) else {}
+    changed_views = set(delta_info.get('changed_views') or ())
+    if delta_info.get('is_incremental') and not explicit and 'LIBERTY' not in changed_views:
+        return {
+            'checks': [{
+                'check_id': 'LIBERTY_CORNER_COVERAGE',
+                'scope_file_keys': lib_paths[:20],
+                'result': 'PASS',
+                'severity': 'INFO',
+                'coverage': 'MANIFEST',
+                'facts_refs': [],
+                'detail': f'本批为增量交付（变动视图：{", ".join(sorted(changed_views)) or "无"}），未涉及 .lib 视图（沿用上版），无需重复 Corner 验收',
+                'findings': [],
+            }],
+        }
+
     vendor = ctx.get('vendor')
     library = ctx.get('library')
     business_ip = ctx.get('business_ip')
+    ip_type = ctx.get('ip_type')
 
     matched_groups, _ = resolve_ip_corner_groups(
         table,
         vendor=vendor,
         library=library,
         business_ip=business_ip,
+        ip_type=ip_type,
     )
     if not matched_groups:
         fail_unmapped = bool(params.get('fail_on_unmapped_ip', False))
@@ -250,7 +274,10 @@ def run_liberty_corner_coverage(ctx: dict) -> dict:
                 'severity': 'ERROR' if fail_unmapped else 'WARNING',
                 'coverage': 'UNKNOWN',
                 'facts_refs': [],
-                'detail': f'业务 IP {scope_tag} 未在验收表 {source_label} 的 ip_groups 中配置对应分组，未执行 Corner 验收',
+                'detail': (
+                    f'业务 IP {scope_tag} 未在全局验收表 {source_label} 的 ip_groups / ip_rules 中命中对应分组'
+                    f'（且未设置 default_groups 全局兜底），未执行 Corner 验收；请在「工作区设置 → Corner 验收表」补充映射或配置默认兜底分组'
+                ),
             }],
         }
 
@@ -340,3 +367,112 @@ def run_liberty_corner_coverage(ctx: dict) -> dict:
         })
 
     return {'checks': checks}
+
+
+def preview_corner_acceptance(
+    work,
+    vendor: str,
+    library: str,
+    business_ip: str | None,
+    lib_paths: list[str],
+    *,
+    ip_type: str | None = None,
+    params: dict | None = None,
+) -> dict:
+    """Read-only preview of LIBERTY_CORNER_COVERAGE against already-saved effective .lib member paths."""
+    lib_list = sorted(str(p) for p in (lib_paths or []) if p)
+    pdict = params if isinstance(params, dict) else {}
+    try:
+        table, source_label = _load_corner_table({'work': work}, pdict)
+    except (OSError, ValueError, TypeError) as exc:
+        return {
+            'configured': True,
+            'source_label': pdict.get('table_file') or 'corner_acceptance.json',
+            'error': str(exc),
+            'matched_groups': [],
+            'required_total': 0,
+            'required_matched': 0,
+            'missing_corners': [],
+            'corners': [],
+            'lib_count': len(lib_list),
+            'status': 'ERROR',
+        }
+
+    if table is None:
+        return {
+            'configured': False,
+            'source_label': None,
+            'error': None,
+            'matched_groups': [],
+            'required_total': 0,
+            'required_matched': 0,
+            'missing_corners': [],
+            'corners': [],
+            'lib_count': len(lib_list),
+            'status': 'UNCONFIGURED',
+        }
+
+    matched_groups, _ = resolve_ip_corner_groups(
+        table,
+        vendor=vendor,
+        library=library,
+        business_ip=business_ip,
+        ip_type=ip_type,
+    )
+    if not matched_groups:
+        return {
+            'configured': True,
+            'source_label': source_label,
+            'error': None,
+            'matched_groups': [],
+            'required_total': 0,
+            'required_matched': 0,
+            'missing_corners': [],
+            'corners': [],
+            'lib_count': len(lib_list),
+            'status': 'UNMAPPED',
+        }
+
+    groups_def = table.get('groups') or {}
+    corners_out = []
+    req_total = 0
+    req_matched = 0
+    missing_req = []
+    for gname in matched_groups:
+        if gname not in groups_def:
+            continue
+        for cspec in _extract_group_corners(groups_def[gname]):
+            matched = [p for p in lib_list if _corner_matches_path(p, cspec)]
+            min_cnt = cspec['min_count']
+            is_opt = cspec['optional']
+            ok = len(matched) >= min_cnt
+            if not is_opt:
+                req_total += 1
+                if ok:
+                    req_matched += 1
+                else:
+                    missing_req.append(cspec['label'])
+            corners_out.append({
+                'group': gname,
+                'id': cspec['id'],
+                'label': cspec['label'],
+                'optional': is_opt,
+                'min_count': min_cnt,
+                'matched_count': len(matched),
+                'matched_files': matched[:5],
+                'ok': ok,
+            })
+
+    status = 'MISSING' if missing_req else 'READY'
+    return {
+        'configured': True,
+        'source_label': source_label,
+        'error': None,
+        'matched_groups': matched_groups,
+        'required_total': req_total,
+        'required_matched': req_matched,
+        'missing_corners': missing_req,
+        'corners': corners_out,
+        'lib_count': len(lib_list),
+        'status': status,
+    }

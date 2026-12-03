@@ -18,7 +18,7 @@ def _accepted_pointer_name(business_ip=None) -> str:
 
 
 def report_cache_is_current(folder, excel, business_ip=None, *, include_latest=False):
-    """Check whether the Excel projection predates the pointers displayed in the workbook."""
+    """Check whether the rendered report projection (.xlsx / .html) predates pointers or review notes."""
     if excel.is_symlink() or not excel.is_file():
         return False
     try:
@@ -34,6 +34,13 @@ def report_cache_is_current(folder, excel, business_ip=None, *, include_latest=F
                 return False
         except FileNotFoundError:
             continue
+    notes_file = folder / 'log' / 'review_notes.jsonl'
+    try:
+        st = notes_file.lstat()
+        if max(st.st_mtime_ns, st.st_ctime_ns) > rendered_at:
+            return False
+    except FileNotFoundError:
+        pass
     return True
 
 

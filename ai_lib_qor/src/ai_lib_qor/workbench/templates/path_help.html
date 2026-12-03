@@ -1,0 +1,479 @@
+{% extends "path_base.html" %}
+{% block title %}使用说明与术语手册{% endblock %}
+{% block breadcrumbs %}
+  <a href="{{ url_for('overview') }}">工作台总览</a>
+  <span class="crumb-sep" aria-hidden="true">/</span>
+  <span class="crumb-curr">使用说明与术语手册</span>
+{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div class="page-title-group">
+    <div class="page-eyebrow">工作台文档 · 只读参考</div>
+    <h1>使用说明、缩写名词与操作手册</h1>
+    <p>说明 <span translate="no">AI LIB</span> 工作台的数据链流程、核心缩写名词、各页面操作按钮边界与常见排错护栏；本页纯只读，不会触发外部目录扫描。</p>
+  </div>
+  <div class="toolbar-group">
+    <a class="btn secondary btn-sm" href="{{ url_for('overview') }}">
+      <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+      返回工作台总览
+    </a>
+  </div>
+</div>
+
+<!-- 页内快速定位导航 -->
+<nav class="help-toc" aria-label="帮助页目录跳转">
+  <a class="filter-chip" href="#workflows">1. 核心流程框图</a>
+  <a class="filter-chip" href="#glossary">2. 缩写与核心名词</a>
+  <a class="filter-chip" href="#actions">3. Web 操作按钮详解</a>
+  <a class="filter-chip" href="#guardrails">4. 目录边界与快捷键</a>
+</nav>
+
+<!-- ==================== 1. 核心流程框图 ==================== -->
+<section class="card scroll-anchor" id="workflows" aria-labelledby="help-workflows-title">
+  <div class="card-head">
+    <div>
+      <h2 id="help-workflows-title">1. 核心流程框图</h2>
+      <p>工作台严格隔离“外部观察 → 不可变归档 → 合成有效版本 → 质量检查 → 版本签核”五个阶段，打开页面仅读本地已保存数据。</p>
+    </div>
+  </div>
+  <div class="card-body help-diagrams-stack">
+
+    <!-- 流程框图 A：三层可信数据链与检查签核主流程 -->
+    <figure class="help-diagram-box">
+      <figcaption class="help-diagram-cap">
+        <strong>图 1 · 三层可信数据链与质量检查、版本签核主流程</strong>
+        <span class="muted text-xs">实线表示自动/手工推进流向；虚线框表示不可跨越的信任边界</span>
+      </figcaption>
+      <div class="help-svg-wrap">
+        <svg class="help-flow-svg" viewBox="0 0 1080 260" role="img" aria-labelledby="svg-flow1-title svg-flow1-desc">
+          <title id="svg-flow1-title">AI LIB 三层可信数据链与检查签核主流程</title>
+          <desc id="svg-flow1-desc">展示外部 RAW 与 Formal (NL) 目录经来源归档、业务 IP 分组、合成有效版本、文件索引与跨库检索索引、质量检查，最终由人工确认签核的完整数据流与只读边界。</desc>
+          <defs>
+            <marker id="arrow-ink" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#64748b"/>
+            </marker>
+            <marker id="arrow-accent" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+              <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#2563eb"/>
+            </marker>
+          </defs>
+
+          <!-- 背景分区标注 -->
+          <rect x="10" y="14" width="166" height="184" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-dasharray="5 4"/>
+          <text x="93" y="34" text-anchor="middle" font-size="11" font-weight="600" fill="#64748b">外部源目录（只读观察）</text>
+
+          <rect x="192" y="14" width="526" height="184" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
+          <text x="455" y="34" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">工作区可信数据链（不可变归档 + 可重建检索索引）</text>
+
+          <rect x="734" y="14" width="336" height="184" rx="8" fill="#f8fafc" stroke="#cbd5e1" stroke-dasharray="5 4"/>
+          <text x="902" y="34" text-anchor="middle" font-size="11" font-weight="600" fill="#475569">质量检查与版本签核（强隔离）</text>
+
+          <!-- 节点 0: RAW & Formal -->
+          <rect x="24" y="50" width="138" height="58" rx="6" fill="#ffffff" stroke="#94a3b8" stroke-width="1.2"/>
+          <text x="93" y="73" text-anchor="middle" font-size="12.5" font-weight="600" fill="#0f172a">RAW 交付目录</text>
+          <text x="93" y="92" text-anchor="middle" font-size="11" fill="#64748b">供应商原始交付包</text>
+
+          <rect x="24" y="124" width="138" height="58" rx="6" fill="#ffffff" stroke="#94a3b8" stroke-width="1.2"/>
+          <text x="93" y="147" text-anchor="middle" font-size="12.5" font-weight="600" fill="#0f172a">Formal (NL)</text>
+          <text x="93" y="166" text-anchor="middle" font-size="11" fill="#64748b">软链接聚合目录</text>
+
+          <!-- 节点 1: L1 -->
+          <rect x="208" y="64" width="144" height="106" rx="6" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.3"/>
+          <rect x="220" y="74" width="32" height="18" rx="4" fill="#2563eb"/>
+          <text x="236" y="87" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">步骤1</text>
+          <text x="260" y="87" font-size="12.5" font-weight="700" fill="#0f172a">来源归档</text>
+          <text x="220" y="110" font-size="11" fill="#334155">• delivery_*.json</text>
+          <text x="220" y="128" font-size="11" fill="#334155">• formal_*.json</text>
+          <text x="220" y="148" font-size="10.5" fill="#1d4ed8">增量留痕 · 永不覆写</text>
+
+          <!-- 节点 2: L2 -->
+          <rect x="384" y="64" width="150" height="106" rx="6" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.3"/>
+          <rect x="396" y="74" width="32" height="18" rx="4" fill="#2563eb"/>
+          <text x="412" y="87" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">步骤2</text>
+          <text x="436" y="87" font-size="12.5" font-weight="700" fill="#0f172a">分组与有效版</text>
+          <text x="396" y="110" font-size="11" fill="#334155">• ip_partition.json</text>
+          <text x="396" y="128" font-size="11" fill="#334155">• effective_*.json</text>
+          <text x="396" y="148" font-size="10.5" fill="#1d4ed8">rev_0001 → 0002 全集</text>
+
+          <!-- 节点 3: L3 -->
+          <rect x="564" y="64" width="140" height="106" rx="6" fill="#f0fdf4" stroke="#16a34a" stroke-width="1.3"/>
+          <rect x="576" y="74" width="32" height="18" rx="4" fill="#15803d"/>
+          <text x="592" y="87" text-anchor="middle" font-size="10.5" font-weight="700" fill="#ffffff">步骤3</text>
+          <text x="616" y="87" font-size="12.5" font-weight="700" fill="#0f172a">文件与检索索引</text>
+          <text x="576" y="110" font-size="11" fill="#334155">• file_index.json</text>
+          <text x="576" y="128" font-size="11" fill="#334155">• 跨库检索索引</text>
+          <text x="576" y="148" font-size="10.5" fill="#15803d">Web / Excel / Agent 共用</text>
+
+          <!-- 节点 4: 质量检查 -->
+          <rect x="748" y="64" width="146" height="106" rx="6" fill="#ffffff" stroke="#64748b" stroke-width="1.3"/>
+          <text x="821" y="87" text-anchor="middle" font-size="12.5" font-weight="700" fill="#0f172a">质量检查 (QoR)</text>
+          <text x="760" y="110" font-size="11" fill="#334155">• log/check_*.json</text>
+          <text x="760" y="128" font-size="11" fill="#334155">• 文件解析缓存去重</text>
+          <text x="760" y="148" font-size="10.5" fill="#475569">按需导出 HTML / Excel</text>
+
+          <!-- 节点 5: 版本签核 -->
+          <rect x="926" y="64" width="130" height="106" rx="6" fill="#fffbeb" stroke="#d97706" stroke-width="1.4"/>
+          <text x="991" y="87" text-anchor="middle" font-size="12.5" font-weight="700" fill="#92400e">版本签核</text>
+          <text x="938" y="110" font-size="11" fill="#78350f">• acceptance.json</text>
+          <text x="938" y="128" font-size="11" fill="#78350f">• 必填签核原因</text>
+          <text x="938" y="148" font-size="10.5" font-weight="600" fill="#b45309">通过 ≠ 自动签核</text>
+
+          <!-- 连线 -->
+          <path d="M 162 79 L 204 102" fill="none" stroke="#2563eb" stroke-width="1.5" marker-end="url(#arrow-accent)"/>
+          <path d="M 162 153 L 204 132" fill="none" stroke="#2563eb" stroke-width="1.5" marker-end="url(#arrow-accent)"/>
+          <line x1="352" y1="117" x2="380" y2="117" stroke="#2563eb" stroke-width="1.5" marker-end="url(#arrow-accent)"/>
+          <line x1="534" y1="117" x2="560" y2="117" stroke="#2563eb" stroke-width="1.5" marker-end="url(#arrow-accent)"/>
+          <line x1="704" y1="117" x2="744" y2="117" stroke="#64748b" stroke-width="1.5" marker-end="url(#arrow-ink)"/>
+          <line x1="894" y1="117" x2="922" y2="117" stroke="#64748b" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrow-ink)"/>
+
+          <!-- 底部关键护栏条 -->
+          <rect x="10" y="212" width="1060" height="36" rx="6" fill="#f1f5f9" stroke="#e2e8f0"/>
+          <text x="26" y="234" font-size="11.5" font-weight="600" fill="#334155">三大护栏：</text>
+          <text x="102" y="234" font-size="11.5" fill="#475569">① 仅点击“同步全部数据 / 扫描外部来源”时扫描外部目录，日常浏览与导出 100% 只读本地归档</text>
+          <text x="586" y="234" font-size="11.5" fill="#475569">② 历史有效版与检查报告不可改写</text>
+          <text x="806" y="234" font-size="11.5" fill="#92400e" font-weight="600">③ 检查通过仍需人工确认才推进签核版本</text>
+        </svg>
+      </div>
+    </figure>
+
+    <!-- 流程框图 B：混装交付多轨分流与双模对比机制 -->
+    <figure class="help-diagram-box">
+      <figcaption class="help-diagram-cap">
+        <strong>图 2 · 多业务 IP 混装交付文件级分流 &amp; 三种检查对比模式</strong>
+        <span class="muted text-xs">物理上保留单份交付归档；逻辑上按文件归属投射至各业务 IP 独立时间线</span>
+      </figcaption>
+      <div class="help-svg-wrap">
+        <svg class="help-flow-svg" viewBox="0 0 1080 236" role="img" aria-labelledby="svg-flow2-title svg-flow2-desc">
+          <title id="svg-flow2-title">多业务 IP 混装交付文件级分流与三种检查对比模式</title>
+          <desc id="svg-flow2-desc">左侧说明同一物理混装交付包按文件归类为独占、共用 SHARED、多轨或忽略，进入不同业务 IP 轨道；右侧对比按文件上一时间版本、里程碑对比与静态核验三种检查模式。</desc>
+
+          <!-- 左半区：混装分流 -->
+          <rect x="10" y="12" width="586" height="212" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
+          <text x="26" y="34" font-size="12" font-weight="700" fill="#0f172a">A. 混装交付文件级分轨（同一库含多个业务 IP）</text>
+
+          <rect x="26" y="54" width="146" height="148" rx="6" fill="#f8fafc" stroke="#94a3b8"/>
+          <text x="99" y="76" text-anchor="middle" font-size="12" font-weight="700" fill="#0f172a">单份物理 Delivery</text>
+          <text x="38" y="98" font-size="10.5" fill="#334155">LEF/ddr5_phy.lef</text>
+          <text x="38" y="118" font-size="10.5" fill="#334155">LIB/pcie5_ss.lib</text>
+          <text x="38" y="138" font-size="10.5" fill="#334155">DOC/release_note</text>
+          <text x="38" y="160" font-size="10.5" fill="#334155">LEF/common_io.lef</text>
+          <text x="38" y="186" font-size="10" fill="#64748b">仅存 1 份 JSON 不复制</text>
+
+          <rect x="206" y="54" width="168" height="148" rx="6" fill="#eff6ff" stroke="#3b82f6"/>
+          <text x="290" y="76" text-anchor="middle" font-size="11.5" font-weight="700" fill="#1e3a8a">文件级归属判定 (v2)</text>
+          <text x="218" y="99" font-size="10.5" fill="#15803d" font-weight="600">• EXCLUSIVE：明确独占</text>
+          <text x="218" y="120" font-size="10.5" fill="#1d4ed8" font-weight="600">• SHARED：无法区分默认共用</text>
+          <text x="218" y="141" font-size="10.5" fill="#7c3aed" font-weight="600">• MULTI_TRACK：显式多轨</text>
+          <text x="218" y="162" font-size="10.5" fill="#64748b">• IGNORED：显式忽略</text>
+          <text x="218" y="186" font-size="10" fill="#475569">100% 文件纳入覆盖统计</text>
+
+          <rect x="410" y="54" width="170" height="66" rx="6" fill="#f0fdf4" stroke="#16a34a"/>
+          <text x="495" y="76" text-anchor="middle" font-size="12" font-weight="700" fill="#14532d">轨道 1 · DDR5_PHY</text>
+          <text x="422" y="96" font-size="10.5" fill="#166534">ddr5_phy.lef + 多 IP 共用</text>
+          <text x="422" y="111" font-size="10" fill="#475569">独立有效版 / 检查 / 签核</text>
+
+          <rect x="410" y="136" width="170" height="66" rx="6" fill="#f0fdf4" stroke="#16a34a"/>
+          <text x="495" y="158" text-anchor="middle" font-size="12" font-weight="700" fill="#14532d">轨道 2 · PCIE5_PHY</text>
+          <text x="422" y="178" font-size="10.5" fill="#166534">pcie5_ss.lib + 多 IP 共用</text>
+          <text x="422" y="193" font-size="10" fill="#475569">独立有效版 / 检查 / 签核</text>
+
+          <line x1="172" y1="128" x2="202" y2="128" stroke="#2563eb" stroke-width="1.5" marker-end="url(#arrow-accent)"/>
+          <path d="M 374 102 L 406 87" fill="none" stroke="#2563eb" stroke-width="1.5" marker-end="url(#arrow-accent)"/>
+          <path d="M 374 152 L 406 169" fill="none" stroke="#2563eb" stroke-width="1.5" marker-end="url(#arrow-accent)"/>
+
+          <!-- 右半区：三种检查对比模式 -->
+          <rect x="614" y="12" width="456" height="212" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
+          <text x="630" y="34" font-size="12" font-weight="700" fill="#0f172a">B. 质量检查三种对比模式如何选</text>
+
+          <rect x="630" y="50" width="424" height="48" rx="6" fill="#eff6ff" stroke="#3b82f6"/>
+          <text x="644" y="70" font-size="12" font-weight="700" fill="#1d4ed8">1. 按文件上一交付（推荐）</text>
+          <text x="644" y="88" font-size="10.5" fill="#334155">逐文件追溯其自身上一次交付做差异比对；即使首个有效版也能对照更早交付。</text>
+
+          <rect x="630" y="108" width="424" height="48" rx="6" fill="#f8fafc" stroke="#cbd5e1"/>
+          <text x="644" y="128" font-size="12" font-weight="700" fill="#0f172a">2. 里程碑对比（vs 历史有效版）</text>
+          <text x="644" y="146" font-size="10.5" fill="#475569">固定把目标版与某个历史有效版（如上次签核版）做整体文件增删与内容回归。</text>
+
+          <rect x="630" y="166" width="424" height="48" rx="6" fill="#f8fafc" stroke="#cbd5e1"/>
+          <text x="644" y="186" font-size="12" font-weight="700" fill="#0f172a">3. 仅单版自检（不对比）</text>
+          <text x="644" y="204" font-size="10.5" fill="#475569">仅执行文件清单检查、Corner 覆盖与 LEF/Liberty 引脚一致性，不做跨版本对比。</text>
+        </svg>
+      </div>
+    </figure>
+
+  </div>
+</section>
+
+<!-- ==================== 2. 缩写与核心名词速查 ==================== -->
+{% set glossary_items = [
+  {'term': 'RAW', 'full': '原始交付根目录', 'cat': 'source', 'cat_label': '来源与分组', 'desc': '供应商送达的原始只读文件目录（按 Vendor / Library / Delivery 组织）。', 'note': 'RAW 扫描观察 ≠ 可信交付，需经来源归档与校验；工作台永不修改 RAW 目录。'},
+  {'term': 'Formal (NL)', 'full': '正式软链接目录（如 NL1 / NL2.5）', 'cat': 'source', 'cat_label': '来源与分组', 'desc': '项目正式工作流使用的软链接聚合目录，可混放多个库，扫描时按真实链接目标拆分归档。', 'note': 'Formal (NL) 软链观察 ≠ 可信版本快照，需对照其指向的 RAW 交付才能建立有效版。'},
+  {'term': '三步同步链', 'full': '外部来源 → 合成有效版本 → 文件索引', 'cat': 'layer', 'cat_label': '数据层级', 'desc': '先扫描归档外部 RAW / Formal (NL) 来源，再按交付顺序增量演进合成有效版本，最后更新文件索引与跨库检索索引。', 'note': '单向推进，Web / Excel / Agent 均只消费已保存数据，打开页面绝不反向扫描 RAW。'},
+  {'term': '交付包 (Delivery)', 'full': '供应商单次交付记录', 'cat': 'source', 'cat_label': '来源与分组', 'desc': '扫描归档记录的单次交付目录清单（deliveries/delivery_*.json），可能是全量包或零散补丁包。', 'note': '单次补丁交付缺失某文件 ≠ 该文件已删除，合成有效版本会自动继承之前交付的未变文件。'},
+  {'term': '合成有效版本 (rev_XXXX)', 'full': '可信合并后的完整文件快照', 'cat': 'layer', 'cat_label': '数据层级', 'desc': '按交付先后合并出的完整可用文件清单（全集 + 相对父版差异）。', 'note': '已发布的合成有效版本不可变；手工调整或「恢复历史版本」都会追加发布新版本编号。'},
+  {'term': '版本签核', 'full': '人工确认的生产基线指针', 'cat': 'layer', 'cat_label': '数据层级', 'desc': '经工程师复核并填写原因后确认的生产签核版本（acceptance.json）。', 'note': '质量检查「范围通过」≠ 自动签核；自动同步推进最新有效版不会覆盖已签核版本。'},
+  {'term': '业务 IP / 多轨', 'full': '同一物理库内的独立业务 IP 轨道', 'cat': 'source', 'cat_label': '来源与分组', 'desc': '当同一物理库目录包含多个子 IP（如 DDR5_PHY、PCIE5_PHY）时，各业务 IP 拥有独立合成有效版本线与签核状态。', 'note': '单 IP 库直接以整库为唯一轨道；切换顶部轨道胶囊可隔离查看各业务 IP 的文件与报告。'},
+  {'term': '轨道独占 (EXCLUSIVE)', 'full': '明确归属单一业务 IP 的文件', 'cat': 'source', 'cat_label': '来源与分组', 'desc': '文件级分组中路径/名称明确命中唯一业务 IP 的交付文件，仅纳入该轨道有效版。', 'note': '避免串轨：例如 pcie5_phy.lib 不会因交付目录名含 ddr5 而误入 DDR5_PHY 轨道。'},
+  {'term': '多 IP 共用 (SHARED)', 'full': '混装交付默认共用文件', 'cat': 'source', 'cat_label': '来源与分组', 'desc': '混装交付中无法归入单一 IP 的通用技术文件或文档，默认进入该交付涉及的多条轨道。', 'note': '可在「交付顺序与分组 → 文件归属」抽屉查看明细，必要时手工调整归属。'},
+  {'term': '显式多轨 (MULTI_TRACK)', 'full': '指定服务多条轨道的文件', 'cat': 'source', 'cat_label': '来源与分组', 'desc': '经显式规则或人工确认同时服务于指定多条业务 IP 轨道的文件。', 'note': '各轨分别跟踪该文件的纳入与检查状态，汇总于交付覆盖视图。'},
+  {'term': '显式忽略 (IGNORED)', 'full': '不纳入合成有效版本的辅助文件', 'cat': 'source', 'cat_label': '来源与分组', 'desc': '明确标记不纳入合成有效版本的文件（如临时说明或无关辅助文件），仍保留在交付覆盖统计中。', 'note': '不会从 RAW 删除，随时可在文件索引或分组配置中恢复纳入。'},
+  {'term': 'View', 'full': 'EDA 文件视图类别', 'cat': 'check', 'cat_label': '检查与视图', 'desc': '按 EDA 用途识别的文件分类：LEF（物理抽象）、Liberty（.lib 时序）、.db、GDS、Verilog、CDL、SPICE、DOC 等。', 'note': '不同 View 对应不同解析器与检查规则；可在工作区设置或单库策略中配置忽略解析的大网表 View。'},
+  {'term': '文件索引 (FileIndex)', 'full': '跨交付与跨版本文件查询索引', 'cat': 'layer', 'cat_label': '数据层级', 'desc': '以 (View, 相对路径) 为主键汇总某库全部 RAW 交付、Formal (NL) 快照与合成有效版本收录记录。', 'note': '属于可重建派生索引，仅在来源或合成有效版本变更时增量更新。'},
+  {'term': '质量检查报告', 'full': '单次检查不可变权威 JSON 证据', 'cat': 'check', 'cat_label': '检查与视图', 'desc': '存放在 log/check_*.json 的检查结论、文件解析覆盖率与对象级差异。', 'note': '属不可变权威留痕，切勿整目录删除 log/。'},
+  {'term': '文件解析缓存', 'full': '按内容去重的结构解析缓存池', 'cat': 'storage', 'cat_label': '存储与架构', 'desc': '从 LEF/Liberty 等提取的 Macro/Cell/Pin/尺寸解析明细，按 SHA-256 + 解析器版本去重存放在 facts/fact_ca_*.json.gz。', 'note': '同一文件在不同交付间字节未变时直接复用缓存，避免重复解析与磁盘膨胀。'},
+  {'term': '检查规则三大分类', 'full': '文件清单检查 / 内容解析检查 / 跨版本对比', 'cat': 'check', 'cat_label': '检查与视图', 'desc': '文件清单检查核验 .lib/.db 命名对应与 Corner 齐全性；内容解析检查核验单版内部接口一致性（LEF/Liberty 信号 Pin 匹配）；跨版本对比（LEF_MACRO_DIFF 等）在规则结论与 Excel 概览中汇总展示 Macro 尺寸与 Pin 变化。', 'note': 'LEF_MACRO_DIFF 的正常对比会生成汇总行与结构化变化表；Verilog/CDL/SPICE 轻量对比严格标为 PARTIAL，不冒充全量通过。'},
+  {'term': 'LEF ↔ Liberty 谨慎配对', 'full': '1 LEF ↔ 多 .lib、目录上下文消歧与差异分级', 'cat': 'check', 'cat_label': '检查与视图', 'desc': '真实交付通常为 1 份物理 LEF 对应数十个 PVT Corner 的 .lib；系统结合模块/金属层栈目录上下文精准配对，按 Macro 粒度分离互补 LEF，并自动按规范跳过 Liberty internal 内部节点。', 'note': 'LEF 缺 Pin（MISSING_PIN）或方向冲突（DIRECTION_MISMATCH）严格判失败；仅 Liberty 多出非 internal Pin（EXTRA_PIN）判「无法判定」待人工复核；同目录解析失败的 LEF 会触发跨目录误配拦截。'},
+  {'term': '质量结论等级', 'full': '范围通过 / 部分覆盖 / 无法判定 / 质检失败 / 尚未检查', 'cat': 'check', 'cat_label': '检查与视图', 'desc': '「范围通过」表示当前已解析范围内全部规则通过；「部分覆盖 / 无法判定」表示存在未解析、跳过或证据不足项；「质检失败」表示存在失败规则；「尚未检查」表示该有效版尚未执行检查。', 'note': '严格避免把「未解析」误报为全量通过。'},
+  {'term': '按文件上一交付', 'full': '推荐的日常增量对比模式', 'cat': 'check', 'cat_label': '检查与视图', 'desc': '对目标有效版里的每个文件，独立向前寻找该文件自身的上一次交付做内容比对。', 'note': '即使有效版由零散补丁拼装而成，也能准确还原每个文件的真实增量变化。'},
+  {'term': 'PVT / RC Corner 统计表', 'full': '零扫描 .lib / .db 工艺角与 RC 角清点表', 'cat': 'check', 'cat_label': '检查与视图', 'desc': '自动从合成有效版本的 .lib 与 .db 文件名及目录中提取 Process（支持粘连命名如 ssgnp0p675v125c）、Voltage（支持多电源轨及 v072/0v72）、Temp（-40C/25C/125C，防 8c/16c 通道数误判）、RC Corner（cworst_CCworst_T / cbest / rcworst / SIGRCMAX 等）、模型（CCS/NLDM/LVF/PG）与目录上下文，支持按 PVT + RC 组合条件即时筛选。', 'note': '无 .lib 且无 .db 的库（如纯 LEF/GDS/Bump IP）自动跳过 Corner 核验且不显示该表；有 .lib/.db 时同时输出至离线 HTML 与 Excel「08-PVT与RC统计」工作表。'},
+  {'term': '跨库检索索引', 'full': '支撑跨库快速检索的可重建索引', 'cat': 'storage', 'cat_label': '存储与架构', 'desc': '存放在工作区 .catalog/projection.sqlite 的可重建索引，支撑「跨库检索」快速查询规则风险、Macro / Cell 跨版本变更与 Corner 覆盖。', 'note': '非权威主存储，随时可通过「重建检索索引」重建，不影响数据归档文件。'},
+  {'term': '无损归档旧版并重建', 'full': '调整历史交付顺序后的安全重建', 'cat': 'storage', 'cat_label': '存储与架构', 'desc': '在「交付顺序与分组」调整历史交付先后顺序时，将旧有效版无损移入 archive/ 目录后按新顺序重算合成有效版本与文件索引。', 'note': '已签核的轨道受保护，不会被静默覆盖；保存前会清晰展示影响范围。'},
+  {'term': 'cache-clean', 'full': '安全缓存清理命令', 'cat': 'storage', 'cat_label': '存储与架构', 'desc': 'CLI 维护命令，默认演练模式（dry-run），加 --apply 后仅清理可重建的 Excel 缓存、冗余解析缓存与跨库检索索引。', 'note': '绝不会触碰来源归档、合成有效版本、检查报告或审计日志。'},
+  {'term': 'view_pairing.json', 'full': '显性视图配对决策槽', 'cat': 'check', 'cat_label': '检查与视图', 'desc': '存放于单库目录下的跨版本稳定配对规则表，用于显式确认或忽略 LEF ↔ Liberty 对应关系（优先于启发式目录匹配）。', 'note': '仅存相对路径/通配符/目录上下文，禁止绝对路径或版本号；修改后旧检查报告自动标为配置变更过期（STALE_TOOLING）。'},
+  {'term': 'decision_proposal.v1', 'full': '决策提案（CAS 两阶段落盘）', 'cat': 'storage', 'cat_label': '存储与架构', 'desc': 'AI 助手或外部离线模型产出的结构化变更提案 JSON，携带 expected_fingerprint 乐观锁与 evidence_refs 证据链。', 'note': '绝不静默落盘，须经工程师预览 Diff 并手动确认后生效；严禁触碰历史快照与版本签核指针（accepted_effective）。'}
+] %}
+
+{% set _gl_cnt = namespace(layer=0, source=0, check=0, storage=0) %}
+{% for g in glossary_items %}
+  {% if g.cat == 'layer' %}{% set _gl_cnt.layer = _gl_cnt.layer + 1 %}
+  {% elif g.cat == 'source' %}{% set _gl_cnt.source = _gl_cnt.source + 1 %}
+  {% elif g.cat == 'check' %}{% set _gl_cnt.check = _gl_cnt.check + 1 %}
+  {% elif g.cat == 'storage' %}{% set _gl_cnt.storage = _gl_cnt.storage + 1 %}{% endif %}
+{% endfor %}
+
+<section class="card scroll-anchor" id="glossary" aria-labelledby="help-glossary-title">
+  <div class="card-head">
+    <div>
+      <h2 id="help-glossary-title">2. 缩写与核心名词速查</h2>
+      <p>覆盖工作台内所有英文缩写、状态标签与业务概念，并注明容易混淆的工程边界。</p>
+    </div>
+  </div>
+  <div class="toolbar">
+    <div class="toolbar-group">
+      <div class="seg" id="help-glossary-seg" role="group" aria-label="按名词类别筛选">
+        <button type="button" class="active" aria-pressed="true" onclick="setHelpGlossaryCat('all',this)">全部 <span class="seg-cnt num">{{ glossary_items|length }}</span></button>
+        <button type="button" aria-pressed="false" onclick="setHelpGlossaryCat('layer',this)">数据层级 <span class="seg-cnt num">{{ _gl_cnt.layer }}</span></button>
+        <button type="button" aria-pressed="false" onclick="setHelpGlossaryCat('source',this)">来源与分组 <span class="seg-cnt num">{{ _gl_cnt.source }}</span></button>
+        <button type="button" aria-pressed="false" onclick="setHelpGlossaryCat('check',this)">检查与视图 <span class="seg-cnt num">{{ _gl_cnt.check }}</span></button>
+        <button type="button" aria-pressed="false" onclick="setHelpGlossaryCat('storage',this)">存储与架构 <span class="seg-cnt num">{{ _gl_cnt.storage }}</span></button>
+      </div>
+    </div>
+    <div class="toolbar-group">
+      <div class="search-wrap">
+        <svg class="ico ico-sm search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input type="search" id="help-glossary-search" class="search-input ctrl-sm" aria-label="搜索缩写或名词" placeholder="搜索缩写、中文名或说明…" autocomplete="off" spellcheck="false" oninput="applyHelpGlossaryFilter()">
+      </div>
+      <div class="filter-feedback">
+        <span id="help-glossary-count" class="muted text-xs num" aria-live="polite">共 {{ glossary_items|length }} 条</span>
+        <button type="button" id="help-glossary-reset" class="ghost btn-xs" hidden onclick="resetHelpGlossaryFilter()">重置</button>
+      </div>
+    </div>
+  </div>
+  <div class="table-wrap">
+    <table id="help-glossary-table" class="help-ref-table" aria-label="缩写与核心名词对照表">
+      <thead>
+        <tr>
+          <th scope="col" class="w-190">缩写 / 术语</th>
+          <th scope="col" class="w-110">分类</th>
+          <th scope="col">含义说明</th>
+          <th scope="col">关键边界 / 避坑提示</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for g in glossary_items %}
+        <tr data-cat="{{ g.cat }}" data-search="{{ (g.term ~ ' ' ~ g.full ~ ' ' ~ g.cat_label ~ ' ' ~ g.desc ~ ' ' ~ g.note)|lower }}">
+          <td>
+            <strong class="mono" translate="no">{{ g.term }}</strong>
+            <span class="sub-text">{{ g.full }}</span>
+          </td>
+          <td class="nowrap"><span class="chip">{{ g.cat_label }}</span></td>
+          <td>{{ g.desc }}</td>
+          <td class="muted text-xs">{{ g.note }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<!-- ==================== 3. Web 操作按钮逐项解释 ==================== -->
+{% set action_items = [
+  {'btn': '同步全部数据', 'page': 'overview', 'page_label': '总览与同步', 'level': 'append', 'level_label': '追加留痕', 'scans_raw': '是（扫描来源）', 'effect': '按顺序执行扫描外部来源 → 更新合成有效版本 → 更新文件索引与跨库检索索引。', 'boundary': '仅追加新发现的交付与新有效版，不覆写历史；大工作区在后台异步执行并可随时终止。'},
+  {'btn': '扫描外部来源 / 更新合成有效版本 / 更新文件索引', 'page': 'overview', 'page_label': '总览与同步', 'level': 'append', 'level_label': '追加留痕', 'scans_raw': '仅扫描来源', 'effect': '分步执行同步：扫描来源仅采集 RAW 与 Formal (NL)；更新合成有效版本仅基于已归档交付重算版本；更新索引仅刷新文件索引。', 'boundary': '排查问题或手工调完分组后可单独更新合成有效版本与索引，无需重复扫描外部 RAW 目录。'},
+  {'btn': '检查待检库', 'page': 'overview', 'page_label': '总览与同步', 'level': 'append', 'level_label': '追加留痕', 'scans_raw': '按需读源解析', 'effect': '批量跳过已检查且规则未变更的库/轨道，仅对新增有效版或规则升级的轨道执行增量检查。', 'boundary': '后台异步执行，结果写入不可变 log/check_*.json，不会自动变更版本签核状态。'},
+  {'btn': '导出总览 Excel', 'page': 'overview', 'page_label': '总览与同步', 'level': 'readonly', 'level_label': '只读查询', 'scans_raw': '否', 'effect': '汇总全工作区全部库/业务 IP 轨道的最新版本、签核状态、待复核项与质检结论生成 Excel。', 'boundary': '纯只读读取已保存业务数据，不触发任何扫描或重跑检查。'},
+  {'btn': '重建检索索引', 'page': 'overview', 'page_label': '总览与同步', 'level': 'readonly', 'level_label': '只读查询', 'scans_raw': '否', 'effect': '在「跨库检索」页由本地数据归档文件重建跨库检索索引（.catalog/projection.sqlite）。', 'boundary': '完全幂等安全；索引仅用于加速查询，重建不会改动任何数据归档文件或检查结论。'},
+  {'btn': '保存并立即同步 / 仅保存配置', 'page': 'overview', 'page_label': '总览与同步', 'level': 'confirm', 'level_label': '修改配置', 'scans_raw': '同步时扫描', 'effect': '在「工作区设置」更新 RAW / Formal (NL) 路径、首次建版保留最近演进版数、Liberty 筛选与全局默认检查策略。', 'boundary': '「仅保存配置」不触发扫描；策略变化后检查页会提示“检查配置或工具已更新”。'},
+  {'btn': '移除（版本文件清单行内）', 'page': 'library', 'page_label': '库与合成有效版本', 'level': 'confirm', 'level_label': '需预览确认', 'scans_raw': '否', 'effect': '从最新合成有效版本中移除指定文件，先进入变更预览页，确认后发布新编号 rev_XXXX。', 'boundary': '历史旧版按钮呈“只读”不可移除；原版本快照保持完整不可改写，随时可恢复。'},
+  {'btn': '预览选用 / 预览批量变更（文件索引页）', 'page': 'library', 'page_label': '库与合成有效版本', 'level': 'confirm', 'level_label': '需预览确认', 'scans_raw': '否', 'effect': '手工指定某文件纳入特定历史 RAW 交付或批量增删文件，经预览确认后发布新有效版。', 'boundary': '常规演进建议用自动同步；单批最多 50 项，所有操作均记入审计日志 TSV。'},
+  {'btn': '立即解析最新文件（文件索引展开区）', 'page': 'library', 'page_label': '库与合成有效版本', 'level': 'append', 'level_label': '追加留痕', 'scans_raw': '读单文件', 'effect': '对单个 LEF/Liberty/Verilog/CDL/SPICE 文件即时解析出 Macro/Cell/Pin 明细供在线查看。', 'boundary': '仅解析该单个文件，不触发整库检查或版本变动。'},
+  {'btn': '重新匹配业务 IP', 'page': 'organizer', 'page_label': '交付顺序与分组', 'level': 'append', 'level_label': '追加留痕', 'scans_raw': '否', 'effect': '基于已归档的交付清单重新增量匹配未归类交付并更新 ip_partition.json。', 'boundary': '严格保留已有的人工确认分组记录，不会推翻人工调整过的归属。'},
+  {'btn': '看证据 / 文件归属', 'page': 'organizer', 'page_label': '交付顺序与分组', 'level': 'readonly', 'level_label': '只读查询', 'scans_raw': '否', 'effect': '打开右侧抽屉，查看该交付命中了哪些 IP 规则、每个文件的归属（独占 / 多 IP 共用）与各轨检查覆盖。', 'boundary': '只读预览不打断当前草稿；抽屉内也可一键切换筛选轨道与 View。'},
+  {'btn': '保存并更新有效版与索引', 'page': 'organizer', 'page_label': '交付顺序与分组', 'level': 'confirm', 'level_label': '需确认/影响版本', 'scans_raw': '否', 'effect': '将拖拽调序、切轨、排除交付等草稿一次性写回配置，并按新顺序增量更新合成有效版本与文件索引。', 'boundary': '若调整了已建版轨道的历史顺序，可按需勾选「无损归档旧版并按新顺序重建有效版与索引」（已签核轨道受保护）。'},
+  {'btn': '检查当前有效版', 'page': 'check', 'page_label': '检查与导出', 'level': 'append', 'level_label': '追加留痕', 'scans_raw': '读目标版文件', 'effect': '按控制台所选目标有效版与对比方式执行全部启用规则，保存不可变检查报告 JSON。', 'boundary': '重复对完全相同的版本+配置重跑会自动幂等复用已有报告与解析缓存，不堆叠重复文件。'},
+  {'btn': '批量检查 ▾（增量补检 / 全部重查 / 批量检查全库待检 IP）', 'page': 'check', 'page_label': '检查与导出', 'level': 'confirm', 'level_label': '需确认/批量运行', 'scans_raw': '读目标版文件', 'effect': '对当前轨道全部版本或多轨库全部业务 IP 批量执行检查，并生成多版本汇总与版本演进时间线。', 'boundary': '全量重查会弹出二次确认框；增量模式自动跳过已检查且规则未变更的版本。'},
+  {'btn': '导出脚本 ▾ / 选 .db/.lef 导出 (.csh)', 'page': 'check', 'page_label': '检查与导出', 'level': 'readonly', 'level_label': '只读查询', 'scans_raw': '否', 'effect': '按当前有效版文件清单勾选 .db / .lef / .lib 文件（支持 ss/tt/ff 快捷筛选），生成 PT / Innovus 等 EDA 检查脚本。', 'boundary': '纯模板渲染与下载，不修改任何库数据或触发检查。'},
+  {'btn': '离线 HTML / 导出 Excel / JSON / 演进时间线', 'page': 'check', 'page_label': '检查与导出', 'level': 'readonly', 'level_label': '只读查询', 'scans_raw': '否', 'effect': '基于已保存的检查报告 JSON 渲染自包含离线 HTML 与 Excel，并在库目录 log/ 下以与 Excel 完全相同的命名并排落盘（同步维护 latest_check.html / latest_overall.html 指针）；内含异常根因去重摘要、本版审查纪要、对象差异表与 PVT/RC 统计。', 'boundary': '磁盘权威 JSON 文件名保持原规范不变；.xlsx 与 .html 均属可重建派生缓存，可用 clean-cache 安全清理。'},
+  {'btn': 'PVT / RC Corner 统计表筛选（P / V / T / RC / 目录）', 'page': 'check', 'page_label': '检查与导出', 'level': 'readonly', 'level_label': '只读查询', 'scans_raw': '否', 'effect': '在库详情「质量检查」、单版在线/离线报告与 Excel 中按 Process、Voltage、Temp、RC Corner、模型、目录上下文及 .lib/.db 齐全状态筛选查看本版全部时序 Corner。', 'boundary': '纯清单级零磁盘读取；无 .lib 且无 .db 的库自动隐藏，不产生无关噪音；超过 60 项自动切换后端分页。'},
+  {'btn': '检查策略', 'page': 'check', 'page_label': '检查与导出', 'level': 'confirm', 'level_label': '修改配置', 'scans_raw': '否', 'effect': '打开单库配置抽屉，可按本库自定义启用的检查规则、LEF 变体过滤/配对策略、Liberty 筛选与忽略视图。', 'boundary': '本库自定义仅影响当前库，未自定义项自动继承工作区全局默认策略，可随时点击「恢复默认」。'},
+  {'btn': '提交签核变更（确认签核 / 签核回退）', 'page': 'ops', 'page_label': '签核与维护', 'level': 'confirm', 'level_label': '需确认/写审计', 'scans_raw': '否', 'effect': '将当前库或当前业务 IP 轨道的生产签核指针切换至指定有效版（必须填写签核或回退原因）。', 'boundary': '回退操作会触发二次确认；所有签核与回退均永久写入审计历史。'},
+  {'btn': '预览恢复 rev_XXXX', 'page': 'ops', 'page_label': '签核与维护', 'level': 'confirm', 'level_label': '需预览确认', 'scans_raw': '否', 'effect': '以最新合成有效版本为父版本，复制指定历史版本的完整文件清单，预览确认后发布为新版本。', 'boundary': '属于向前追加新版本，绝不会删除或改写中间的历史合成有效版本。'},
+  {'btn': '导出审计 TSV', 'page': 'ops', 'page_label': '签核与维护', 'level': 'readonly', 'level_label': '只读查询', 'scans_raw': '否', 'effect': '下载本库或本轨道全部自动与人工合成有效版本发布操作记录（Tab 分隔表）。', 'boundary': '只读导出，便于合规追溯与外部归档。'},
+  {'btn': 'QoR 顾问（顶栏右侧 · 共享会话、审查纪要与热插拔剧本）', 'page': 'check', 'page_label': '检查与导出', 'level': 'confirm', 'level_label': '只读审查/确认落盘', 'scans_raw': '否', 'effect': '打开默认折叠的右侧「QoR 质量审查顾问」面板：自动加载 skills/ 与 work/skills/ 中的审查剧本，支持按库共享历史会话（默认每库保留 20 条，可在 workbench.agent_session_retention 调整）、一键将关键回复存为永久「本版审查纪要」（log/review_notes.jsonl 并在检查报告页展示）、讲解当前具体报告、以及经 Diff 预览确认沉淀工作区 Skill、微调 EDA 脚本模板或触发内置重查。', 'boundary': 'Web 机严禁执行外部 EDA 工具；只读工具零 RAW 扫描并附带不可变证据链；任何写盘变更均需人工点击确认，严禁改源码或自动代签版本。'}
+] %}
+
+{% set _ac_cnt = namespace(overview=0, library=0, organizer=0, check=0, ops=0, readonly=0, append=0, confirm=0) %}
+{% for a in action_items %}
+  {% if a.page == 'overview' %}{% set _ac_cnt.overview = _ac_cnt.overview + 1 %}
+  {% elif a.page == 'library' %}{% set _ac_cnt.library = _ac_cnt.library + 1 %}
+  {% elif a.page == 'organizer' %}{% set _ac_cnt.organizer = _ac_cnt.organizer + 1 %}
+  {% elif a.page == 'check' %}{% set _ac_cnt.check = _ac_cnt.check + 1 %}
+  {% elif a.page == 'ops' %}{% set _ac_cnt.ops = _ac_cnt.ops + 1 %}{% endif %}
+  {% if a.level == 'readonly' %}{% set _ac_cnt.readonly = _ac_cnt.readonly + 1 %}
+  {% elif a.level == 'append' %}{% set _ac_cnt.append = _ac_cnt.append + 1 %}
+  {% elif a.level == 'confirm' %}{% set _ac_cnt.confirm = _ac_cnt.confirm + 1 %}{% endif %}
+{% endfor %}
+
+<section class="card scroll-anchor" id="actions" aria-labelledby="help-actions-title">
+  <div class="card-head">
+    <div>
+      <h2 id="help-actions-title">3. Web 操作按钮详解</h2>
+      <p>逐一说明各页面操作按钮的实际行为、是否读取外部目录以及写盘安全边界，点击前心里有底。</p>
+    </div>
+  </div>
+  <div class="toolbar">
+    <div class="toolbar-group">
+      <div class="seg" id="help-act-page-seg" role="group" aria-label="按所属页面筛选按钮">
+        <button type="button" class="active" aria-pressed="true" onclick="setHelpActionFilter('page','all',this)">全部页面 <span class="seg-cnt num">{{ action_items|length }}</span></button>
+        <button type="button" aria-pressed="false" onclick="setHelpActionFilter('page','overview',this)">总览与同步 <span class="seg-cnt num">{{ _ac_cnt.overview }}</span></button>
+        <button type="button" aria-pressed="false" onclick="setHelpActionFilter('page','library',this)">库与版本 <span class="seg-cnt num">{{ _ac_cnt.library }}</span></button>
+        <button type="button" aria-pressed="false" onclick="setHelpActionFilter('page','organizer',this)">交付与分组 <span class="seg-cnt num">{{ _ac_cnt.organizer }}</span></button>
+        <button type="button" aria-pressed="false" onclick="setHelpActionFilter('page','check',this)">检查导出 <span class="seg-cnt num">{{ _ac_cnt.check }}</span></button>
+        <button type="button" aria-pressed="false" onclick="setHelpActionFilter('page','ops',this)">签核维护 <span class="seg-cnt num">{{ _ac_cnt.ops }}</span></button>
+      </div>
+    </div>
+    <div class="toolbar-group">
+      <div class="search-wrap">
+        <svg class="ico ico-sm search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input type="search" id="help-act-search" class="search-input ctrl-sm" aria-label="搜索操作按钮名称或作用" placeholder="搜索按钮名、作用或影响…" autocomplete="off" spellcheck="false" oninput="applyHelpActionFilter()">
+      </div>
+      <div class="filter-feedback">
+        <span id="help-act-count" class="muted text-xs num" aria-live="polite">共 {{ action_items|length }} 项</span>
+        <button type="button" id="help-act-reset" class="ghost btn-xs" hidden onclick="resetHelpActionFilter()">重置</button>
+      </div>
+    </div>
+  </div>
+  <div class="toolbar-subrow" aria-label="按操作安全级别筛选">
+    <div class="filter-chip-group" id="help-act-level-chips" role="group" aria-label="按操作安全级别切换">
+      <span class="filter-chip-label">安全级别</span>
+      <button type="button" class="filter-chip active" aria-pressed="true" data-val="" onclick="setHelpActionFilter('level','',this)">全部</button>
+      <button type="button" class="filter-chip" aria-pressed="false" data-val="readonly" onclick="setHelpActionFilter('level','readonly',this)">只读查询 <span class="num">{{ _ac_cnt.readonly }}</span></button>
+      <button type="button" class="filter-chip" aria-pressed="false" data-val="append" onclick="setHelpActionFilter('level','append',this)">追加留痕 <span class="num">{{ _ac_cnt.append }}</span></button>
+      <button type="button" class="filter-chip" aria-pressed="false" data-val="confirm" onclick="setHelpActionFilter('level','confirm',this)">需预览/确认 <span class="num">{{ _ac_cnt.confirm }}</span></button>
+    </div>
+  </div>
+  <div class="table-wrap">
+    <table id="help-actions-table" class="help-ref-table" aria-label="Web 操作按钮功能与安全边界表">
+      <thead>
+        <tr>
+          <th scope="col" class="w-210">按钮名称</th>
+          <th scope="col" class="w-110">所属模块</th>
+          <th scope="col" class="w-120">安全级别</th>
+          <th scope="col" class="w-96">读外部源</th>
+          <th scope="col">执行动作与业务边界</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for a in action_items %}
+        <tr data-page="{{ a.page }}" data-level="{{ a.level }}" data-search="{{ (a.btn ~ ' ' ~ a.page_label ~ ' ' ~ a.level_label ~ ' ' ~ a.effect ~ ' ' ~ a.boundary)|lower }}">
+          <td><strong>{{ a.btn }}</strong></td>
+          <td class="nowrap"><span class="chip">{{ a.page_label }}</span></td>
+          <td class="nowrap">
+            <span class="tag {{ 'tag-new' if a.level == 'readonly' else ('tag-updated' if a.level == 'append' else 'tag-partial') }} tag-sm">{{ a.level_label }}</span>
+          </td>
+          <td class="nowrap text-xs muted">{{ a.scans_raw }}</td>
+          <td>
+            <div>{{ a.effect }}</div>
+            <span class="sub-text">{{ a.boundary }}</span>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<!-- ==================== 4. 目录边界与常见问题 ==================== -->
+<section class="card scroll-anchor" id="guardrails" aria-labelledby="help-guardrails-title">
+  <div class="card-head">
+    <div>
+      <h2 id="help-guardrails-title">4. 目录职责边界、常见问题与快捷键</h2>
+      <p>运维清理与日常操作的关键护栏提醒。</p>
+    </div>
+  </div>
+  <div class="card-body help-guard-grid">
+    <div class="layer-box">
+      <div>
+        <div class="layer-step"><span class="layer-num">存储</span>切勿整目录清理 <code>log/</code></div>
+        <div class="layer-title">权威历史与派生缓存分治</div>
+        <div class="layer-meta">
+          <code>log/</code> 下存放的 <code>check_*.json</code>、<code>overall_*.json</code>、<code>runs.jsonl</code> 与 <code>*.tsv</code> 是<strong>不可变权威证据</strong>；仅 Excel 缓存、冗余解析缓存（<code>facts/fact_ca_*.json.gz</code>）与跨库检索索引（<code>.catalog/projection.sqlite</code>）属于可清理缓存，请统一使用 <code>cache-clean</code> 命令清理。
+        </div>
+      </div>
+    </div>
+
+    <div class="layer-box">
+      <div>
+        <div class="layer-step"><span class="layer-num">签核</span>为什么「范围通过」仍显示「待签核」？</div>
+        <div class="layer-title">质量检查与版本签核解耦</div>
+        <div class="layer-meta">
+          自动化规则覆盖存在边界（如未覆盖模拟仿真或已忽略网表视图），因此系统严格遵循 <strong>检查通过 ≠ 自动签核</strong>。确认无误后请在库详情「版本签核与维护」填写原因显式确认签核。
+        </div>
+      </div>
+    </div>
+
+    <div class="layer-box">
+      <div>
+        <div class="layer-step"><span class="layer-num">分组</span>混装交付如何确认检查闭环？</div>
+        <div class="layer-title">文件级 100% 覆盖追踪</div>
+        <div class="layer-meta">
+          多业务 IP 混装交付在物理上仅归档 1 份，在「交付顺序与分组 → 文件归属」抽屉可按轨道与归属（独占 / 多 IP 共用 / 多轨）查看每个文件的纳入与检查状态；CLI 亦提供 <code>check-pending --delivery</code> 一键检查该交付涉及的全部轨道。
+        </div>
+      </div>
+    </div>
+
+    <div class="layer-box">
+      <div>
+        <div class="layer-step"><span class="layer-num">配对</span>多 LEF / 多 Corner 库如何保证精准配对？</div>
+        <div class="layer-title">1 LEF ↔ 多 .lib · 强目录上下文护栏</div>
+        <div class="layer-meta">
+          系统默认按 <strong>Macro 粒度 + 目录上下文</strong>（模块名如 <code>cm/txrx</code>、金属层栈如 <code>16M_...</code>）将每份 LEF 精准配对到对应目录的多份 PVT <code>.lib</code>；互补模块（如 <code>cm.lef</code> 与 <code>txrx.lef</code>）各自独立核验，互不干扰。若同目录存在解析失败的 LEF，系统会主动拦截跨目录误配；仅当同目录出现同名多变体（如天线 LEF）时，请在「检查策略」配置 <code>lef_exclude_patterns</code> 或 <code>check_all_variants</code>。
+        </div>
+      </div>
+    </div>
+
+    <div class="layer-box">
+      <div>
+        <div class="layer-step"><span class="layer-num">PVT</span>无 .lib/.db 或未配 Corner 表时会怎样？</div>
+        <div class="layer-title">按实际视图统计，不制造虚假告警</div>
+        <div class="layer-meta">
+          纯物理/模拟 IP（无 <code>.lib</code> 且无 <code>.db</code>）会自动跳过 Corner 与 <code>.db</code> 配对检查，页面亦不显示 PVT 统计表；包含 <code>.lib</code> 或 <code>.db</code> 的库则直接在「质量检查」页展示零扫描的 <strong>PVT / Corner 统计表</strong>（支持按 P / V / T / 目录筛选），先盘点清楚有哪些 Corner，再按需在「工作区设置」维护必选 Corner 验收表。
+        </div>
+      </div>
+    </div>
+
+    <div class="layer-box">
+      <div>
+        <div class="layer-step"><span class="layer-num">效率</span>键盘快捷键速查</div>
+        <div class="layer-title">常用无鼠标操作</div>
+        <div class="layer-meta">
+          <ul class="help-kbd-list">
+            <li><kbd>[</kbd> 展开或收起左侧导航栏（状态自动记忆）</li>
+            <li><kbd>Esc</kbd> 关闭证据抽屉、右键菜单或确认弹窗</li>
+            <li><kbd>←</kbd> <kbd>→</kbd> <kbd>Home</kbd> <kbd>End</kbd> 在聚焦的页签栏中快速切换视角</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+{% endblock %}

@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 import re
 
+from .excel_style import PLUGIN_DIFF_TYPE_ZH
+
 MAX_PIN_DIFF_ROWS_PER_CHECK = 500
 MAX_PARTIAL_DIFF_ROWS_PER_FILE = 500
 MAX_PLUGIN_FINDINGS_PER_CHECK = 500
@@ -49,7 +51,15 @@ def extract_corner_hint(rel_path: str) -> str:
         name = name[:-3]
     stem = Path(name).stem
     m = _CORNER_HINT_RE.search(stem)
-    return m.group(1) if m else '未识别'
+    if m:
+        return m.group(1)
+    from ai_lib_qor.checks.plugins.pvt_inventory import parse_pvt_from_path
+    parsed = parse_pvt_from_path(rel_path, view='LIBERTY')
+    parts = [
+        p for p in (parsed['process'], parsed['voltage'], parsed['temperature'], parsed['rc'])
+        if p and p != '未识别'
+    ]
+    return '_'.join(parts) if parts else '未识别'
 
 
 def evidence_label(ref, facts_evidence):
@@ -309,7 +319,9 @@ def unpack_partial_diff(item, facts_evidence):
     rows = []
     overflow = 0
     is_verilog = view == 'VERILOG'
-    obj_kind = 'MODULE' if is_verilog else ('SUBCKT' if view in ('CDL', 'SPICE') else 'OBJECT')
+    is_liberty = view == 'LIBERTY'
+    src_lbl = '跨版本Liberty接口对比' if is_liberty else '网表部分对比'
+    obj_kind = 'CELL' if is_liberty else ('MODULE' if is_verilog else ('SUBCKT' if view in ('CDL', 'SPICE') else 'OBJECT'))
 
     def push(row):
         nonlocal overflow
@@ -319,13 +331,25 @@ def unpack_partial_diff(item, facts_evidence):
             overflow += 1
 
     for name in sorted(diffs.get('added') or [], key=_nat_key):
-        push(['网表部分对比', view, path, obj_kind, name, '新增 Module' if is_verilog else '新增对象', '不存在', '存在', '轻量接口观察（PARTIAL）', ev_label])
+        lbl = '新增 Cell' if is_liberty else ('新增 Module' if is_verilog else '新增对象')
+        push([src_lbl, view, path, obj_kind, name, lbl, '不存在', '存在', '接口结构观察（PARTIAL）' if is_liberty else '轻量接口观察（PARTIAL）', ev_label])
     for name in sorted(diffs.get('removed') or [], key=_nat_key):
-        push(['网表部分对比', view, path, obj_kind, name, '移除 Module' if is_verilog else '移除对象', '存在', '不存在', '轻量接口观察（PARTIAL）', ev_label])
+        lbl = '移除 Cell' if is_liberty else ('移除 Module' if is_verilog else '移除对象')
+        push([src_lbl, view, path, obj_kind, name, lbl, '存在', '不存在', '接口结构观察（PARTIAL）' if is_liberty else '轻量接口观察（PARTIAL）', ev_label])
 
     changed = diffs.get('changed') or {}
     for name, detail in sorted(changed.items(), key=lambda kv: _nat_key(kv[0])):
-        if is_verilog and isinstance(detail, dict) and isinstance(detail.get('ports'), dict):
+        if is_liberty and isinstance(detail, dict) and isinstance(detail.get('pins'), dict):
+            pins = detail['pins']
+            for p in sorted(pins.get('added') or [], key=_nat_key):
+                push([src_lbl, view, path, 'PIN', f'{name} / {p}', '新增信号 Pin', '不存在', '存在', 'Liberty 接口变化（未解析时序表）', ev_label])
+            for p in sorted(pins.get('removed') or [], key=_nat_key):
+                push([src_lbl, view, path, 'PIN', f'{name} / {p}', '移除信号 Pin', '存在', '不存在', 'Liberty 接口变化（未解析时序表）', ev_label])
+            for p, pair in sorted((pins.get('direction_changed') or {}).items(), key=lambda kv: _nat_key(kv[0])):
+                old_v = pair.get('old') if isinstance(pair, dict) else ''
+                new_v = pair.get('new') if isinstance(pair, dict) else ''
+                push([src_lbl, view, path, 'PIN', f'{name} / {p}', 'Pin 方向变化', _text(old_v), _text(new_v), 'Liberty 接口变化（未解析时序表）', ev_label])
+        elif is_verilog and isinstance(detail, dict) and isinstance(detail.get('ports'), dict):
             ports = detail['ports']
             for p in sorted(ports.get('added') or [], key=_nat_key):
                 push(['网表部分对比', view, path, 'PORT', f'{name} / {p}', '新增端口', '不存在', '存在', '轻量接口观察（PARTIAL）', ev_label])
@@ -384,13 +408,15 @@ def unpack_plugin_findings(checks, facts_evidence):
                 continue
             count += 1
             if count <= MAX_PLUGIN_FINDINGS_PER_CHECK:
+                raw_dt = str(item.get('diff_type') or '').strip()
+                dt_label = PLUGIN_DIFF_TYPE_ZH.get(raw_dt, raw_dt or '异常项')
                 rows.append([
                     f'插件:{check_id}',
                     item.get('view') or check_id,
                     item.get('path') or default_path,
                     item.get('object_type') or 'FINDING',
                     _norm_obj_name(item.get('object_name') or check_id),
-                    item.get('diff_type') or '异常项',
+                    dt_label,
                     _text(item.get('old_value')),
                     _text(item.get('new_value')),
                     item.get('detail') or q.get('detail', ''),

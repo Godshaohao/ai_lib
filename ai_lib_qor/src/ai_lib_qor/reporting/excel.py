@@ -72,10 +72,86 @@ def _render_overview(sheet, pal, spec):
     sheet.merge_range(r, 0, r, 3, '二、覆盖范围与关键指标', pal['section'])
     r = _write_kv_block(sheet, pal, r + 1, spec['kpi_cards'], widths)
 
+    sec_num = 3
+    _CN_NUM = {3: '三', 4: '四', 5: '五', 6: '六', 7: '七', 8: '八', 9: '九', 10: '十'}
+
+    rule_rows = spec.get('rule_summary_rows') or []
+    if rule_rows:
+        sheet.set_row(r, 8)
+        r += 1
+        sheet.set_row(r, 23)
+        sheet.merge_range(r, 0, r, 3, f'{_CN_NUM.get(sec_num, sec_num)}、按规则检查结论一览（按严重度置顶）', pal['section'])
+        sec_num += 1
+        r, _ = write_data_table(
+            sheet, pal, r + 1,
+            spec['rule_summary_headers'], rule_rows,
+            col_specs=spec['rule_summary_col_specs'],
+            autofilter=False, set_widths=False, existing_widths=widths,
+        )
+
+    rc_rows = spec.get('root_cause_rows') or []
+    if rc_rows:
+        sheet.set_row(r, 8)
+        r += 1
+        sheet.set_row(r, 23)
+        sheet.merge_range(r, 0, r, 3, f'{_CN_NUM.get(sec_num, sec_num)}、异常根因去重摘要（本版变动优先 · 含已确认标注）', pal['section'])
+        sec_num += 1
+        r, _ = write_data_table(
+            sheet, pal, r + 1,
+            spec['root_cause_headers'], rc_rows,
+            col_specs=spec['root_cause_col_specs'],
+            autofilter=False, set_widths=False, existing_widths=widths,
+        )
+
+    note_rows = spec.get('review_notes_rows') or []
+    if note_rows:
+        sheet.set_row(r, 8)
+        r += 1
+        sheet.set_row(r, 23)
+        sheet.merge_range(r, 0, r, 3, f'{_CN_NUM.get(sec_num, sec_num)}、本版审查纪要（永久留痕）', pal['section'])
+        sec_num += 1
+        r, _ = write_data_table(
+            sheet, pal, r + 1,
+            spec['review_notes_headers'], note_rows,
+            col_specs=spec['review_notes_col_specs'],
+            autofilter=False, set_widths=False, existing_widths=widths,
+        )
+
+    doc_rows = spec.get('doc_digest_rows') or []
+    if doc_rows:
+        sheet.set_row(r, 8)
+        r += 1
+        sheet.set_row(r, 23)
+        sheet.merge_range(r, 0, r, 3, f'{_CN_NUM.get(sec_num, sec_num)}、随包交付文档与 README 要点', pal['section'])
+        sec_num += 1
+        r, _ = write_data_table(
+            sheet, pal, r + 1,
+            spec['doc_digest_headers'], doc_rows,
+            col_specs=spec['doc_digest_col_specs'],
+            autofilter=False, set_widths=False, existing_widths=widths,
+        )
+
+    evo_rows = spec.get('evolution_rows') or []
+    if evo_rows:
+        sheet.set_row(r, 8)
+        r += 1
+        sheet.set_row(r, 23)
+        sheet.merge_range(r, 0, r, 3, f'{_CN_NUM.get(sec_num, sec_num)}、截至本版演进脉络（仅含 ≤ 本版历史，不含未来版本）', pal['section'])
+        sec_num += 1
+        r, _ = write_data_table(
+            sheet, pal, r + 1,
+            spec['evolution_headers'], evo_rows,
+            col_specs=spec['evolution_col_specs'],
+            autofilter=False, set_widths=False, existing_widths=widths,
+        )
+
+    sec_dir = f'{_CN_NUM.get(sec_num, sec_num)}、工作表目录导航（点击表名直达；记录数为动态公式）'
+    sec_num += 1
+    sec_bnd = f'{_CN_NUM.get(sec_num, sec_num)}、证据边界与工程红线'
     sheet.set_row(r, 8)
     r += 1
     sheet.set_row(r, 23)
-    sheet.merge_range(r, 0, r, 3, '三、工作表目录导航（点击表名直达；记录数为动态公式）', pal['section'])
+    sheet.merge_range(r, 0, r, 3, sec_dir, pal['section'])
     r, _ = write_data_table(
         sheet, pal, r + 1,
         spec['directory_headers'], spec['directory_rows'],
@@ -86,7 +162,7 @@ def _render_overview(sheet, pal, spec):
     sheet.set_row(r, 8)
     r += 1
     sheet.set_row(r, 23)
-    sheet.merge_range(r, 0, r, 3, '四、证据边界与工程红线', pal['section'])
+    sheet.merge_range(r, 0, r, 3, sec_bnd, pal['section'])
     r += 1
     merged_span_w = widths[1] + widths[2] + widths[3]
     for label, text in spec['boundaries']:

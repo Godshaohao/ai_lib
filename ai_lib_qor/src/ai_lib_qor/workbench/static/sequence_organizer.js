@@ -12,20 +12,28 @@
   var ipList = Array.isArray(initial.ip_list) ? initial.ip_list.slice() : [];
   var trackStatuses = initial.track_statuses || {};
 
-  // Master metadata map by version string
+  // Master metadata maps: per-(group, version) preserves per-track status for mixed deliveries
   var metaByVer = {};
-  function _registerItems(list) {
+  var metaByGroupVer = {};
+  function _gvKey(g, v) { return String(g || '') + '\0' + String(v || ''); }
+  function _registerItems(groupKey, list) {
     (list || []).forEach(function(item) {
-      if (item && item.version) metaByVer[item.version] = item;
+      if (item && item.version) {
+        if (!metaByVer[item.version]) metaByVer[item.version] = item;
+        metaByGroupVer[_gvKey(groupKey, item.version)] = item;
+      }
     });
   }
+  function _itemMeta(groupKey, ver) {
+    return metaByGroupVer[_gvKey(groupKey, ver)] || metaByVer[ver] || {version: ver, file_count: 0, view_counts: {}};
+  }
   if (isMulti) {
-    Object.keys(initial.tracks || {}).forEach(function(ip) { _registerItems(initial.tracks[ip]); });
-    _registerItems(initial.needs_review);
-    _registerItems(initial.excluded);
+    Object.keys(initial.tracks || {}).forEach(function(ip) { _registerItems(ip, initial.tracks[ip]); });
+    _registerItems('__review__', initial.needs_review);
+    _registerItems('__excluded__', initial.excluded);
   } else {
-    _registerItems(initial.order);
-    _registerItems(initial.excluded);
+    _registerItems('__active__', initial.order);
+    _registerItems('__excluded__', initial.excluded);
   }
 
   function _cloneSavedGroups() {
@@ -47,10 +55,16 @@
   var draftGroups = _cloneSavedGroups();
   var selectedSet = {};
   var searchQuery = '';
+  var scopeFilter = 'all'; // 'all' | '__review__' | '__mixed__' | '__excluded__' | '__active__' | '__undated__' | <ip>
+  var viewFilter = '';     // '' or View name like 'LEF', 'LIBERTY'
   var dragState = null; // {ver, fromGroup}
   var ctxTarget = null; // {ver, group}
 
   var toastEl = document.getElementById('org-inline-toast');
+  var scopeSegEl = document.getElementById('org-scope-seg');
+  var viewChipsEl = document.getElementById('org-view-chips');
+  var filterCountEl = document.getElementById('org-filter-count');
+  var filterResetBtn = document.getElementById('org-filter-reset');
   var batchBar = document.getElementById('org-batch-bar');
   var batchCountEl = document.getElementById('org-batch-count');
   var batchTargetSel = document.getElementById('org-batch-target');
@@ -94,20 +108,80 @@
     return null;
   }
 
-  function _findGroup(ver) {
-    var keys = Object.keys(draftGroups);
-    for (var i = 0; i < keys.length; i++) {
-      if (draftGroups[keys[i]].indexOf(ver) !== -1) return keys[i];
-    }
-    return null;
+  function _findAllGroups(ver) {
+    var out = [];
+    Object.keys(draftGroups).forEach(function(k) {
+      if ((draftGroups[k] || []).indexOf(ver) !== -1) out.push(k);
+    });
+    return out;
   }
 
-  function _moveVersion(ver, toGroup, targetIndex) {
-    var fromGroup = _findGroup(ver);
-    if (!fromGroup || !draftGroups[toGroup]) return false;
+  function _findGroup(ver) {
+    var all = _findAllGroups(ver);
+    return all.length ? all[0] : null;
+  }
 
-    var nextFrom = draftGroups[fromGroup].filter(function(x) { return x !== ver; });
-    var nextTo = (fromGroup === toGroup) ? nextFrom.slice() : draftGroups[toGroup].slice();
+  function _moveVersion(ver, fromGroup, toGroup, targetIndex) {
+    var srcGroup = (fromGroup && draftGroups[fromGroup] && draftGroups[fromGroup].indexOf(ver) !== -1)
+      ? fromGroup
+      : _findGroup(ver);
+    if (!srcGroup || !draftGroups[toGroup]) return false;
+
+    // 1. Reorder within the exact same group (never touches other tracks of a mixed delivery)
+    if (srcGroup === toGroup) {
+      var nextSame = draftGroups[srcGroup].filter(function(x) { return x !== ver; });
+      var sameIdx = (typeof targetIndex === 'number' && targetIndex >= 0 && targetIndex <= nextSame.length) ? targetIndex : nextSame.length;
+      nextSame.splice(sameIdx, 0, ver);
+      if (!isMulti && toGroup === '__active__') {
+        var errSame = _validateSingleTrackOrder(nextSame);
+        if (errSame) {
+          showToast(errSame, 'bad');
+          return false;
+        }
+      }
+      draftGroups[srcGroup] = nextSame;
+      return true;
+    }
+
+    // 2. Excluding a version removes it from ALL tracks (including mixed multi-track memberships)
+    if (toGroup === '__excluded__') {
+      Object.keys(draftGroups).forEach(function(k) {
+        if (k !== '__excluded__') {
+          draftGroups[k] = (draftGroups[k] || []).filter(function(x) { return x !== ver; });
+        }
+      });
+      var nextExcl = (draftGroups.__excluded__ || []).filter(function(x) { return x !== ver; });
+      var exIdx = (typeof targetIndex === 'number' && targetIndex >= 0 && targetIndex <= nextExcl.length) ? targetIndex : nextExcl.length;
+      nextExcl.splice(exIdx, 0, ver);
+      draftGroups.__excluded__ = nextExcl;
+      return true;
+    }
+
+    // 3. Moving a mixed delivery into a target track that already contains it: reject cleanly
+    if (toGroup !== '__review__' && (draftGroups[toGroup] || []).indexOf(ver) !== -1) {
+      showToast('混装版本 ' + ver + ' 已存在于轨道「' + _groupTitle(toGroup) + '」；如需调序请在该轨道内拖动或使用 ↑/↓。', 'warn');
+      return false;
+    }
+
+    var nextFrom = draftGroups[srcGroup].filter(function(x) { return x !== ver; });
+
+    // 4. Moving to __review__: if this mixed version still remains on other tracks, only remove from srcGroup
+    if (toGroup === '__review__') {
+      draftGroups[srcGroup] = nextFrom;
+      var remainingTracks = ipList.filter(function(ip) { return (draftGroups[ip] || []).indexOf(ver) !== -1; });
+      if (remainingTracks.length === 0 && (draftGroups.__review__ || []).indexOf(ver) === -1) {
+        var nextRev = (draftGroups.__review__ || []).slice();
+        var rIdx = (typeof targetIndex === 'number' && targetIndex >= 0 && targetIndex <= nextRev.length) ? targetIndex : nextRev.length;
+        nextRev.splice(rIdx, 0, ver);
+        draftGroups.__review__ = nextRev;
+      } else if (remainingTracks.length > 0) {
+        showToast('已从轨道「' + _groupTitle(srcGroup) + '」移出 ' + ver + '（仍保留在：' + remainingTracks.join(' / ') + '）。', 'ok');
+      }
+      return true;
+    }
+
+    // 5. Standard move between two distinct groups
+    var nextTo = draftGroups[toGroup].slice();
     var idx = (typeof targetIndex === 'number' && targetIndex >= 0 && targetIndex <= nextTo.length) ? targetIndex : nextTo.length;
     nextTo.splice(idx, 0, ver);
 
@@ -119,50 +193,50 @@
       }
     }
 
-    if (fromGroup === toGroup) {
-      draftGroups[toGroup] = nextTo;
-    } else {
-      draftGroups[fromGroup] = nextFrom;
-      draftGroups[toGroup] = nextTo;
-    }
+    draftGroups[srcGroup] = nextFrom;
+    draftGroups[toGroup] = nextTo;
     return true;
   }
 
-  function _stepVersion(ver, delta) {
-    var g = _findGroup(ver);
-    if (!g) return;
+  function _stepVersion(ver, groupKey, delta) {
+    var g = groupKey || _findGroup(ver);
+    if (!g || !draftGroups[g]) return;
     var arr = draftGroups[g];
     var idx = arr.indexOf(ver);
     if (idx === -1) return;
     var nextIdx = idx + delta;
     if (nextIdx < 0 || nextIdx >= arr.length) return;
-    if (_moveVersion(ver, g, nextIdx)) {
+    if (_moveVersion(ver, g, g, nextIdx)) {
       render();
     }
   }
 
   function _computeDiffAndImpact() {
-    var assignedChanges = 0;
+    var addedNonExcl = 0;
+    var removedNonExcl = 0;
     var excludedChanges = 0;
     var reorderedGroups = [];
     var touchedEvolved = [];
     var rebuildable = [];
     var protectedTracks = [];
 
-    var savedPos = {};
-    Object.keys(savedGroups).forEach(function(g) {
-      savedGroups[g].forEach(function(v) { savedPos[v] = g; });
-    });
-
     Object.keys(draftGroups).forEach(function(g) {
-      draftGroups[g].forEach(function(v) {
-        var oldG = savedPos[v];
-        if (oldG !== g) {
-          if (g === '__excluded__' || oldG === '__excluded__') excludedChanges++;
-          else assignedChanges++;
-        }
-      });
+      var oldArr = savedGroups[g] || [];
+      var newArr = draftGroups[g] || [];
+      var oldSet = {};
+      var newSet = {};
+      oldArr.forEach(function(v) { oldSet[v] = true; });
+      newArr.forEach(function(v) { newSet[v] = true; });
+      var added = newArr.filter(function(v) { return !oldSet[v]; }).length;
+      var removed = oldArr.filter(function(v) { return !newSet[v]; }).length;
+      if (g === '__excluded__') {
+        excludedChanges += added + removed;
+      } else {
+        addedNonExcl += added;
+        removedNonExcl += removed;
+      }
     });
+    var assignedChanges = Math.max(addedNonExcl, removedNonExcl);
 
     var checkKeys = isMulti ? ipList : ['__active__'];
     checkKeys.forEach(function(key) {
@@ -254,14 +328,38 @@
     return base;
   }
 
-  function _buildRow(ver, groupKey, idx, total) {
-    var m = metaByVer[ver] || {version: ver, file_count: 0, view_counts: {}};
+  function _isMixedVer(ver) {
+    if (!isMulti) return false;
+    var activeTracks = 0;
+    ipList.forEach(function(ip) {
+      if ((draftGroups[ip] || []).indexOf(ver) !== -1) activeTracks++;
+    });
+    if (activeTracks > 1) return true;
+    var m = metaByVer[ver];
+    return !!(m && Array.isArray(m.shared_tracks) && m.shared_tracks.length > 1);
+  }
+
+  function _rowMatchesFilters(ver, groupKey) {
+    var m = _itemMeta(groupKey, ver);
+    if (scopeFilter === '__mixed__' && !_isMixedVer(ver)) return false;
+    if (scopeFilter === '__undated__' && m.version_date) return false;
+    if (scopeFilter !== 'all' && scopeFilter !== '__mixed__' && scopeFilter !== '__undated__' && groupKey !== scopeFilter) return false;
+    if (viewFilter && !(m.view_counts && m.view_counts[viewFilter] > 0)) return false;
     var q = searchQuery;
-    var hay = (ver + ' ' + groupKey + ' ' + (m.version_date || '') + ' ' + Object.keys(m.view_counts || {}).join(' ') + ' ' + (m.reason || '')).toLowerCase();
-    var matchesSearch = (!q || hay.indexOf(q) !== -1);
+    if (q) {
+      var hay = (ver + ' ' + groupKey + ' ' + (m.version_date || '') + ' ' + Object.keys(m.view_counts || {}).join(' ') + ' ' + (m.reason || '') + ' ' + ((m.shared_tracks || []).join(' '))).toLowerCase();
+      if (hay.indexOf(q) === -1) return false;
+    }
+    return true;
+  }
+
+  function _buildRow(ver, groupKey, idx, total) {
+    var m = _itemMeta(groupKey, ver);
+    var selKey = _gvKey(groupKey, ver);
+    var matchesSearch = _rowMatchesFilters(ver, groupKey);
 
     var row = document.createElement('div');
-    row.className = 'org-row' + (selectedSet[ver] ? ' is-selected' : '');
+    row.className = 'org-row' + (selectedSet[selKey] ? ' is-selected' : '');
     if (!matchesSearch) row.hidden = true;
     row.setAttribute('draggable', 'true');
     row.setAttribute('data-ver', ver);
@@ -284,7 +382,7 @@
       });
     });
     row.addEventListener('dragover', function(e) {
-      if (!dragState || dragState.ver === ver) return;
+      if (!dragState || (dragState.ver === ver && dragState.fromGroup === groupKey)) return;
       e.preventDefault();
       var rect = row.getBoundingClientRect();
       var before = (e.clientY - rect.top) < (rect.height / 2);
@@ -295,7 +393,7 @@
       row.classList.remove('drop-before', 'drop-after');
     });
     row.addEventListener('drop', function(e) {
-      if (!dragState || dragState.ver === ver) return;
+      if (!dragState || (dragState.ver === ver && dragState.fromGroup === groupKey)) return;
       e.preventDefault();
       e.stopPropagation();
       var rect = row.getBoundingClientRect();
@@ -307,7 +405,7 @@
       var srcIdx = (dragState.fromGroup === groupKey) ? list.indexOf(dragState.ver) : -1;
       var insertAt = before ? targetIdx : targetIdx + 1;
       if (srcIdx !== -1 && srcIdx < insertAt) insertAt--;
-      if (_moveVersion(dragState.ver, groupKey, insertAt)) {
+      if (_moveVersion(dragState.ver, dragState.fromGroup, groupKey, insertAt)) {
         render();
       }
     });
@@ -326,11 +424,11 @@
     var cb = document.createElement('input');
     cb.type = 'checkbox';
     cb.className = 'org-row-cb';
-    cb.checked = !!selectedSet[ver];
+    cb.checked = !!selectedSet[selKey];
     cb.setAttribute('aria-label', '选择版本 ' + ver);
     cb.addEventListener('change', function() {
-      if (cb.checked) selectedSet[ver] = true;
-      else delete selectedSet[ver];
+      if (cb.checked) selectedSet[selKey] = {group: groupKey, ver: ver};
+      else delete selectedSet[selKey];
       row.classList.toggle('is-selected', cb.checked);
       updateBatchBar();
     });
@@ -380,8 +478,17 @@
     } else if (groupKey !== '__excluded__') {
       var pendTag = document.createElement('span');
       pendTag.className = 'tag tag-updated tag-sm';
-      pendTag.textContent = '未入版';
+      pendTag.textContent = '未纳入有效版';
       topLine.appendChild(pendTag);
+    }
+
+    if (m.is_mixed) {
+      var mixTag = document.createElement('span');
+      mixTag.className = 'tag tag-accent tag-sm';
+      var selCnt = (typeof m.selected_file_count === 'number') ? m.selected_file_count : (m.file_count || 0);
+      mixTag.textContent = '混装 · 本轨 ' + selCnt + '/' + (m.file_count || 0) + ' 文件';
+      mixTag.title = '同目录多 IP 混装交付，按文件归属拆轨（共用轨道：' + ((m.shared_tracks || []).join(' / ')) + '）';
+      topLine.appendChild(mixTag);
     }
 
     if (isChanged) {
@@ -392,15 +499,18 @@
     }
     main.appendChild(topLine);
 
-    // Sub-meta: date, mtime, views
+    // Sub-meta: date, mtime, views, shared tracks
     var sub = document.createElement('div');
     sub.className = 'org-row-sub num';
     var parts = [];
     parts.push(m.version_date ? ('目录日期 ' + m.version_date) : '无日期目录');
     if (m.registration_time) parts.push('登记 ' + m.registration_time.slice(0, 16).replace('T', ' '));
-    else if (m.directory_mtime) parts.push('mtime ' + m.directory_mtime.slice(0, 10));
+    else if (m.directory_mtime) parts.push('修改时间 ' + m.directory_mtime.slice(0, 10));
     var viewText = Object.keys(m.view_counts || {}).slice(0, 4).map(function(k) { return k + ' ' + m.view_counts[k]; }).join(' · ');
     parts.push((m.file_count || 0) + ' 文件' + (viewText ? ' (' + viewText + ')' : ''));
+    if (m.is_mixed && Array.isArray(m.shared_tracks) && m.shared_tracks.length > 1) {
+      parts.push('参与轨道 ' + m.shared_tracks.join(' / '));
+    }
     sub.textContent = parts.join(' · ');
     main.appendChild(sub);
 
@@ -421,7 +531,7 @@
           qBtn.setAttribute('translate', 'no');
           qBtn.textContent = '→ ' + candIp;
           qBtn.addEventListener('click', function() {
-            if (_moveVersion(ver, candIp)) render();
+            if (_moveVersion(ver, groupKey, candIp)) render();
           });
           rvMeta.appendChild(qBtn);
         });
@@ -435,22 +545,23 @@
     }
     row.appendChild(main);
 
-    // 3. Explicit Inline Controls (Track Select + Up/Down + Index Link)
+    // 3. Explicit Inline Controls (Track Select + Up/Down + Inspector)
     var actions = document.createElement('div');
     actions.className = 'org-row-actions';
 
     var sel = document.createElement('select');
     sel.className = 'ctrl-sm org-track-select';
     sel.setAttribute('aria-label', '调整版本 ' + ver + ' 的归属');
+    var inMultiDraft = isMulti && _findAllGroups(ver).filter(function(g) { return g !== '__review__' && g !== '__excluded__'; }).length > 1;
     _targetOptions().forEach(function(opt) {
       var o = document.createElement('option');
       o.value = opt.value;
-      o.textContent = opt.label;
+      o.textContent = (opt.value === '__review__' && inMultiDraft) ? '从本轨移出' : opt.label;
       if (opt.value === groupKey) o.selected = true;
       sel.appendChild(o);
     });
     sel.addEventListener('change', function() {
-      if (_moveVersion(ver, sel.value)) {
+      if (_moveVersion(ver, groupKey, sel.value)) {
         render();
       } else {
         sel.value = groupKey;
@@ -466,7 +577,7 @@
       upBtn.title = '上移一位';
       upBtn.textContent = '↑';
       upBtn.disabled = (idx === 0);
-      upBtn.addEventListener('click', function() { _stepVersion(ver, -1); });
+      upBtn.addEventListener('click', function() { _stepVersion(ver, groupKey, -1); });
       actions.appendChild(upBtn);
 
       var dnBtn = document.createElement('button');
@@ -476,16 +587,16 @@
       dnBtn.title = '下移一位';
       dnBtn.textContent = '↓';
       dnBtn.disabled = (idx === total - 1);
-      dnBtn.addEventListener('click', function() { _stepVersion(ver, 1); });
+      dnBtn.addEventListener('click', function() { _stepVersion(ver, groupKey, 1); });
       actions.appendChild(dnBtn);
     }
 
     var inspectBtn = document.createElement('button');
     inspectBtn.type = 'button';
-    inspectBtn.className = 'ghost btn-xs';
-    inspectBtn.textContent = (groupKey === '__review__') ? '看证据' : '文件';
-    inspectBtn.title = '原地预览该版本文件清单与冲突命中证据（不打断当前草稿）';
-    inspectBtn.addEventListener('click', function() { openInspector(ver); });
+    inspectBtn.className = 'ghost btn-xs org-inspect-btn';
+    inspectBtn.textContent = (groupKey === '__review__') ? '看证据' : (m.is_mixed ? '文件归属' : '文件');
+    inspectBtn.title = '原地预览该版本文件清单、轨道归属与检查覆盖（不打断当前草稿）';
+    inspectBtn.addEventListener('click', function() { openInspector(ver, groupKey); });
     actions.appendChild(inspectBtn);
 
     row.appendChild(actions);
@@ -511,7 +622,7 @@
       if (!dragState) return;
       e.preventDefault();
       card.classList.remove('drop-group-over');
-      if (_moveVersion(dragState.ver, gKey)) {
+      if (_moveVersion(dragState.ver, dragState.fromGroup, gKey)) {
         render();
       }
     });
@@ -531,7 +642,7 @@
 
     var cnt = document.createElement('span');
     cnt.className = 'chip num';
-    cnt.textContent = list.length + ' 版';
+    cnt.textContent = list.length + ' 个交付';
     left.appendChild(cnt);
 
     // Runtime track status badge (Policy A visibility!)
@@ -541,13 +652,13 @@
       var stTag = document.createElement('span');
       if (st.is_accepted) {
         stTag.className = 'tag tag-new tag-sm';
-        stTag.textContent = '已采纳 ' + st.accepted_revision + ' · 受保护';
+        stTag.textContent = '已签核 ' + st.accepted_revision + ' · 受保护';
       } else if (st.has_history) {
         stTag.className = 'tag tag-updated tag-sm';
-        stTag.textContent = '已建 ' + st.revision_count + ' 版 · 可归档重建';
+        stTag.textContent = '已建 ' + st.revision_count + ' 个有效版 · 可归档重建';
       } else {
         stTag.className = 'tag tag-inherited tag-sm';
-        stTag.textContent = '未建版';
+        stTag.textContent = '未建有效版';
       }
       left.appendChild(stTag);
     }
@@ -583,7 +694,7 @@
       return;
     }
     batchBar.hidden = false;
-    if (batchCountEl) batchCountEl.textContent = '已选 ' + picked.length + ' 个版本';
+    if (batchCountEl) batchCountEl.textContent = '已选 ' + picked.length + ' 个交付';
     if (batchTargetSel && batchTargetSel.options.length === 0) {
       _targetOptions().forEach(function(opt) {
         var o = document.createElement('option');
@@ -613,13 +724,13 @@
     if (draftImpactEl) {
       if (diff.protectedTracks.length > 0) {
         draftImpactEl.className = 'org-draft-impact impact-bad';
-        draftImpactEl.textContent = '受保护提醒：' + diff.protectedTracks.map(function(x) { return x.label + ' (已采纳 ' + x.rev + ')'; }).join('、') + ' 禁止归档重建；如需重算请先回退人工采纳。';
+        draftImpactEl.textContent = '受保护提醒：' + diff.protectedTracks.map(function(x) { return x.label + ' (已签核 ' + x.rev + ')'; }).join('、') + ' 禁止归档重建；如需重算请先执行签核回退。';
       } else if (diff.rebuildable.length > 0) {
         draftImpactEl.className = 'org-draft-impact impact-warn';
-        draftImpactEl.textContent = '触及已入版但未采纳轨道：' + diff.rebuildable.map(function(x) { return x.label; }).join('、') + '。可勾选右侧「归档重建」以按新顺序重算 L2/L3。';
+        draftImpactEl.textContent = '触及已建有效版但未签核轨道：' + diff.rebuildable.map(function(x) { return x.label; }).join('、') + '。可勾选下方「无损归档旧版并重建」以按新顺序重算有效版本与文件索引。';
       } else {
         draftImpactEl.className = 'org-draft-impact impact-ok';
-        draftImpactEl.textContent = '仅涉及未入版/新增归属项，保存后自动执行安全 L2 + L3 增量刷新。';
+        draftImpactEl.textContent = '仅涉及未纳入有效版或新增归属项，保存后自动安全增量更新有效版本与文件索引。';
       }
     }
 
@@ -627,7 +738,7 @@
       if (diff.rebuildable.length > 0) {
         rebuildWrapEl.hidden = false;
         if (rebuildLabelEl) {
-          rebuildLabelEl.textContent = '归档旧版并按新顺序重建 L2/L3（无损移入 archive/：' + diff.rebuildable.map(function(x) { return x.label; }).join('、') + '）';
+          rebuildLabelEl.textContent = '无损归档旧版并按新顺序重建有效版与索引（旧版保留在归档目录：' + diff.rebuildable.map(function(x) { return x.label; }).join('、') + '）';
         }
       } else {
         rebuildWrapEl.hidden = true;
@@ -661,7 +772,7 @@
       btn.textContent = '移动到 → ' + opt.label;
       btn.addEventListener('click', function() {
         closeContextMenu();
-        if (_moveVersion(ver, opt.value)) render();
+        if (_moveVersion(ver, groupKey, opt.value)) render();
       });
       ctxMenu.appendChild(btn);
     });
@@ -677,7 +788,7 @@
       up.setAttribute('role', 'menuitem');
       up.textContent = '上移一位 ↑';
       up.disabled = (idx === 0);
-      up.addEventListener('click', function() { closeContextMenu(); _stepVersion(ver, -1); });
+      up.addEventListener('click', function() { closeContextMenu(); _stepVersion(ver, groupKey, -1); });
       ctxMenu.appendChild(up);
 
       var dn = document.createElement('button');
@@ -686,7 +797,7 @@
       dn.setAttribute('role', 'menuitem');
       dn.textContent = '下移一位 ↓';
       dn.disabled = (idx === total - 1);
-      dn.addEventListener('click', function() { closeContextMenu(); _stepVersion(ver, 1); });
+      dn.addEventListener('click', function() { closeContextMenu(); _stepVersion(ver, groupKey, 1); });
       ctxMenu.appendChild(dn);
     }
 
@@ -698,8 +809,8 @@
     prevBtn.type = 'button';
     prevBtn.className = 'org-ctx-item';
     prevBtn.setAttribute('role', 'menuitem');
-    prevBtn.textContent = '原地预览文件与证据';
-    prevBtn.addEventListener('click', function() { closeContextMenu(); openInspector(ver); });
+    prevBtn.textContent = '原地预览文件归属与覆盖';
+    prevBtn.addEventListener('click', function() { closeContextMenu(); openInspector(ver, groupKey); });
     ctxMenu.appendChild(prevBtn);
 
     var link = document.createElement('a');
@@ -732,6 +843,7 @@
 
   var filesCacheLoaded = false;
   var filesCacheLoading = null;
+  var coverageCache = {};
 
   function _ensureFilesLoaded() {
     if (filesCacheLoaded) return Promise.resolve();
@@ -742,23 +854,25 @@
       .then(function(r) { return r.ok ? r.json() : null; })
       .then(function(d) {
         if (!d) return;
-        function _merge(list) {
+        function _merge(groupKey, list) {
           (list || []).forEach(function(item) {
-            if (item && item.version && metaByVer[item.version]) {
-              metaByVer[item.version].files_by_view = item.files_by_view || {};
-              metaByVer[item.version].files_truncated = item.files_truncated || 0;
-              if (item.evidence) metaByVer[item.version].evidence = item.evidence;
-              if (item.trace) metaByVer[item.version].trace = item.trace;
-            }
+            if (!item || !item.version) return;
+            [metaByVer[item.version], metaByGroupVer[_gvKey(groupKey, item.version)]].forEach(function(target) {
+              if (!target) return;
+              target.files_by_view = item.files_by_view || {};
+              target.files_truncated = item.files_truncated || 0;
+              if (item.evidence) target.evidence = item.evidence;
+              if (item.trace) target.trace = item.trace;
+            });
           });
         }
         if (d.mode === 'multi_track') {
-          Object.keys(d.tracks || {}).forEach(function(ip) { _merge(d.tracks[ip]); });
-          _merge(d.needs_review);
-          _merge(d.excluded);
+          Object.keys(d.tracks || {}).forEach(function(ip) { _merge(ip, d.tracks[ip]); });
+          _merge('__review__', d.needs_review);
+          _merge('__excluded__', d.excluded);
         } else {
-          _merge(d.order);
-          _merge(d.excluded);
+          _merge('__active__', d.order);
+          _merge('__excluded__', d.excluded);
         }
         filesCacheLoaded = true;
       })
@@ -767,21 +881,49 @@
     return filesCacheLoading;
   }
 
-  function openInspector(ver) {
+  function _fetchDeliveryCoverage(ver) {
+    if (coverageCache[ver] !== undefined) return Promise.resolve(coverageCache[ver]);
+    var url = '/api/v1/delivery/coverage?vendor=' + encodeURIComponent(initial.vendor) +
+      '&library=' + encodeURIComponent(initial.library) + '&version=' + encodeURIComponent(ver);
+    return fetch(url, {credentials: 'same-origin'})
+      .then(function(r) { return r.ok ? r.json() : null; })
+      .then(function(d) { coverageCache[ver] = d || null; return coverageCache[ver]; })
+      .catch(function() { coverageCache[ver] = null; return null; });
+  }
+
+  function _kindLabel(kind) {
+    if (kind === 'SHARED') return '多 IP 共用';
+    if (kind === 'MULTI_TRACK') return '多轨共用';
+    if (kind === 'IGNORED') return '已忽略';
+    if (kind === 'UNASSIGNED') return '未归类';
+    return '独占';
+  }
+
+  function _fileStatusLabel(st) {
+    if (st === 'PARSED') return '已解析';
+    if (st === 'NOT_CHECKED') return '未解析';
+    if (st === 'FAILED') return '解析失败';
+    return '未解析';
+  }
+
+  function openInspector(ver, groupKey) {
     if (!drawerEl || !drawerBody) return;
     activeInspectorVer = ver;
-    if (!filesCacheLoaded) {
+    var activeGroup = groupKey || _findGroup(ver) || '';
+    if (!filesCacheLoaded || coverageCache[ver] === undefined) {
       if (drawerTitle) drawerTitle.textContent = ver;
-      drawerBody.innerHTML = '<div class="muted text-xs">正在加载交付文件清单与命中依据…</div>';
+      drawerBody.innerHTML = '<div class="muted text-xs">正在加载交付文件归属与各轨检查覆盖…</div>';
       drawerEl.hidden = false;
       if (drawerBackdrop) drawerBackdrop.hidden = false;
-      _ensureFilesLoaded().then(function() {
-        if (activeInspectorVer === ver) openInspector(ver);
+      Promise.all([_ensureFilesLoaded(), _fetchDeliveryCoverage(ver)]).then(function() {
+        if (activeInspectorVer === ver) openInspector(ver, activeGroup);
       });
       return;
     }
-    var m = metaByVer[ver] || {version: ver, file_count: 0, view_counts: {}, files_by_view: {}};
-    var curGroup = _findGroup(ver) || '';
+    var m = _itemMeta(activeGroup, ver);
+    var allGroups = _findAllGroups(ver);
+    var curGroup = (activeGroup && allGroups.indexOf(activeGroup) !== -1) ? activeGroup : (allGroups[0] || '');
+    var cov = coverageCache[ver];
     if (drawerTitle) drawerTitle.textContent = ver;
     drawerBody.innerHTML = '';
 
@@ -792,8 +934,14 @@
     metaLine.className = 'toolbar-group';
     var gChip = document.createElement('span');
     gChip.className = 'chip chip-accent';
-    gChip.textContent = '当前草稿分组：' + _groupTitle(curGroup);
+    gChip.textContent = '当前草稿分组：' + (allGroups.length ? allGroups.map(_groupTitle).join(' · ') : '—');
     metaLine.appendChild(gChip);
+    if (cov && cov.is_mixed) {
+      var mxChip = document.createElement('span');
+      mxChip.className = 'tag tag-accent tag-sm';
+      mxChip.textContent = '文件级混装交付';
+      metaLine.appendChild(mxChip);
+    }
     if (m.version_date) {
       var dChip = document.createElement('span');
       dChip.className = 'chip num';
@@ -803,12 +951,31 @@
     metaCard.appendChild(metaLine);
 
     if (m.root) {
+      var pathWrap = document.createElement('div');
+      pathWrap.className = 'org-drawer-path-row';
       var pathRow = document.createElement('div');
       pathRow.className = 'org-drawer-path mono';
       pathRow.setAttribute('translate', 'no');
       pathRow.title = m.root;
       pathRow.textContent = m.root;
-      metaCard.appendChild(pathRow);
+      pathWrap.appendChild(pathRow);
+      var copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'ghost btn-xs org-drawer-copy-btn';
+      copyBtn.textContent = '复制路径';
+      copyBtn.title = '复制完整物理路径';
+      copyBtn.addEventListener('click', function() {
+        if (typeof window.copyPath === 'function') {
+          window.copyPath(copyBtn, m.root);
+        } else if (navigator && navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(m.root).then(function() {
+            copyBtn.textContent = '已复制';
+            setTimeout(function() { copyBtn.textContent = '复制路径'; }, 1400);
+          }).catch(function() {});
+        }
+      });
+      pathWrap.appendChild(copyBtn);
+      metaCard.appendChild(pathWrap);
     }
 
     var quickRow = document.createElement('div');
@@ -817,22 +984,219 @@
     qLabel.className = 'muted text-xs';
     qLabel.textContent = '快捷归入草稿：';
     quickRow.appendChild(qLabel);
+    var inMultiDrawer = isMulti && allGroups.filter(function(g) { return g !== '__review__' && g !== '__excluded__'; }).length > 1;
     _targetOptions().forEach(function(opt) {
       var b = document.createElement('button');
       b.type = 'button';
-      b.className = (opt.value === curGroup) ? 'btn-xs' : 'secondary btn-xs';
-      b.textContent = opt.label;
-      b.disabled = (opt.value === curGroup);
+      var isInTarget = allGroups.indexOf(opt.value) !== -1;
+      b.className = isInTarget ? 'ghost btn-xs org-drawer-btn-current' : 'secondary btn-xs';
+      b.textContent = isInTarget
+        ? ('✓ 已在 ' + opt.label)
+        : ((opt.value === '__review__' && inMultiDrawer && curGroup) ? ('从 ' + curGroup + ' 移出') : opt.label);
+      b.disabled = isInTarget;
       b.addEventListener('click', function() {
-        if (_moveVersion(ver, opt.value)) {
+        if (_moveVersion(ver, curGroup, opt.value)) {
           render();
-          openInspector(ver);
+          openInspector(ver, opt.value);
         }
       });
       quickRow.appendChild(b);
     });
     metaCard.appendChild(quickRow);
     drawerBody.appendChild(metaCard);
+
+    // 1.5 Delivery File-Level Coverage Summary (per-track & per-file breakdown)
+    if (cov && cov.summary) {
+      var covSec = document.createElement('div');
+      covSec.className = 'org-drawer-section';
+      var covHead = document.createElement('div');
+      covHead.className = 'org-drawer-sec-title num';
+      var s = cov.summary;
+      var sumParts = ['共 ' + s.total_files + ' 文件'];
+      if (s.exclusive_files) sumParts.push('独占 ' + s.exclusive_files);
+      if (s.shared_files) sumParts.push('多 IP 共用 ' + s.shared_files);
+      if (s.multi_track_files) sumParts.push('多轨共用 ' + s.multi_track_files);
+      if (s.ignored_files) sumParts.push('忽略 ' + s.ignored_files);
+      covHead.textContent = '文件归属与各轨检查覆盖（' + sumParts.join(' · ') + '）';
+      covSec.appendChild(covHead);
+
+      if (Array.isArray(cov.tracks) && cov.tracks.length && Array.isArray(cov.files) && cov.files.length) {
+        var covKindFilter = 'all';
+        var covTrackFilter = '';
+        var covFilterBar = document.createElement('div');
+        covFilterBar.className = 'org-drawer-filter-bar mt-xs';
+
+        var trRow = document.createElement('div');
+        trRow.className = 'org-drawer-filter-row';
+        var trAllBtn = document.createElement('button');
+        trAllBtn.type = 'button';
+        trAllBtn.className = 'filter-chip active';
+        trAllBtn.setAttribute('aria-pressed', 'true');
+        trAllBtn.innerHTML = '全部轨道 <span class="num">' + cov.files.length + '</span>';
+        trAllBtn.addEventListener('click', function() {
+          covTrackFilter = '';
+          syncCovControls();
+          renderCovFiles();
+        });
+        trRow.appendChild(trAllBtn);
+
+        var trBtns = [];
+        cov.tracks.forEach(function(t) {
+          var tName = t.business_ip || '单轨';
+          var revTxt = t.latest_revision_for_delivery || '未纳入有效版';
+          var chkTxt = t.checked ? (t.failed_checks > 0 ? ('失败 ' + t.failed_checks) : '已检') : '未检';
+          var btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'filter-chip';
+          btn.setAttribute('aria-pressed', 'false');
+          btn.setAttribute('translate', 'no');
+          btn.title = tName + ' · ' + revTxt + ' (' + chkTxt + ')';
+          btn.innerHTML = tName + ' <span class="num">' + t.file_count + ' · ' + chkTxt + '</span>';
+          btn.addEventListener('click', function() {
+            covTrackFilter = (covTrackFilter === tName) ? '' : tName;
+            syncCovControls();
+            renderCovFiles();
+          });
+          trBtns.push({name: tName, el: btn});
+          trRow.appendChild(btn);
+        });
+        covFilterBar.appendChild(trRow);
+
+        var kindCounts = {EXCLUSIVE: 0, SHARED: 0, MULTI_TRACK: 0, IGNORED: 0, UNASSIGNED: 0};
+        cov.files.forEach(function(cf) {
+          if (kindCounts[cf.assignment_kind] !== undefined) kindCounts[cf.assignment_kind]++;
+        });
+        var presentKinds = Object.keys(kindCounts).filter(function(k) { return kindCounts[k] > 0; });
+        var kindBtns = [];
+        if (presentKinds.length > 1) {
+          var kRow = document.createElement('div');
+          kRow.className = 'seg seg-compact';
+          kRow.setAttribute('role', 'group');
+          kRow.setAttribute('aria-label', '按归属类别筛选');
+          var kAll = document.createElement('button');
+          kAll.type = 'button';
+          kAll.className = 'active';
+          kAll.setAttribute('aria-pressed', 'true');
+          kAll.innerHTML = '全部归属 <span class="seg-cnt num">' + cov.files.length + '</span>';
+          kAll.addEventListener('click', function() { covKindFilter = 'all'; syncCovControls(); renderCovFiles(); });
+          kRow.appendChild(kAll);
+          kindBtns.push({kind: 'all', el: kAll});
+          presentKinds.forEach(function(k) {
+            var kb = document.createElement('button');
+            kb.type = 'button';
+            kb.setAttribute('aria-pressed', 'false');
+            kb.innerHTML = _kindLabel(k) + ' <span class="seg-cnt num">' + kindCounts[k] + '</span>';
+            kb.addEventListener('click', function() { covKindFilter = k; syncCovControls(); renderCovFiles(); });
+            kRow.appendChild(kb);
+            kindBtns.push({kind: k, el: kb});
+          });
+          covFilterBar.appendChild(kRow);
+        }
+        covSec.appendChild(covFilterBar);
+
+        var fCovWrap = document.createElement('div');
+        fCovWrap.className = 'org-cov-list mt-xs';
+        covSec.appendChild(fCovWrap);
+        var moreCov = document.createElement('div');
+        moreCov.className = 'muted text-xs mt-xs';
+        moreCov.hidden = true;
+        covSec.appendChild(moreCov);
+
+        function syncCovControls() {
+          trAllBtn.classList.toggle('active', !covTrackFilter);
+          trAllBtn.setAttribute('aria-pressed', !covTrackFilter ? 'true' : 'false');
+          trBtns.forEach(function(b) {
+            var on = covTrackFilter === b.name;
+            b.el.classList.toggle('active', on);
+            b.el.setAttribute('aria-pressed', on ? 'true' : 'false');
+          });
+          kindBtns.forEach(function(b) {
+            var on = covKindFilter === b.kind;
+            b.el.classList.toggle('active', on);
+            b.el.setAttribute('aria-pressed', on ? 'true' : 'false');
+          });
+        }
+
+        function renderCovFiles() {
+          fCovWrap.innerHTML = '';
+          var filtered = cov.files.filter(function(cf) {
+            if (covKindFilter !== 'all' && cf.assignment_kind !== covKindFilter) return false;
+            if (covTrackFilter) {
+              var hit = Array.isArray(cf.tracks) && cf.tracks.some(function(t) { return (t.business_ip || '单轨') === covTrackFilter; });
+              if (!hit) return false;
+            }
+            return true;
+          });
+          if (!filtered.length) {
+            var em = document.createElement('div');
+            em.className = 'muted text-xs';
+            em.textContent = '当前归属/轨道筛选下无匹配文件。';
+            fCovWrap.appendChild(em);
+            moreCov.hidden = true;
+            return;
+          }
+          filtered.slice(0, 80).forEach(function(cf) {
+            var item = document.createElement('div');
+            item.className = 'org-cov-item';
+
+            var top = document.createElement('div');
+            top.className = 'org-cov-item-head';
+            var kindTag = document.createElement('span');
+            kindTag.className = 'tag tag-sm ' + (
+              cf.assignment_kind === 'SHARED' ? 'tag-updated' :
+              (cf.assignment_kind === 'MULTI_TRACK' ? 'tag-accent' :
+              (cf.assignment_kind === 'IGNORED' ? 'tag-inherited' : 'tag-new'))
+            );
+            kindTag.textContent = _kindLabel(cf.assignment_kind);
+            top.appendChild(kindTag);
+
+            var fPath = document.createElement('span');
+            fPath.className = 'mono org-cov-path';
+            fPath.setAttribute('translate', 'no');
+            fPath.textContent = cf.view + ':' + cf.path;
+            top.appendChild(fPath);
+            item.appendChild(top);
+
+            if (Array.isArray(cf.tracks) && cf.tracks.length) {
+              var tracksBar = document.createElement('div');
+              tracksBar.className = 'org-cov-tracks';
+              cf.tracks.forEach(function(t) {
+                var pill = document.createElement('span');
+                pill.className = 'org-cov-track-pill mono';
+                pill.setAttribute('translate', 'no');
+                var n = t.business_ip || '单轨';
+                pill.textContent = n + ' · ' + (t.revision || '待纳入') + ' · ' + _fileStatusLabel(t.file_status);
+                tracksBar.appendChild(pill);
+              });
+              item.appendChild(tracksBar);
+            }
+            fCovWrap.appendChild(item);
+          });
+          if (filtered.length > 80) {
+            moreCov.textContent = '仅展示前 80 条文件覆盖记录（共 ' + filtered.length + ' 条）。';
+            moreCov.hidden = false;
+          } else {
+            moreCov.hidden = true;
+          }
+        }
+        renderCovFiles();
+      } else if (Array.isArray(cov.tracks) && cov.tracks.length) {
+        var trRowOnly = document.createElement('div');
+        trRowOnly.className = 'toolbar-group mt-xs';
+        cov.tracks.forEach(function(t) {
+          var chip = document.createElement('span');
+          chip.className = 'chip num';
+          chip.setAttribute('translate', 'no');
+          var tName = t.business_ip || '单轨';
+          var revTxt = t.latest_revision_for_delivery || '未纳入有效版';
+          var chkTxt = t.checked ? (t.failed_checks > 0 ? ('失败 ' + t.failed_checks) : '已检') : '未检';
+          chip.textContent = tName + ' · ' + t.file_count + ' 文件 · ' + revTxt + ' (' + chkTxt + ')';
+          trRowOnly.appendChild(chip);
+        });
+        covSec.appendChild(trRowOnly);
+      }
+      drawerBody.appendChild(covSec);
+    }
 
     // 2. Conflict / Auto-Trace Evidence Section
     if (m.reason || m.evidence || m.trace) {
@@ -910,12 +1274,58 @@
     fListWrap.className = 'org-drawer-files';
     var fbv = m.files_by_view || {};
     var viewKeys = Object.keys(fbv);
+    var drawerViewFilter = '';
+
+    var fViewBar = null;
+    var fViewBtns = [];
+    if (viewKeys.length > 1) {
+      fViewBar = document.createElement('div');
+      fViewBar.className = 'org-drawer-filter-row mb-xs';
+      var totalFilesLoaded = viewKeys.reduce(function(acc, vk) { return acc + (fbv[vk] || []).length; }, 0);
+      var vAllBtn = document.createElement('button');
+      vAllBtn.type = 'button';
+      vAllBtn.className = 'filter-chip active';
+      vAllBtn.setAttribute('aria-pressed', 'true');
+      vAllBtn.innerHTML = '全部 View <span class="num">' + totalFilesLoaded + '</span>';
+      vAllBtn.addEventListener('click', function() {
+        drawerViewFilter = '';
+        syncDrawerViewChips();
+        renderFiles(fSearch.value);
+      });
+      fViewBar.appendChild(vAllBtn);
+      fViewBtns.push({vk: '', el: vAllBtn});
+      viewKeys.forEach(function(vk) {
+        var vb = document.createElement('button');
+        vb.type = 'button';
+        vb.className = 'filter-chip';
+        vb.setAttribute('aria-pressed', 'false');
+        vb.setAttribute('translate', 'no');
+        vb.innerHTML = vk + ' <span class="num">' + (fbv[vk] || []).length + '</span>';
+        vb.addEventListener('click', function() {
+          drawerViewFilter = (drawerViewFilter === vk) ? '' : vk;
+          syncDrawerViewChips();
+          renderFiles(fSearch.value);
+        });
+        fViewBar.appendChild(vb);
+        fViewBtns.push({vk: vk, el: vb});
+      });
+      fileSec.insertBefore(fViewBar, fSearch);
+    }
+
+    function syncDrawerViewChips() {
+      fViewBtns.forEach(function(b) {
+        var on = drawerViewFilter === b.vk;
+        b.el.classList.toggle('active', on);
+        b.el.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+    }
 
     function renderFiles(qText) {
       fListWrap.innerHTML = '';
       var q = (qText || '').trim().toLowerCase();
       var shown = 0;
       viewKeys.forEach(function(vk) {
+        if (drawerViewFilter && vk !== drawerViewFilter) return;
         var matches = (fbv[vk] || []).filter(function(fp) {
           return !q || fp.toLowerCase().indexOf(q) !== -1 || vk.toLowerCase().indexOf(q) !== -1;
         });
@@ -943,7 +1353,7 @@
         empty.className = 'muted text-xs';
         empty.textContent = '没有匹配的文件。';
         fListWrap.appendChild(empty);
-      } else if (m.files_truncated > 0 && !q) {
+      } else if (m.files_truncated > 0 && !q && !drawerViewFilter) {
         var more = document.createElement('div');
         more.className = 'muted text-xs mt-xs';
         more.textContent = '另有 ' + m.files_truncated + ' 个文件未完全展开，可点击右上角「完整索引页」查看全部。';
@@ -973,18 +1383,212 @@
   });
   window.addEventListener('scroll', closeContextMenu, true);
 
+  function _resetOrgFilters() {
+    scopeFilter = 'all';
+    viewFilter = '';
+    searchQuery = '';
+    if (searchInp) searchInp.value = '';
+    render();
+  }
+
+  function _renderFilterBar() {
+    var allKeys = isMulti ? ['__review__'].concat(ipList, ['__excluded__']) : ['__active__', '__excluded__'];
+    var totalRows = 0;
+    var mixedCount = 0;
+    var undatedCount = 0;
+    var viewCountsAll = {};
+    var mixedSeen = {};
+
+    allKeys.forEach(function(k) {
+      (draftGroups[k] || []).forEach(function(ver) {
+        totalRows++;
+        var m = _itemMeta(k, ver);
+        if (isMulti && _isMixedVer(ver) && !mixedSeen[ver]) {
+          mixedSeen[ver] = true;
+          mixedCount++;
+        }
+        if (!isMulti && !m.version_date) undatedCount++;
+        Object.keys(m.view_counts || {}).forEach(function(vk) {
+          if (m.view_counts[vk] > 0) viewCountsAll[vk] = (viewCountsAll[vk] || 0) + 1;
+        });
+      });
+    });
+
+    // 1. Scope segmented controls
+    if (scopeSegEl) {
+      scopeSegEl.innerHTML = '';
+      var opts = [{val: 'all', label: '全部', count: totalRows}];
+      if (isMulti) {
+        var revCnt = (draftGroups.__review__ || []).length;
+        if (revCnt > 0 || scopeFilter === '__review__') {
+          opts.push({val: '__review__', label: '待复核', count: revCnt});
+        }
+        if (mixedCount > 0 || scopeFilter === '__mixed__') {
+          opts.push({val: '__mixed__', label: '混装交付', count: mixedCount});
+        }
+        if (ipList.length <= 5) {
+          ipList.forEach(function(ip) {
+            opts.push({val: ip, label: ip, count: (draftGroups[ip] || []).length, mono: true});
+          });
+        }
+        var exCnt = (draftGroups.__excluded__ || []).length;
+        if (exCnt > 0 || scopeFilter === '__excluded__') {
+          opts.push({val: '__excluded__', label: '已排除', count: exCnt});
+        }
+      } else {
+        opts.push({val: '__active__', label: '正常纳入', count: (draftGroups.__active__ || []).length});
+        if (undatedCount > 0 || scopeFilter === '__undated__') {
+          opts.push({val: '__undated__', label: '无日期', count: undatedCount});
+        }
+        var exCntS = (draftGroups.__excluded__ || []).length;
+        if (exCntS > 0 || scopeFilter === '__excluded__') {
+          opts.push({val: '__excluded__', label: '已排除', count: exCntS});
+        }
+      }
+
+      opts.forEach(function(o) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        var on = scopeFilter === o.val;
+        b.className = on ? 'active' : '';
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+        if (o.mono) b.setAttribute('translate', 'no');
+        b.innerHTML = o.label + ' <span class="seg-cnt num">' + o.count + '</span>';
+        b.addEventListener('click', function() {
+          scopeFilter = o.val;
+          render();
+        });
+        scopeSegEl.appendChild(b);
+      });
+
+      // If >5 tracks in multi-track mode, offer a compact track <select> right after the seg
+      var existingTrackSel = document.getElementById('org-track-select');
+      if (isMulti && ipList.length > 5) {
+        var tSel = existingTrackSel || document.createElement('select');
+        tSel.id = 'org-track-select';
+        tSel.className = 'ctrl-sm';
+        tSel.setAttribute('aria-label', '按业务 IP 轨道筛选');
+        tSel.innerHTML = '<option value="">全部轨道 (' + ipList.length + ')</option>';
+        ipList.forEach(function(ip) {
+          var opt = document.createElement('option');
+          opt.value = ip;
+          opt.textContent = ip + ' (' + (draftGroups[ip] || []).length + ')';
+          if (scopeFilter === ip) opt.selected = true;
+          tSel.appendChild(opt);
+        });
+        tSel.onchange = function() {
+          scopeFilter = tSel.value || 'all';
+          render();
+        };
+        if (!existingTrackSel && scopeSegEl.parentNode) {
+          scopeSegEl.parentNode.insertBefore(tSel, scopeSegEl.nextSibling);
+        }
+      } else if (existingTrackSel) {
+        existingTrackSel.remove();
+      }
+    }
+
+    // 2. View quick-filter chips (<=6 views as chips, >6 as select)
+    if (viewChipsEl) {
+      viewChipsEl.innerHTML = '';
+      var views = Object.keys(viewCountsAll).sort();
+      if (views.length > 1) {
+        if (views.length <= 6) {
+          var lbl = document.createElement('span');
+          lbl.className = 'filter-chip-label';
+          lbl.textContent = 'View:';
+          viewChipsEl.appendChild(lbl);
+          views.forEach(function(vk) {
+            var cb = document.createElement('button');
+            cb.type = 'button';
+            var on = viewFilter === vk;
+            cb.className = 'filter-chip' + (on ? ' active' : '');
+            cb.setAttribute('aria-pressed', on ? 'true' : 'false');
+            cb.setAttribute('translate', 'no');
+            cb.innerHTML = vk + ' <span class="num">' + viewCountsAll[vk] + '</span>';
+            cb.addEventListener('click', function() {
+              viewFilter = (viewFilter === vk) ? '' : vk;
+              render();
+            });
+            viewChipsEl.appendChild(cb);
+          });
+        } else {
+          var vSel = document.createElement('select');
+          vSel.className = 'ctrl-sm';
+          vSel.setAttribute('aria-label', '按 View 筛选');
+          vSel.innerHTML = '<option value="">全部 View (' + views.length + ')</option>';
+          views.forEach(function(vk) {
+            var opt = document.createElement('option');
+            opt.value = vk;
+            opt.textContent = vk + ' (' + viewCountsAll[vk] + ')';
+            if (viewFilter === vk) opt.selected = true;
+            vSel.appendChild(opt);
+          });
+          vSel.onchange = function() {
+            viewFilter = vSel.value || '';
+            render();
+          };
+          viewChipsEl.appendChild(vSel);
+        }
+      }
+    }
+  }
+
   function render() {
+    _renderFilterBar();
     boardEl.innerHTML = '';
     var keys = isMulti ? ['__review__'].concat(ipList, ['__excluded__']) : ['__active__', '__excluded__'];
+    var isFiltered = (scopeFilter !== 'all' || !!viewFilter || !!searchQuery);
+    var totalRows = 0;
+    var visibleRows = 0;
+
     keys.forEach(function(k) {
-      if (k === '__review__' && (draftGroups.__review__ || []).length === 0 && (savedGroups.__review__ || []).length === 0) {
+      var list = draftGroups[k] || [];
+      totalRows += list.length;
+      if (k === '__review__' && list.length === 0 && (savedGroups.__review__ || []).length === 0) {
         return;
       }
-      if (k === '__excluded__' && (draftGroups.__excluded__ || []).length === 0 && (savedGroups.__excluded__ || []).length === 0) {
-        // Still show compact dropzone if user drags, or show empty card so exclusion is discoverable
+      if (isFiltered) {
+        if (scopeFilter !== 'all' && scopeFilter !== '__mixed__' && scopeFilter !== '__undated__' && k !== scopeFilter) {
+          return;
+        }
+        var matchedInGroup = list.filter(function(ver) { return _rowMatchesFilters(ver, k); }).length;
+        if (matchedInGroup === 0 && scopeFilter !== k) {
+          return;
+        }
+        visibleRows += matchedInGroup;
+      } else {
+        visibleRows += list.length;
       }
       boardEl.appendChild(_buildGroupCard(k));
     });
+
+    if (isFiltered && visibleRows === 0) {
+      var emptyBox = document.createElement('div');
+      emptyBox.className = 'empty-state';
+      var p = document.createElement('p');
+      p.className = 'empty-state-title';
+      p.textContent = '当前筛选条件下没有匹配的交付版本';
+      emptyBox.appendChild(p);
+      var act = document.createElement('div');
+      act.className = 'empty-state-action';
+      var rb = document.createElement('button');
+      rb.type = 'button';
+      rb.className = 'secondary btn-xs';
+      rb.textContent = '重置筛选';
+      rb.addEventListener('click', _resetOrgFilters);
+      act.appendChild(rb);
+      emptyBox.appendChild(act);
+      boardEl.appendChild(emptyBox);
+    }
+
+    if (filterCountEl) {
+      filterCountEl.textContent = isFiltered ? ('显示 ' + visibleRows + ' / ' + totalRows + ' 项') : ('共 ' + totalRows + ' 项');
+    }
+    if (filterResetBtn) {
+      filterResetBtn.hidden = !isFiltered;
+    }
+
     updateBatchBar();
     updateDraftBar();
   }
@@ -997,6 +1601,9 @@
       render();
     });
   }
+  if (filterResetBtn) {
+    filterResetBtn.addEventListener('click', _resetOrgFilters);
+  }
 
   var batchApplyBtn = document.getElementById('org-batch-apply');
   if (batchApplyBtn) {
@@ -1004,8 +1611,9 @@
       var target = batchTargetSel ? batchTargetSel.value : '';
       if (!target) return;
       var moved = 0;
-      Object.keys(selectedSet).forEach(function(ver) {
-        if (_moveVersion(ver, target)) moved++;
+      Object.keys(selectedSet).forEach(function(sk) {
+        var entry = selectedSet[sk];
+        if (entry && _moveVersion(entry.ver, entry.group, target)) moved++;
       });
       selectedSet = {};
       if (moved > 0) showToast('已将 ' + moved + ' 个版本移入草稿「' + _groupTitle(target) + '」。', 'ok');
@@ -1057,7 +1665,7 @@
 
       applyBtn.disabled = true;
       var origLabel = applyBtn.textContent;
-      applyBtn.textContent = '正在保存并刷新 L2/L3…';
+      applyBtn.textContent = '正在保存并更新有效版与索引…';
 
       fetch('/api/v1/organizer/apply', {
         method: 'POST',
@@ -1077,7 +1685,7 @@
             return;
           }
           var archCount = (res.data && res.data.archived_tracks) ? res.data.archived_tracks.length : 0;
-          var msg = '已保存编排并完成 L2/L3 刷新' + (archCount ? ('（已无损归档重建 ' + archCount + ' 条轨道）') : '') + '，正在更新视图…';
+          var msg = '已保存交付顺序与分组并完成有效版本与索引更新' + (archCount ? ('（已无损归档重建 ' + archCount + ' 条轨道）') : '') + '，正在更新视图…';
           showToast(msg, 'ok');
           setTimeout(function() {
             window.location.hash = '#deliveries';

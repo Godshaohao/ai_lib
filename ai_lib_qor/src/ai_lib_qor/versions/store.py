@@ -29,6 +29,8 @@ from pathlib import Path
 
 from jsonschema import Draft202012Validator
 
+from .fast_validate import FAST_VALIDATORS
+
 SCHEMAS = Path(__file__).resolve().parents[3] / 'schemas'
 _LOCK_STACK = threading.local()
 _READ_CACHE_LOCK = threading.Lock()
@@ -80,6 +82,9 @@ def _compiled_validator(schema_path_str: str, mtime_ns: int, size: int) -> Draft
 
 
 def validate(data, name):
+    fast_fn = FAST_VALIDATORS.get(name)
+    if fast_fn is not None and fast_fn(data):
+        return
     schema_path_str, mtime_ns, size = _schema_stamp(name)
     validator = _compiled_validator(schema_path_str, mtime_ns, size)
     errors = sorted(validator.iter_errors(data), key=lambda e: str(list(e.absolute_path)))

@@ -109,6 +109,47 @@
           },
           "note": {
             "type": "string"
+          },
+          "logical_key": {
+            "type": "string",
+            "minLength": 1
+          },
+          "relocated_from": {
+            "type": ["string", "null"]
+          },
+          "baseline_version": {
+            "type": ["string", "null"]
+          },
+          "identity_state": {
+            "enum": [
+              "INITIAL",
+              "UNCHANGED",
+              "QUICK_MATCH",
+              "RELOCATED_UNCHANGED",
+              "RELOCATED_QUICK_MATCH",
+              "MODIFIED",
+              "TRULY_NEW",
+              "UNPAIRED_AMBIGUOUS"
+            ]
+          },
+          "fingerprint_level": {
+            "type": ["string", "null"]
+          },
+          "delivery_origin": {
+            "enum": [
+              "INITIAL_REV",
+              "INHERITED",
+              "DELIVERED_NEW",
+              "DELIVERED_UPDATED"
+            ]
+          },
+          "not_checked_reason": {
+            "enum": [
+              "SKIPPED_VIEW",
+              "LIBERTY_SAMPLED_OUT",
+              "NON_PARSEABLE",
+              null
+            ]
           }
         },
         "additionalProperties": false
@@ -208,6 +249,10 @@
             "type": "string",
             "minLength": 1
           },
+          "baseline_path": {
+            "type": "string",
+            "minLength": 1
+          },
           "baseline_version": {
             "type": "string",
             "minLength": 1
@@ -253,6 +298,10 @@
             "minLength": 1
           },
           "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "baseline_path": {
             "type": "string",
             "minLength": 1
           },
@@ -356,6 +405,10 @@
             "pattern": "^[A-Z][A-Z0-9_]{1,31}$"
           },
           "path": {
+            "type": "string",
+            "minLength": 1
+          },
+          "baseline_path": {
             "type": "string",
             "minLength": 1
           },
@@ -490,6 +543,14 @@
             },
             "fallback_used": {
               "type": "boolean"
+            },
+            "lef_context_covered": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "lef_context_total": {
+              "type": "integer",
+              "minimum": 0
             }
           },
           "required": [
@@ -506,6 +567,12 @@
             "type": "string",
             "minLength": 1
           }
+        },
+        "view_pairing_digest": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "additionalProperties": false
@@ -543,6 +610,12 @@
             "type": "string",
             "minLength": 1
           }
+        },
+        "partition_digest": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -551,6 +624,27 @@
         "nl_observed_cutoff"
       ],
       "additionalProperties": false
+    },
+    "identity_summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "initial_count": {"type": "integer", "minimum": 0},
+        "unchanged_count": {"type": "integer", "minimum": 0},
+        "quick_match_count": {"type": "integer", "minimum": 0},
+        "relocated_unchanged_count": {"type": "integer", "minimum": 0},
+        "relocated_quick_match_count": {"type": "integer", "minimum": 0},
+        "modified_count": {"type": "integer", "minimum": 0},
+        "truly_new_count": {"type": "integer", "minimum": 0},
+        "ambiguous_count": {"type": "integer", "minimum": 0},
+        "relocated_total": {"type": "integer", "minimum": 0},
+        "this_drop_count": {"type": "integer", "minimum": 0},
+        "inherited_count": {"type": "integer", "minimum": 0},
+        "delivered_unchanged_count": {"type": "integer", "minimum": 0},
+        "bytes_read": {"type": "integer", "minimum": 0},
+        "cache_hits": {"type": "integer", "minimum": 0},
+        "elapsed_ms": {"type": "integer", "minimum": 0}
+      }
     }
   },
   "additionalProperties": false

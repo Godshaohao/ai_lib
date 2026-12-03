@@ -10,6 +10,22 @@
     "track_id": {"type":"string", "minLength":1},
     "revision": {"type":"string", "pattern":"^rev_[0-9]{4,}$"},
     "created_at": {"type":"string", "minLength":1},
-    "views": {"type":"object", "additionalProperties":{"type":"object", "additionalProperties":{"type":"array", "uniqueItems":true, "items":{"type":"string", "minLength":1}}}}
+    "views": {"type":"object", "additionalProperties":{"type":"object", "additionalProperties":{"type":"array", "uniqueItems":true, "items":{"type":"string", "minLength":1}}}},
+    "relocations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["view", "logical_key", "from_version", "from_path", "to_version", "to_path"],
+        "properties": {
+          "view": {"type": "string", "minLength": 1},
+          "logical_key": {"type": "string", "minLength": 1},
+          "from_version": {"type": "string", "minLength": 1},
+          "from_path": {"type": "string", "minLength": 1},
+          "to_version": {"type": "string", "minLength": 1},
+          "to_path": {"type": "string", "minLength": 1}
+        }
+      }
+    }
   }
 }

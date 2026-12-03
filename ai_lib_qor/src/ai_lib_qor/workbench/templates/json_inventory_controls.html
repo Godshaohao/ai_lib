@@ -1,23 +1,30 @@
 {% macro filters(inv, endpoint, anchor, scope={}, libraries=none) %}
 {% set _has_filter = (inv.query.json_layer or inv.query.json_status or inv.query.json_scope or inv.query.json_q or (inv.query.json_sort and inv.query.json_sort != 'priority')) %}
+{% set _base = dict(scope, json_scope=inv.query.json_scope, json_q=inv.query.json_q, json_sort=inv.query.json_sort) %}
 <form class="toolbar toolbar-surface" method="get" action="{{ url_for(endpoint, _anchor=anchor) }}" data-auto-filter="1">
   {% for key, value in scope.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+  <input type="hidden" name="json_layer" value="{{ inv.query.json_layer }}">
+  <input type="hidden" name="json_status" value="{{ inv.query.json_status }}">
   <div class="toolbar-group">
-    <select name="json_layer" class="ctrl-sm" aria-label="按层级筛选 JSON">
-      <option value="">全部层级</option>
-      {% for value, label in [('L1', 'L1 来源'), ('L2', 'L2 版本'), ('L3', 'L3 索引'), ('WORKSPACE', '工作区')] if value != 'WORKSPACE' or libraries is not none %}
-        <option value="{{ value }}" {% if inv.query.json_layer == value %}selected{% endif %}>{{ label }}</option>
+    <div class="seg" role="group" aria-label="按归档类别筛选">
+      <a class="{{ 'active' if not inv.query.json_layer else '' }}" href="{{ url_for(endpoint, _anchor=anchor, json_layer='', json_status=inv.query.json_status, **_base) }}">全部 <span class="seg-cnt num">{{ inv.counts.total }}</span></a>
+      {% for value, label in [('L1', '来源归档'), ('L2', '合成有效版本'), ('L3', '文件索引'), ('WORKSPACE', '工作区')] if value != 'WORKSPACE' or libraries is not none %}
+        {% set _cnt = inv.counts.get(value, 0) %}
+        <a class="{{ 'active' if inv.query.json_layer == value else '' }}" href="{{ url_for(endpoint, _anchor=anchor, json_layer=('' if inv.query.json_layer == value else value), json_status=inv.query.json_status, **_base) }}">{{ label }} <span class="seg-cnt num">{{ _cnt }}</span></a>
       {% endfor %}
-    </select>
-    <select name="json_status" class="ctrl-sm" aria-label="按同步状态筛选">
-      <option value="">全部状态</option>
-      {% for value, label in [('updated', '本轮新增 / 更新'), ('issue', '需处理'), ('unchanged', '已归档 / 一致')] %}
-        <option value="{{ value }}" {% if inv.query.json_status == value %}selected{% endif %}>{{ label }}</option>
+    </div>
+    <div class="seg" role="group" aria-label="按同步状态筛选">
+      <a class="{{ 'active' if not inv.query.json_status else '' }}" href="{{ url_for(endpoint, _anchor=anchor, json_layer=inv.query.json_layer, json_status='', **_base) }}">全部状态</a>
+      {% for value, label in [('updated', '本轮更新'), ('issue', '待更新 / 缺失'), ('unchanged', '已归档')] %}
+        {% set _scnt = inv.counts.get(value, 0) %}
+        <a class="{{ 'active' if inv.query.json_status == value else '' }}" href="{{ url_for(endpoint, _anchor=anchor, json_layer=inv.query.json_layer, json_status=('' if inv.query.json_status == value else value), **_base) }}">{{ label }} <span class="seg-cnt num">{{ _scnt }}</span></a>
       {% endfor %}
-    </select>
+    </div>
+  </div>
+  <div class="toolbar-group">
     {% if libraries is not none %}
-    <select name="json_scope" class="ctrl-sm" aria-label="按来源库筛选 JSON">
-      <option value="">全部来源库</option>
+    <select name="json_scope" class="ctrl-sm" aria-label="按 IP 库筛选归档文件">
+      <option value="">全部 IP 库</option>
       <option value="工作区全局" {% if inv.query.json_scope == '工作区全局' %}selected{% endif %}>工作区全局</option>
       {% for row in libraries %}
         {% set value = row.vendor ~ '/' ~ row.library %}
@@ -30,8 +37,6 @@
         <option value="{{ value }}" {% if inv.query.json_sort == value %}selected{% endif %}>{{ label }}</option>
       {% endfor %}
     </select>
-  </div>
-  <div class="toolbar-group">
     <div class="search-wrap">
       <svg class="ico ico-sm search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
       <input type="search" name="json_q" value="{{ inv.query.json_q }}" class="search-input ctrl-sm" aria-label="搜索 JSON" placeholder="搜索文件名或库名…" autocomplete="off" spellcheck="false">

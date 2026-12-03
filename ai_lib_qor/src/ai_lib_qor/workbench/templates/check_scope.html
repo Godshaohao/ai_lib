@@ -6,167 +6,229 @@
   <input type="hidden" name="update_timeline" value="1">
 {% endmacro %}
 {% set latest_rev = index.revisions[-1] if index and index.revisions else revision %}
-<section class="card check-console-card" id="check-scope" aria-labelledby="check-scope-title"
+{% set cps = check_policy_summary %}
+{% set cpv = cps.corner_preview if cps else none %}
+<section class="card check-console-card check-console-compact" id="check-scope" aria-label="检查控制台"
          data-library-check-key="check:{{ vendor }}/{{ library }}"
          data-revisions='{{ index.revisions|tojson }}'>
-  <div class="card-head">
-    <div>
-      <h2 id="check-scope-title">检查控制台{% if business_ip %} · <span translate="no">{{ business_ip }}</span>{% endif %}</h2>
-      <p>
-        当前对象：{% if business_ip %}业务 IP <strong translate="no">{{ business_ip }}</strong>{% else %}来源库 <strong translate="no">{{ library }}</strong>{% endif %} · 共 <strong class="num">{{ index.revisions|length }}</strong> 个有效版本
-      </p>
-    </div>
-    <div class="toolbar-group">
-      <span class="chip">Liberty {{ '已跳过解析' if liberty_preview.skipped_by_view_policy else ('已抽样' if liberty_preview.applied else '全量选择') }}</span>
-      {% if liberty_preview.skipped_views %}
-        <span class="chip" title="跳过正文解析的视图">跳过：{{ liberty_preview.skipped_views|join('/') }}</span>
-      {% endif %}
-      <button type="button" class="secondary btn-xs" onclick="openLibraryConfigDrawer({{ vendor|tojson|forceescape }},{{ library|tojson|forceescape }},'liberty')">调整 Liberty 选择</button>
-    </div>
-  </div>
   <div class="card-body">
-    <div class="check-console-grid">
-      <!-- 操作区 1：一键检查最新有效版 + 指定版本一键跑 -->
-      <div class="check-console-pane">
-        <div class="check-console-pane-head">
-          <strong>1. 单版本检查</strong>
-          <form class="inline-form" method="post" action="{{ url_for('check') }}" data-async-url="{{ url_for('api_job_check') }}">
-            {{ scope_base_fields() }}
-            <input type="hidden" name="revision" value="{{ latest_rev }}">
-            <input type="hidden" name="baseline" value="__prev_file__">
-            <input type="hidden" name="lazy_excel" value="0">
-            <button type="submit" class="ghost btn-xs" id="check-latest-quick-btn" title="按文件上一交付对比">查最新版 {{ latest_rev }}</button>
-          </form>
-        </div>
-        <form id="single-diff-check-form" class="check-console-form" method="post" action="{{ url_for('check') }}" data-async-url="{{ url_for('api_job_check') }}">
-          {{ scope_base_fields() }}
-          <input type="hidden" name="lazy_excel" value="0">
-          <div class="check-console-fields">
-            <label class="field-inline">
-              <span class="text-xs muted">指定有效版本</span>
-              <select id="check-target-rev" name="revision" class="ctrl-sm" aria-label="检查目标有效版本">
-                {% for rev in index.revisions|reverse %}
-                {% set rm = (rev_meta or {}).get(rev) %}
-                <option value="{{ rev }}" {% if rev == revision %}selected{% endif %}>
-                  {{ rm.label if rm else rev }}{% if rev == latest_rev %} [最新]{% endif %}
-                </option>
-                {% endfor %}
-              </select>
-            </label>
-            <label class="field-inline">
-              <span class="text-xs muted">对比方式</span>
-              <select id="check-baseline-rev" name="baseline" class="ctrl-sm" aria-label="检查对比方式">
-                <option value="__prev_file__" {% if check_baseline_param == '__prev_file__' %}selected{% endif %}>按文件上一时间版本（推荐）</option>
-                <option value="__none__" {% if check_baseline_param == '__none__' %}selected{% endif %}>不做对比（仅静态核验）</option>
-                {% for rev in index.revisions %}
-                {% if loop.index0 < rev_idx %}
-                {% set rm = (rev_meta or {}).get(rev) %}
-                <option value="{{ rev }}" {% if check_baseline_param == rev %}selected{% endif %}>
-                  里程碑对比 {{ rm.short if rm else rev }}{% if rev == prev_rev %}（上一版）{% endif %}
-                </option>
-                {% endif %}
-                {% endfor %}
-              </select>
-            </label>
-            <button type="submit" id="check-single-submit-btn" class="btn-sm">检查当前版本</button>
-          </div>
-          <p id="check-mode-hint" class="text-xs muted mt-xs">
-            {% if check_baseline_param == '__prev_file__' %}
-              在当前{{ ' IP 轨道' if business_ip else '库' }}内逐文件对比各自的上一交付。首个有效版也可使用折叠的早期交付作对照。
-            {% elif check_baseline_param == '__none__' %}
-              核验当前版本的文件清单与结构，无跨版本对比。
-            {% else %}
-              将当前版本与有效版本 <strong class="mono" translate="no">{{ check_baseline_param }}</strong> 对比，并执行当前版静态核验。
+    <!-- 紧凑单行执行栏：选版本 + 选基线 + 主动作 + 批量核查 + 导出脚本 + 策略抽屉 -->
+    <div class="check-console-bar">
+      <form id="single-diff-check-form" class="check-console-bar-main" method="post" action="{{ url_for('check') }}" data-async-url="{{ url_for('api_job_check') }}">
+        {{ scope_base_fields() }}
+        <input type="hidden" name="lazy_excel" value="0">
+        <label class="field-inline field-rev">
+          <span class="text-xs muted">交付 / 版本</span>
+          <select id="check-target-rev" name="revision" class="ctrl-sm" aria-label="检查目标合成有效版本">
+            {% for rev in index.revisions|reverse %}
+            {% set rm = (rev_meta or {}).get(rev) %}
+            <option value="{{ rev }}" {% if rev == revision %}selected{% endif %}>
+              {% if rm and rm.source_version %}{{ rm.source_version }} ({{ rev }}){% else %}{{ rev }}{% endif %}{% if rev == latest_rev %} [最新]{% endif %}
+            </option>
+            {% endfor %}
+          </select>
+        </label>
+        <label class="field-inline field-base">
+          <span class="text-xs muted">检查模式</span>
+          <select id="check-baseline-rev" name="baseline" class="ctrl-sm" aria-label="检查对比方式" title="逐文件对比各自的上一交付，或切换为仅单版自检 / 指定里程碑对比">
+            <option value="__prev_file__" {% if check_baseline_param == '__prev_file__' %}selected{% endif %}>按文件上一交付对比（推荐）</option>
+            <option value="__none__" {% if check_baseline_param == '__none__' %}selected{% endif %}>仅单版自检（不对比）</option>
+            {% for rev in index.revisions %}
+            {% if loop.index0 < rev_idx %}
+            {% set rm = (rev_meta or {}).get(rev) %}
+            <option value="{{ rev }}" {% if check_baseline_param == rev %}selected{% endif %}>
+              对比 {% if rm and rm.source_version %}{{ rm.source_version }} ({{ rev }}){% else %}{{ rev }}{% endif %}{% if rev == prev_rev %} · 上版{% endif %}
+            </option>
             {% endif %}
-          </p>
-        </form>
-      </div>
+            {% endfor %}
+          </select>
+        </label>
+        <button type="submit" id="check-single-submit-btn" class="btn-sm">检查当前有效版</button>
+      </form>
 
-      <!-- 操作区 2：两份 Excel 下载 & 当前 IP 演进时间线 / 全部版本核查 -->
-      <div class="check-console-pane">
-        <div class="check-console-pane-head">
-          <strong>2. {{ '当前 IP 整体检查' if business_ip else '本库整体检查' }}</strong>
-          {% if timeline_model %}
-            <span class="tag tag-new tag-sm">时间线 {{ timeline_model.columns|length }} 列</span>
-          {% endif %}
-        </div>
-        <div class="toolbar-group mt-xs">
-          <form class="inline-form" method="post" action="{{ url_for('check') }}" data-async-url="{{ url_for('api_job_check') }}"
-                data-confirm-title="检查全部有效版本"
-                data-confirm="将按顺序重跑当前{{ '业务 IP' if business_ip else '库' }}的 {{ index.revisions|length }} 个有效版本。首版仅静态核验，其余以上一有效版本为基线。"
-                data-confirm-label="开始核查全部版本" data-confirm-tone="primary">
-            {{ scope_base_fields() }}
-            <input type="hidden" name="revision" value="{{ revision }}">
-            <input type="hidden" name="kind" value="all">
-            <input type="hidden" name="rerun" value="1">
-            <input type="hidden" name="lazy_excel" value="1">
-            <button type="submit" class="secondary btn-sm">{{ '检查此 IP 的全部版本' if business_ip else '检查此库的全部版本' }}</button>
-          </form>
-          <button type="button" class="secondary btn-sm" onclick="switchCheckSubTab('overall', true, true)">查看时间线</button>
-          <details class="action-menu">
-            <summary class="btn ghost btn-sm">导出与更多 ▾</summary>
-            <div class="action-menu-pop">
-              {% if active_check_view and active_check_view.excel_name %}
-              <a class="action-menu-item" href="{{ url_for('artifact',vendor=vendor,library=library,name=active_check_view.excel_name) }}">下载本版明细 Excel</a>
-              {% endif %}
-              {% if timeline_excel_name %}
-              <a class="action-menu-item" href="{{ url_for('artifact',vendor=vendor,library=library,name=timeline_excel_name) }}">下载演进时间线 Excel</a>
-              {% endif %}
-              {% if revision %}
-              <a class="action-menu-item" href="{{ url_for('api_script_export', vendor=vendor, library=library, revision=revision, ip=business_ip, template='pt_check', download=1) }}">导出 PT (.csh)</a>
-              <a class="action-menu-item" href="{{ url_for('api_script_export', vendor=vendor, library=library, revision=revision, ip=business_ip, template='innovus_check', download=1) }}">导出 Innovus (.csh)</a>
-              {% endif %}
-              <form method="post" action="{{ url_for('check') }}">
-                {{ scope_base_fields() }}
-                <input type="hidden" name="revision" value="{{ revision }}">
-                <input type="hidden" name="kind" value="all">
-                <input type="hidden" name="lazy_excel" value="1">
-                <button type="submit" class="action-menu-item">仅汇总已有检查结果</button>
-              </form>
-            </div>
-          </details>
-        </div>
-        <p class="text-xs muted mt-xs">全部重跑时首版静态核验，其余以上一有效版为基线；可在「导出与更多」下载 Excel 明细与 PT / Innovus 检查脚本。</p>
+      <div class="check-console-bar-actions">
+        {% if cpv and cpv.status in ('MISSING', 'ERROR', 'UNMAPPED') %}
+        <button type="button" class="pill-btn {{ 'pill-bad' if cpv.status in ('MISSING','ERROR') else 'pill-warn' }}"
+                onclick="openCornerScopePreview()"
+                title="查看 .lib Corner 验收预检与配置说明">
+          {% if cpv.status == 'MISSING' %}Corner 缺 {{ cpv.missing_corners|length }} 项
+          {% elif cpv.status == 'UNMAPPED' %}Corner 未映射
+          {% else %}Corner 表错误{% endif %}
+        </button>
+        {% endif %}
+        {% if liberty_preview.skipped_by_view_policy or liberty_preview.applied or liberty_preview.skipped_views %}
+        <span class="pill-btn pill-warn" title="当前存在筛选解析或跳过解析策略，点击下方预览查看范围">
+          {% if liberty_preview.skipped_by_view_policy %}Liberty 已跳过{% elif liberty_preview.applied %}Liberty 筛选 {{ liberty_preview.selected_count }}/{{ liberty_preview.member_count }}{% else %}跳过 {{ liberty_preview.skipped_views|join('/') }}{% endif %}
+        </span>
+        {% endif %}
+        <details class="action-menu" id="batch-check-menu">
+          <summary class="btn secondary btn-sm">批量检查 ▾</summary>
+          <div class="action-menu-pop">
+            <form method="post" action="{{ url_for('check') }}" data-async-url="{{ url_for('api_job_check') }}">
+              {{ scope_base_fields() }}
+              <input type="hidden" name="revision" value="{{ revision }}">
+              <input type="hidden" name="kind" value="all">
+              <input type="hidden" name="lazy_excel" value="1">
+              <button type="submit" class="action-menu-item">增量补检并汇总（跳过已检版本）</button>
+            </form>
+            <form method="post" action="{{ url_for('check') }}" data-async-url="{{ url_for('api_job_check') }}"
+                  data-confirm-title="重检全部合成有效版本"
+                  data-confirm="将按顺序重跑当前{{ '业务 IP' if business_ip else '库' }}的 {{ index.revisions|length }} 个合成有效版本。首版仅单版自检，其余以上一合成有效版本为基线。"
+                  data-confirm-label="开始重检全部版本" data-confirm-tone="primary">
+              {{ scope_base_fields() }}
+              <input type="hidden" name="revision" value="{{ revision }}">
+              <input type="hidden" name="kind" value="all">
+              <input type="hidden" name="rerun" value="1">
+              <input type="hidden" name="lazy_excel" value="1">
+              <button type="submit" class="action-menu-item">{{ '检查此 IP 的全部有效版' if business_ip else '检查此库的全部有效版' }}</button>
+            </form>
+            <form method="post" action="{{ url_for('check') }}" data-async-url="{{ url_for('api_job_check') }}">
+              {{ scope_base_fields() }}
+              <input type="hidden" name="revision" value="{{ latest_rev }}">
+              <input type="hidden" name="baseline" value="__prev_file__">
+              <input type="hidden" name="lazy_excel" value="0">
+              <button type="submit" class="action-menu-item" id="check-latest-quick-btn">检查最新版 {{ latest_rev }}</button>
+            </form>
+            {% if track_info and track_info.is_multi_track %}
+            <div class="action-menu-sep" role="separator"></div>
+            <form method="post" action="{{ url_for('api_job_check') }}" data-async-url="{{ url_for('api_job_check') }}"
+                  data-confirm-title="批量检查全库待检 IP"
+                  data-confirm="将自动跳过已检查且规则未变更的业务 IP，仅检查本库待检业务 IP 的最新合成有效版本。"
+                  data-confirm-label="开始检查" data-confirm-tone="primary">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <input type="hidden" name="vendor" value="{{ vendor }}">
+              <input type="hidden" name="library" value="{{ library }}">
+              <input type="hidden" name="kind" value="pending">
+              <input type="hidden" name="include_outdated" value="1">
+              <input type="hidden" name="lazy_excel" value="1">
+              <button type="submit" class="action-menu-item">批量检查全库待检 IP</button>
+            </form>
+            {% endif %}
+          </div>
+        </details>
+
+        {% if revision %}
+        <details class="action-menu" id="script-export-menu">
+          <summary class="btn ghost btn-sm">导出脚本 ▾</summary>
+          <div class="action-menu-pop">
+            <button type="button" class="action-menu-item action-menu-item-strong" onclick="openScriptExportModal('pt_check')">选择 .db / .lef 导出 (.csh)…</button>
+            <div class="action-menu-sep" role="separator"></div>
+            <a class="action-menu-item" href="{{ url_for('api_script_export', vendor=vendor, library=library, revision=revision, ip=business_ip, template='pt_check', download=1) }}">导出 PT (.csh)</a>
+            <a class="action-menu-item" href="{{ url_for('api_script_export', vendor=vendor, library=library, revision=revision, ip=business_ip, template='innovus_check', download=1) }}">导出 Innovus (.csh)</a>
+          </div>
+        </details>
+        {% endif %}
+        <button type="button" class="ghost btn-xs" id="check-edit-rules-btn"
+                onclick="openLibraryConfigDrawer({{ vendor|tojson|forceescape }},{{ library|tojson|forceescape }},'policy')"
+                title="修改规则与策略：调整本库检查规则开关、结构化参数与 Liberty 抽样策略">
+          检查策略
+        </button>
       </div>
     </div>
 
-    <!-- 底部紧凑策略条：候选 .lib 预览（搜索 + 前 20 条折叠） -->
+    <!-- 统一折叠范围面板：规则清单 + .lib Corner 验收预检 + 候选 .lib 预览 -->
     <div class="liberty-check-scope">
       <details id="liberty-check-preview" data-liberty-preview-widget>
         <summary>
-          <strong>LEF / Liberty 候选文件预览</strong> · <span class="mono" translate="no">{{ revision }}</span> · {% if liberty_preview.skipped_by_view_policy %}Liberty 解析已关闭{% elif liberty_preview.lef_skipped_by_view_policy %}LEF 解析已关闭 · {% endif %}
-          {% if not liberty_preview.skipped_by_view_policy %}<span class="num">{{ liberty_preview.selected_count }} / {{ liberty_preview.member_count }}</span> 个候选 .lib{% endif %}
+          检查范围、Corner 与候选 .lib 预览 · <span class="mono" translate="no">{{ revision }}</span>
+          {% if cps %} · <span class="num">{{ cps.enabled_count }}/{{ cps.total_count }}</span> 规则{% endif %}
+          {% if cpv and cpv.status == 'READY' %} · Corner {{ cpv.required_matched }}/{{ cpv.required_total }}{% endif %}
+          · {% if liberty_preview.skipped_by_view_policy %}Liberty 已关闭{% else %}<span class="num">{{ liberty_preview.selected_count }} / {{ liberty_preview.member_count }}</span> .lib{% endif %}
         </summary>
         <div class="liberty-check-files">
-          {% if liberty_preview.skipped_by_view_policy or liberty_preview.lef_skipped_by_view_policy %}
-          <p>「跳过解析视图」已关闭其中一个输入，LEF / Liberty 引脚规则无法对照。</p>
-          {% endif %}
-          {% if not liberty_preview.member_count %}
-          <p>当前有效版本没有 Liberty 成员。</p>
-          {% elif not liberty_preview.skipped_by_view_policy %}
-          <p>{{ '按抽样策略选择' if liberty_preview.applied else '当前版本全量选择' }}{% if liberty_preview.keywords and liberty_preview.applied %} · 关键词 {{ liberty_preview.keywords|join('、') }}{% endif %}{% if liberty_preview.fallback_used %} · 关键词未命中，按回退策略选取{% endif %}。</p>
-          {% if liberty_preview.selected %}
-          <div class="liberty-preview-toolbar">
-            <input type="search" class="ctrl-sm liberty-preview-search" data-lib-preview-search
-                   aria-label="筛选候选 .lib 文件"
-                   placeholder="筛选 {{ liberty_preview.selected|length }} 个候选 .lib 路径或 Corner…"
-                   autocomplete="off" spellcheck="false">
-            <span class="muted text-xs num" data-lib-preview-count aria-live="polite">{% if liberty_preview.selected|length > 20 %}显示前 20 / {{ liberty_preview.selected|length }} 个{% else %}共 {{ liberty_preview.selected|length }} 个{% endif %}</span>
-          </div>
-          <ul data-lib-preview-list data-page-limit="20">
-            {% for path in liberty_preview.selected %}<li class="mono" translate="no" data-search="{{ path|lower }}"{% if loop.index0 >= 20 %} data-overflow="1" hidden{% endif %}>{{ path }}</li>{% endfor %}
-          </ul>
-          {% if liberty_preview.selected|length > 20 %}
-          <div class="liberty-preview-more" data-lib-preview-more>
-            <button type="button" class="secondary btn-xs" data-lib-preview-toggle data-expanded="0">展开其余 {{ liberty_preview.selected|length - 20 }} 个 .lib</button>
+          {% if cps %}
+          <div class="scope-subblock" id="scope-plugins-block">
+            <div class="scope-subhead">
+              <strong>1. 当前生效检查规则</strong>
+              <button type="button" class="ghost btn-xs" onclick="openLibraryConfigDrawer({{ vendor|tojson|forceescape }},{{ library|tojson|forceescape }},'policy')">调整规则与参数</button>
+            </div>
+            {% set _scope_cat_zh = {'MANIFEST': '文件清单检查', 'FACTS': '内容解析检查', 'DIFF': '跨版本对比'} %}
+            <div class="scope-plugin-list">
+              {% for p in cps.plugins %}
+              <div class="scope-plugin-item {{ '' if p.enabled else 'is-disabled' }}">
+                <span class="tag {{ 'tag-new' if p.enabled else 'tag-inherited' }} tag-sm">{{ '启用' if p.enabled else '停用' }}</span>
+                <span class="chip">{{ _scope_cat_zh.get(p.category, p.category) }}</span>
+                <strong class="mono text-xs" translate="no">{{ p.name }}</strong>
+                <span class="muted text-xs">{{ p.description }}</span>
+              </div>
+              {% endfor %}
+            </div>
           </div>
           {% endif %}
-          <p class="muted text-xs" data-lib-preview-empty hidden>没有匹配的候选 .lib。</p>
-          {% else %}
-          <ul><li>策略未选出候选文件。</li></ul>
+
+          {% if cpv %}
+          <div class="scope-subblock" id="scope-corner-block">
+            <div class="scope-subhead">
+              <strong>2. Liberty (.lib) Corner 验收预检（<span class="mono" translate="no">LIBERTY_CORNER_COVERAGE</span>）</strong>
+              <div class="toolbar-group">
+                {% if cpv.source_label %}<span class="muted text-xs mono" translate="no">来源：{{ cpv.source_label }}</span>{% endif %}
+                <a class="btn ghost btn-xs" href="{{ url_for('overview', view='config', cfg_tab='policy') }}#corner-editor">维护 Corner 表 →</a>
+              </div>
+            </div>
+            {% if cpv.status == 'UNCONFIGURED' %}
+              <p class="muted text-xs">
+                工作区尚未配置 Corner 验收清单。在工作目录下创建 <code class="mono" translate="no">work/corner_acceptance.json</code>（或在「修改规则与策略」的插件参数中配置 <code class="mono" translate="no">LIBERTY_CORNER_COVERAGE</code>），即可按「业务 IP → 分组 → 必选 Corner」自动核验当前 <strong class="num">{{ cpv.lib_count }}</strong> 个 .lib 文件是否齐全。
+              </p>
+            {% elif cpv.status == 'ERROR' %}
+              <p class="text-danger text-xs">Corner 验收表校验失败：{{ cpv.error }}</p>
+            {% elif cpv.status == 'UNMAPPED' %}
+              <p class="muted text-xs">已加载 <code class="mono" translate="no">{{ cpv.source_label }}</code>，但当前目标（<span class="mono" translate="no">{{ business_ip or (vendor ~ '/' ~ library) }}</span>）尚未在 <code class="mono">ip_groups</code> 中映射分组（当前共 {{ cpv.lib_count }} 个 .lib）。</p>
+            {% else %}
+              <p class="text-xs">
+                命中分组：<strong class="mono" translate="no">{{ cpv.matched_groups|join('、') }}</strong> · 必选 Corner 命中 <strong class="num">{{ cpv.required_matched }} / {{ cpv.required_total }}</strong>（共 {{ cpv.lib_count }} 个 .lib）
+              </p>
+              <div class="scope-corner-pills">
+                {% for c in cpv.corners %}
+                <span class="tag {{ 'tag-new' if c.ok else ('tag-inherited' if c.optional else 'tag-failed') }} tag-sm"
+                      title="{% if c.matched_files %}命中文件：{{ c.matched_files[:10]|join(', ') }}{% if c.matched_files|length > 10 %} 等共 {{ c.matched_files|length }} 个{% endif %}{% else %}未匹配到 .lib 文件{% endif %}">
+                  {{ '✓' if c.ok else ('○' if c.optional else '✗') }} <span translate="no">{{ c.label }}</span> ({{ c.matched_count }}){% if c.optional %} 可选{% endif %}
+                </span>
+                {% endfor %}
+              </div>
+            {% endif %}
+          </div>
           {% endif %}
-          {% endif %}
-          <p class="muted">检查时按 LEF 的 Macro 与候选 .lib 的 Cell 名自动配对；此策略由本库各业务 IP 共用，每个版本分别选取候选文件。</p>
+
+          <div class="scope-subblock" id="scope-liberty-block">
+            <div class="scope-subhead">
+              <strong>3. LEF / Liberty 接口对照候选 .lib 文件</strong>
+              <button type="button" class="ghost btn-xs" onclick="openLibraryConfigDrawer({{ vendor|tojson|forceescape }},{{ library|tojson|forceescape }},'liberty')">调整筛选策略</button>
+            </div>
+            {% if liberty_preview.skipped_by_view_policy or liberty_preview.lef_skipped_by_view_policy %}
+            <p>「跳过解析视图」已关闭其中一个输入，LEF / Liberty 引脚规则无法对照。</p>
+            {% endif %}
+            {% if not liberty_preview.member_count %}
+            <p>当前合成有效版本没有 Liberty 文件。</p>
+            {% elif not liberty_preview.skipped_by_view_policy %}
+            <p>{{ '按筛选策略选择' if liberty_preview.applied else '当前版本全量选择' }}{% if liberty_preview.keywords and liberty_preview.applied %} · 关键词 {{ liberty_preview.keywords|join('、') }}{% endif %}{% if liberty_preview.fallback_used %} · 关键词未命中，按回退策略选取{% endif %}。</p>
+            {% if liberty_preview.selected %}
+            {% set _lp_inline = liberty_preview.selected[:30] %}
+            {% set _lp_omitted = liberty_preview.selected|length - _lp_inline|length %}
+            <div class="liberty-preview-toolbar">
+              <input type="search" class="ctrl-sm liberty-preview-search" data-lib-preview-search
+                     aria-label="筛选候选 .lib 文件"
+                     placeholder="筛选 {{ _lp_inline|length }} 个候选 .lib 路径或 Corner…"
+                     autocomplete="off" spellcheck="false">
+              <span class="muted text-xs num" data-lib-preview-count aria-live="polite">{% if _lp_inline|length > 20 %}显示前 20 / {{ _lp_inline|length }} 个{% else %}共 {{ _lp_inline|length }} 个{% endif %}</span>
+            </div>
+            <ul data-lib-preview-list data-page-limit="20">
+              {% for path in _lp_inline %}<li class="mono" translate="no" data-search="{{ path|lower }}"{% if loop.index0 >= 20 %} data-overflow="1" hidden{% endif %}>{{ path }}</li>{% endfor %}
+            </ul>
+            {% if _lp_inline|length > 20 %}
+            <div class="liberty-preview-more" data-lib-preview-more>
+              <button type="button" class="secondary btn-xs" data-lib-preview-toggle data-expanded="0">展开其余 {{ _lp_inline|length - 20 }} 个 .lib</button>
+            </div>
+            {% endif %}
+            {% if _lp_omitted > 0 %}
+            <p class="muted text-xs">为避免页面过大，已内联前 {{ _lp_inline|length }} / 共 {{ liberty_preview.selected|length }} 个候选 .lib（完整清单可前往「文件索引」按 LIBERTY 视图查看）。</p>
+            {% endif %}
+            <p class="muted text-xs" data-lib-preview-empty hidden>没有匹配的候选 .lib。</p>
+            {% else %}
+            <ul><li>策略未选出候选文件。</li></ul>
+            {% endif %}
+            {% endif %}
+            <p class="muted">检查时按 LEF 的 Macro 与候选 .lib 的 Cell 名自动配对；此策略由本库各业务 IP 共用，每个版本分别选取候选文件。</p>
+          </div>
         </div>
       </details>
     </div>

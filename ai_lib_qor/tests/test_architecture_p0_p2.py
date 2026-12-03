@@ -55,9 +55,10 @@ class ArchitectureP0P2Tests(unittest.TestCase):
             'checks': 3,
             'application': 4,
             'reporting': 5,
-            'workbench': 6,
+            'agent': 6,
+            'workbench': 7,
         }
-        # Zero upward edges across all 7 architectural layers (strict unidirectional DAG).
+        # Zero upward edges across all 8 architectural layers (strict unidirectional DAG).
         compat_allowlist = set()
 
         def check_scope_imports(rel_path, src_layer, scope_name, node):
@@ -85,10 +86,17 @@ class ArchitectureP0P2Tests(unittest.TestCase):
                     check_scope_imports(rel_path, src_layer, scope_name, child)
 
         for layer in layer_rank:
-            for py in sorted((SRC_ROOT / layer).rglob('*.py')):
+            layer_dir = SRC_ROOT / layer
+            if not layer_dir.is_dir():
+                continue
+            for py in sorted(layer_dir.rglob('*.py')):
                 rel = py.relative_to(SRC_ROOT).as_posix()
                 tree = ast.parse(py.read_text(encoding='utf-8-sig'), filename=str(py))
                 check_scope_imports(rel, layer, '<module>', tree)
+                if layer == 'agent':
+                    all_mods = _imports_in_node(tree)
+                    forbidden = [m for m in all_mods if m == 'flask' or m.startswith('flask.')]
+                    self.assertEqual(forbidden, [], f'agent 层严禁导入 Flask：{rel} -> {forbidden}')
 
         # Pure L1 inventory_sources has ZERO application/workbench imports
         ri_tree = ast.parse((SRC_ROOT / 'sources' / 'root_inventory.py').read_text(encoding='utf-8-sig'))
@@ -414,7 +422,7 @@ class ArchitectureP0P2Tests(unittest.TestCase):
             app = create_path_app(work)
             client = app.test_client()
             html = client.get('/path/library', query_string={'vendor': 'v', 'library': 'lib'}).get_data(as_text=True)
-            self.assertIn('发现未纳入当前有效集的交付文件', html)
+            self.assertIn('新交付中有未纳入当前版的文件', html)
             api_lib = client.get('/api/v1/library', query_string={'vendor': 'v', 'library': 'lib'}).get_json()
             self.assertEqual(api_lib['unadopted_new_files']['count'], 1)
 
@@ -1344,7 +1352,7 @@ class ArchitectureP0P2Tests(unittest.TestCase):
             lib_resp = client.get('/path/library', query_string={'vendor': 'v', 'library': 'lib', 'revision': 'rev_0001'})
             self.assertEqual(lib_resp.status_code, 200)
             lib_html = lib_resp.get_data(as_text=True)
-            self.assertIn('未执行有效检查 / 无结论', lib_html)
+            self.assertIn('未执行有效检查 / 无法判定', lib_html)
             self.assertNotIn('data-quality="SCOPE_PASS"', lib_html)
 
             # 3. Check lookup & overall verdict helper

@@ -7,11 +7,31 @@ import uuid
 
 from ai_lib_qor.application.facts_pool import load_check_bundle, resolve_check_file
 from ai_lib_qor.application.path_acceptance import acceptance_status
+from ai_lib_qor.application.path_config import (
+    effective_accepted_findings,
+    effective_diff_command,
+    effective_pvt_rc_custom_rules,
+)
 from ai_lib_qor.application.path_query import PathDataQuery, build_track_index_view
 from ai_lib_qor.sources.layout import library_folder
 from ai_lib_qor.versions.store import validate
+from ._report_enrichment import (
+    build_delivery_delta_summary,
+    build_macro_summary_for_check,
+    build_pvt_inventory_for_report,
+    build_root_cause_summary,
+    extract_readme_digest_for_report,
+    read_review_notes_for_report,
+)
 from .excel import render_excel
+from .formal_excel import render_formal_excel
+from .html_report import (
+    render_check_html_report,
+    render_formal_check_html_report,
+    render_overall_html_report,
+)
 from .overall_excel import render_overall_excel
+from .qor_views import build_check_view, build_formal_check_view, build_overall_view
 from .timeline_excel import (
     baseline_display_label,
     build_timeline_model,
@@ -65,12 +85,186 @@ def render_excel_from_check(work, vendor, library, check_filename, excel_path=No
     tmp = excel_path.parent / f'.{excel_path.stem}.{uuid.uuid4().hex}.tmp.xlsx'
     rendered_at = time.time_ns()
     acceptance = _safe_acceptance(work, vendor, library, business_ip=report.get('business_ip'))
+    review_notes = read_review_notes_for_report(
+        bundle['folder'],
+        revision=report.get('revision'),
+        check_name=bundle['check_path'].name,
+        business_ip=report.get('business_ip'),
+    )
+    custom_rules = effective_pvt_rc_custom_rules(work, vendor, library)
+    waivers = effective_accepted_findings(work, vendor, library)
+    pvt_inventory = build_pvt_inventory_for_report(report, bundle.get('index'), custom_rules=custom_rules)
+    doc_digest = extract_readme_digest_for_report(bundle.get('index'), report.get('revision'))
+    # Compute changed paths relative to baseline (or delivery_origin under __prev_file__) so Excel Overview
+    # tags current-delta vs carried-over issues accurately in all baseline modes.
+    idx = bundle.get('index') or {}
+    rev = report.get('revision')
+    base = report.get('baseline')
+    changed_paths = None
+    files_list = list(report.get('files') or ())
+    if any(isinstance(f, dict) and f.get('delivery_origin') for f in files_list):
+        changed_paths = {
+            str(f.get('path') or '') for f in files_list
+            if isinstance(f, dict) and f.get('delivery_origin') != 'INHERITED' and f.get('path')
+        }
+    elif base and base != '__prev_file__' and isinstance(idx.get('views'), dict):
+        curr_m = _members(idx, rev)
+        base_m = _members(idx, base)
+        chg_k = (set(curr_m) ^ set(base_m)) | {k for k in (set(curr_m) & set(base_m)) if curr_m[k]['version'] != base_m[k]['version']}
+        changed_paths = {p for (_, p) in chg_k}
+    root_cause_summary = build_root_cause_summary(report.get('checks'), changed_paths=changed_paths, waivers=waivers)
+    from .single_rev_summary import build_up_to_revision_history
+    up_to_rev_history = build_up_to_revision_history(
+        work,
+        vendor,
+        library,
+        bundle.get('index'),
+        rev,
+        business_ip=report.get('business_ip'),
+        acceptance=acceptance,
+        current_report=report,
+        waivers=waivers,
+    )
     try:
         render_excel(
-            {**report, '_path_context': {'index': bundle['index'], 'facts': bundle['facts'], 'acceptance': acceptance, 'unavailable_facts': bundle['unavailable_facts']}},
+            {
+                **report,
+                '_path_context': {
+                    'index': bundle['index'],
+                    'facts': bundle['facts'],
+                    'acceptance': acceptance,
+                    'unavailable_facts': bundle['unavailable_facts'],
+                    'review_notes': review_notes,
+                    'pvt_inventory': pvt_inventory,
+                    'root_cause_summary': root_cause_summary,
+                    'doc_digest': doc_digest,
+                    'up_to_rev_history': up_to_rev_history,
+                    'waivers': waivers,
+                },
+            },
             tmp,
         )
         # Anchor cache freshness before reading acceptance, including changes during rendering.
+        os.utime(tmp, ns=(rendered_at, rendered_at))
+        os.replace(tmp, excel_path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return str(excel_path)
+
+
+def _write_html_atomic(html_path: Path, html_str: str, rendered_at: int) -> str:
+    if html_path.is_symlink():
+        raise ValueError('HTML 输出路径不能为软链接')
+    html_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = html_path.parent / f'.{html_path.stem}.{uuid.uuid4().hex}.tmp.html'
+    try:
+        tmp.write_text(html_str, encoding='utf-8')
+        os.utime(tmp, ns=(rendered_at, rendered_at))
+        os.replace(tmp, html_path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return str(html_path)
+
+
+def render_html_from_check(work, vendor, library, check_filename, html_path=None):
+    """Pure read-only offline HTML renderer co-located and identically named with Excel."""
+    folder = library_folder(work, vendor, library)
+    cp = resolve_check_file(folder, check_filename)
+    view_data = build_check_view(work, vendor, library, cp.name)
+    report = view_data['report']
+    if html_path is None:
+        html_path = cp.with_suffix('.html') if cp.parent.name == 'log' else folder / ('report_' + report['run_id'] + '.html')
+    else:
+        html_path = Path(html_path)
+    rendered_at = time.time_ns()
+    review_notes = read_review_notes_for_report(
+        folder,
+        revision=report.get('revision'),
+        check_name=cp.name,
+        business_ip=report.get('business_ip'),
+    )
+    index = None
+    try:
+        raw_idx = PathDataQuery(work).index(vendor, library)
+        if report.get('business_ip'):
+            index, _, _ = build_track_index_view(folder, vendor, library, raw_idx, report.get('business_ip'))
+        else:
+            index = raw_idx
+    except (OSError, ValueError):
+        index = None
+    custom_rules = effective_pvt_rc_custom_rules(work, vendor, library)
+    waivers = effective_accepted_findings(work, vendor, library)
+    pvt_inventory = build_pvt_inventory_for_report(report, index, custom_rules=custom_rules)
+    delivery_delta = build_delivery_delta_summary(view_data.get('file_rows'), report)
+    chg_paths = delivery_delta['changed_paths'] if delivery_delta['mode'] != 'STATIC' else None
+    root_cause_summary = build_root_cause_summary(view_data.get('checks'), changed_paths=chg_paths, waivers=waivers)
+    from .view_trend import build_view_count_trend
+    doc_digest = extract_readme_digest_for_report(index, report.get('revision'))
+    view_trend = build_view_count_trend(index)
+    macro_summary = build_macro_summary_for_check(
+        folder,
+        report,
+        file_rows=view_data.get('file_rows'),
+        pvt_inventory=pvt_inventory,
+    )
+    html_str = render_check_html_report(
+        view_data,
+        pvt_inventory=pvt_inventory,
+        review_notes=review_notes,
+        root_cause_summary=root_cause_summary,
+        delivery_delta=delivery_delta,
+        doc_digest=doc_digest,
+        view_trend=view_trend,
+        macro_summary=macro_summary,
+        diff_command=effective_diff_command(work),
+    )
+    return _write_html_atomic(html_path, html_str, rendered_at)
+
+
+def render_html_from_formal_check(work, vendor, library, check_filename, html_path=None):
+    """Pure read-only offline HTML renderer for saved `formal_check_*.json` reports (co-located with Excel)."""
+    folder = library_folder(work, vendor, library)
+    cp = resolve_check_file(folder, check_filename)
+    view_data = build_formal_check_view(work, vendor, library, cp.name)
+    target = cp.with_suffix('.html') if html_path is None else Path(html_path)
+    rendered_at = time.time_ns()
+    macro_summary = build_macro_summary_for_check(
+        folder,
+        view_data['report'],
+        file_rows=view_data.get('file_rows'),
+    )
+    html_str = render_formal_check_html_report(view_data, macro_summary=macro_summary)
+    return _write_html_atomic(target, html_str, rendered_at)
+
+
+def render_overall_html_from_saved(work, vendor, library, overall_filename, html_path=None, *, live_index=None):
+    """Pure read-only offline HTML renderer for saved `overall_*.json` summaries (co-located with Excel)."""
+    folder = library_folder(work, vendor, library)
+    overall_path = resolve_check_file(folder, overall_filename)
+    ov_data = build_overall_view(work, vendor, library, overall_path.name, live_index=live_index)
+    target = overall_path.with_suffix('.html') if html_path is None else Path(html_path)
+    rendered_at = time.time_ns()
+    html_str = render_overall_html_report(ov_data)
+    return _write_html_atomic(target, html_str, rendered_at)
+
+
+def render_excel_from_formal_check(work, vendor, library, check_filename, excel_path=None):
+    """Pure read-only Excel renderer for saved `formal_check_*.json` reports (atomic write)."""
+    from ai_lib_qor.application.formal_checks import load_formal_check_bundle
+    bundle = load_formal_check_bundle(work, vendor, library, check_filename, hydrate_facts=False)
+    report = bundle['report']
+    if excel_path is None:
+        cp = bundle['check_path']
+        excel_path = cp.with_suffix('.xlsx')
+    else:
+        excel_path = Path(excel_path)
+    if excel_path.is_symlink():
+        raise ValueError('Excel 输出路径不能为软链接')
+    excel_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = excel_path.parent / f'.{excel_path.stem}.{uuid.uuid4().hex}.tmp.xlsx'
+    rendered_at = time.time_ns()
+    try:
+        render_formal_excel(report, tmp)
         os.utime(tmp, ns=(rendered_at, rendered_at))
         os.replace(tmp, excel_path)
     finally:

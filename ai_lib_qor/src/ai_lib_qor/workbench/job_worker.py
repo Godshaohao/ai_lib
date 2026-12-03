@@ -49,10 +49,12 @@ def _run_spec(spec: dict) -> dict:
             res['_worker_pid'] = os.getpid()
         return res
 
+    from ai_lib_qor.application.formal_checks import run_formal_check
     from ai_lib_qor.application.minimal_checks import run_library, run_revision
     from ai_lib_qor.application.path_batch import check_pending
     from ai_lib_qor.reporting.check_renderer import (
         render_excel_from_check,
+        render_excel_from_formal_check,
         render_overall_excel_rows,
         render_timeline_excel_for_scope,
     )
@@ -123,6 +125,25 @@ def _run_spec(spec: dict) -> dict:
                 res['timeline_excel'] = render_timeline_excel_for_scope(work, vendor, library, business_ip=business_ip)
             except (OSError, ValueError, KeyError, TypeError):
                 pass
+        if report_page and res.get('check'):
+            res['report_url'] = report_page + '&' + urlencode({'name': Path(res['check']).name})
+        res['_worker_pid'] = os.getpid()
+        return res
+
+    if task == 'check_formal':
+        res = run_formal_check(
+            work,
+            vendor,
+            library,
+            nl_version=spec.get('nl_version'),
+            snapshot_id=spec.get('snapshot_id'),
+            baseline_snapshot_id=spec.get('baseline_snapshot_id'),
+            business_ip=business_ip,
+            render=not lazy_excel,
+            single_renderer=render_excel_from_formal_check,
+            progress_cb=report_progress,
+            cancel_event=cancel_event,
+        )
         if report_page and res.get('check'):
             res['report_url'] = report_page + '&' + urlencode({'name': Path(res['check']).name})
         res['_worker_pid'] = os.getpid()

@@ -1,0 +1,123 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Agent / Offline Decision Proposal",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "proposal_id",
+    "target_kind",
+    "vendor",
+    "library",
+    "expected_fingerprint",
+    "rationale",
+    "evidence_refs",
+    "operations"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "decision_proposal.v1"
+    },
+    "proposal_id": {
+      "type": "string",
+      "minLength": 4,
+      "maxLength": 128
+    },
+    "target_kind": {
+      "enum": [
+        "view_pairing",
+        "library_config",
+        "ip_partition",
+        "corner_acceptance",
+        "workspace_skill",
+        "script_template"
+      ]
+    },
+    "vendor": {
+      "type": "string",
+      "minLength": 1
+    },
+    "library": {
+      "type": "string",
+      "minLength": 1
+    },
+    "business_ip": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "expected_fingerprint": {
+      "type": "string",
+      "minLength": 1
+    },
+    "rationale": {
+      "type": "string",
+      "minLength": 1
+    },
+    "evidence_refs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "operations": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": [
+          "op"
+        ],
+        "properties": {
+          "op": {
+            "type": "string",
+            "minLength": 1
+          },
+          "pair_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "liberty": {
+            "type": "object"
+          },
+          "lef": {
+            "type": "object"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "expected_macros": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "key": {
+            "type": "string"
+          },
+          "value": {}
+        },
+        "additionalProperties": true
+      }
+    },
+    "trigger_recheck": {
+      "type": "boolean"
+    },
+    "created_at": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "created_by": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "additionalProperties": false
+}

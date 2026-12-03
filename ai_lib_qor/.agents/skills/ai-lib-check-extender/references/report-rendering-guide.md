@@ -1,14 +1,20 @@
 # 检查结果 HTML 与 Excel 展示联动与定制指南
 
-`ai_lib_qor` 将「检查执行与数据存储」和「4 条只读展示管道」完全解耦：
+`ai_lib_qor` 将「检查执行与数据存储」和「统一单版本 ReadModel 驱动的 3 角色只读输出」完全解耦：
 
 ```text
-log/check_*.json & log/overall_*.json（权威不可变 JSON）
-  ├── 1. 在线 Web HTML  : reporting/qor_views.py -> workbench/templates/{path_library,path_analysis}.html
-  ├── 2. 离线单文件 HTML : reporting/qor_views.py -> reporting/html_report.py
-  ├── 3. Excel 报告     : reporting/check_renderer.py -> path_workbook_model.py + workbook_diff.py
-  │                       -> excel.py / overall_excel.py / work_overview_excel.py + excel_style.py
-  └── 4. EDA .csh 脚本  : reporting/eda_scripts.py -> script_templates/*.csh.j2
+log/check_*.json（权威不可变 JSON）
+  └── 统一单版本决策摘要 ReadModel : reporting/single_rev_summary.py（严格仅算本版 + <=本版演进 + 中文五态）
+        ├── 1. 在线 Web HTML  : reporting/qor_views.py -> workbench/templates/path_analysis.html（含 1+5 轮转总结卡）
+        ├── 2. 离线单文件 HTML : reporting/qor_views.py -> reporting/html_report.py（同源 1+5 轮转总结卡）
+        ├── 3. 纯净单版本 Excel: reporting/check_renderer.py -> path_workbook_model.py + excel.py（零非本版历史污染）
+        └── 4. Agent / Skills  : agent/tools.py（get_release_comparison_summary 共享同源口径）
+
+全系统收口为 3 个清晰输出角色（外加按需 EDA 脚本导出）：
+  1. 单版本签核交付包（Web + 离线 HTML + 纯净单版本 Excel，内嵌轻量 <= 本版演进脉络）
+  2. Formal NL 体检包（formal_excel.py + Formal 离线 HTML，独立于有效版本）
+  3. 全工作区周会总账（work_overview_excel.py，仅工作台首页导出 + CLI）
+  * 原 Overall / 完整文件级 Timeline 仅作次级深度导出与向后兼容，不在主界面并排打架。
 ```
 
 ---

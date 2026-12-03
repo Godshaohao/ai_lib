@@ -1,7 +1,7 @@
 {% extends "path_base.html" %}
 {% block title %}文件索引 · {{ library }}{% endblock %}
 {% block breadcrumbs %}
-  <a href="{{ url_for('overview') }}">来源总览</a>
+  <a href="{{ url_for('overview') }}">工作台总览</a>
   <span class="crumb-sep" aria-hidden="true">/</span>
   <a href="{{ url_for('library_page',vendor=vendor,library=library,ip=business_ip,revision=revision) }}" translate="no">{{ vendor }} · {{ library }}{% if business_ip %} / {{ business_ip }}{% endif %}</a>
   <span class="crumb-sep" aria-hidden="true">/</span>
@@ -9,27 +9,25 @@
 {% endblock %}
 
 {% block content %}
-<div class="page-head">
+<div class="page-head page-head-compact page-head-tight">
   <div class="page-title-group">
-    <div class="page-eyebrow">文件索引 · <span translate="no">{{ vendor }} / {{ library }}{% if business_ip %} :: {{ business_ip }}{% endif %}</span></div>
-    <h1>文件历史与来源对照</h1>
-    <p>按文件路径对照 RAW 交付、Formal 快照与有效版本采用记录。</p>
+    <h1>文件索引 · <span class="mono" translate="no">{{ library }}{% if business_ip %} / {{ business_ip }}{% endif %}</span></h1>
   </div>
   <div class="toolbar-group">
     <a class="btn secondary btn-sm" href="{{ url_for('library_page',vendor=vendor,library=library,ip=business_ip,revision=revision) }}">
       <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
-      返回库与版本
+      返回当前库
     </a>
     {% if index %}
-    <a class="btn secondary btn-sm" href="{{ url_for('artifact',vendor=vendor,library=library,name='file_index.json') }}">导出索引 JSON</a>
+    <a class="btn ghost btn-sm" href="{{ url_for('artifact',vendor=vendor,library=library,name='file_index.json') }}">导出 JSON</a>
     {% endif %}
   </div>
 </div>
 
 {% if track_info and track_info.is_multi_track %}
-<nav class="track-switcher" aria-label="业务 IP 轨道切换">
+<nav class="track-switcher collapsed-only-bar" aria-label="业务 IP 切换">
   <div class="track-switcher-main">
-    <span class="track-switcher-label">业务 IP 轨道</span>
+    <span class="track-switcher-label">业务 IP</span>
     {% if track_info.ip_type %}<span class="chip" translate="no">{{ track_info.ip_type }}</span>{% endif %}
     <div class="track-pills">
       {% for t in available_tracks %}
@@ -37,14 +35,14 @@
          {% if t.is_active %}aria-current="page"{% endif %}
          href="{{ url_for('index_page',vendor=vendor,library=library,ip=t.business_ip,view=view,q=q,delivery=delivery,nl_version=nl_version,adoption=adoption,nl_rel=nl_rel) }}"
          translate="no">
-        {% if t.accepted_revision %}<span class="track-pill-dot" aria-hidden="true" title="已采纳 {{ t.accepted_revision }}"></span>{% endif %}
+        {% if t.accepted_revision %}<span class="track-pill-dot" aria-hidden="true" title="已签核 {{ t.accepted_revision }}"></span>{% endif %}
         <span>{{ t.business_ip }}</span>
         <span class="track-pill-meta">{{ t.revision_count }}版</span>
       </a>
       {% endfor %}
     </div>
   </div>
-  <span class="muted text-xs">物理文件索引共享，有效版本归属按所选业务 IP 轨道投影</span>
+  <span class="muted text-xs">物理文件索引共享，合成有效版本归属按所选业务 IP 展示</span>
 </nav>
 {% endif %}
 
@@ -61,44 +59,60 @@
       <div class="toolbar-group">
         <span class="context-strip-label">对照基准</span>
         {% if index.revisions %}
-        <label for="idx-rev-select" class="context-field-label">有效版本</label>
-        <select id="idx-rev-select" name="revision" class="ctrl-sm ctrl-bold" aria-label="目标有效版本">
+        <label for="idx-rev-select" class="context-field-label">合成有效版本</label>
+        <select id="idx-rev-select" name="revision" class="ctrl-sm ctrl-bold" aria-label="目标合成有效版本">
           {% for r in index.revisions|reverse %}
           <option value="{{ r }}" {% if r==revision %}selected{% endif %}>{{ r }}</option>
           {% endfor %}
         </select>
         {% endif %}
         {% if nl_versions %}
-        <label for="idx-nl-select" class="context-field-label ml-xs">Formal 阶段</label>
-        <select id="idx-nl-select" name="nl_version" class="ctrl-sm" aria-label="按 Formal 阶段筛选">
+        <label for="idx-nl-select" class="context-field-label ml-xs">NL 阶段</label>
+        <select id="idx-nl-select" name="nl_version" class="ctrl-sm" aria-label="按 Formal (NL) 阶段筛选">
           {% for nv in nl_versions %}<option value="{{ nv }}" {% if nl_version==nv %}selected{% endif %}>{{ nv }}</option>{% endfor %}
         </select>
         {% endif %}
       </div>
       <span class="muted num text-xs">匹配 {{ total }} 个文件路径 · 切换条件自动生效</span>
     </div>
-    <!-- 行筛选条 -->
+    <!-- 行筛选条：高频采用状态分段 + 交付下拉 + 搜索 + 重置 -->
+    {% set fc = facet_counts or {'views': {}, 'adoption': {'all': total, 'adopted': 0, 'unadopted': 0}, 'nl_rel': {}} %}
+    {% set fc_adopt = fc.adoption or {'all': total, 'adopted': 0, 'unadopted': 0} %}
+    {% set fc_views = fc.views or {} %}
+    {% set fc_nl = fc.nl_rel or {} %}
+    {% set use_view_chips = (views|length <= 6) %}
+    {% set nl_rel_order = ('来源相同','来源不同','无法确认','无法对照','最新快照未观察到','尚无 Formal 快照') %}
+    {% set active_nl_rels = [] %}
+    {% for rel in nl_rel_order %}{% if fc_nl.get(rel, 0) > 0 or nl_rel == rel %}{% set _ = active_nl_rels.append(rel) %}{% endif %}{% endfor %}
+    {% set use_nl_chips = (active_nl_rels|length <= 5) %}
+    <input type="hidden" name="adoption" value="{{ adoption }}">
+    {% if use_view_chips %}<input type="hidden" name="view" value="{{ view }}">{% endif %}
+    {% if use_nl_chips %}<input type="hidden" name="nl_rel" value="{{ nl_rel }}">{% endif %}
     <div class="toolbar">
       <div class="toolbar-group">
+        <div class="seg" role="group" aria-label="按有效版纳入状态筛选">
+          <a class="{{ 'active' if not adoption else '' }}" href="{{ url_for('index_page',vendor=vendor,library=library,ip=business_ip,revision=revision,nl_version=nl_version,view=view,delivery=delivery,adoption='',nl_rel=nl_rel,q=q) }}">全部 <span class="seg-cnt num">{{ fc_adopt.all }}</span></a>
+          <a class="{{ 'active' if adoption=='adopted' else '' }}" href="{{ url_for('index_page',vendor=vendor,library=library,ip=business_ip,revision=revision,nl_version=nl_version,view=view,delivery=delivery,adoption='adopted',nl_rel=nl_rel,q=q) }}">已纳入当前版 <span class="seg-cnt num">{{ fc_adopt.adopted }}</span></a>
+          <a class="{{ 'active' if adoption=='unadopted' else '' }}" href="{{ url_for('index_page',vendor=vendor,library=library,ip=business_ip,revision=revision,nl_version=nl_version,view=view,delivery=delivery,adoption='unadopted',nl_rel=nl_rel,q=q) }}">未纳入当前版 <span class="seg-cnt num">{{ fc_adopt.unadopted }}</span></a>
+        </div>
+        {% if not use_view_chips %}
         <select name="view" class="ctrl-sm" aria-label="按 View 筛选">
-          <option value="">全部 View</option>
-          {% for v in views %}<option value="{{ v }}" {% if view==v %}selected{% endif %}>{{ v }}</option>{% endfor %}
+          <option value="">全部 View ({{ views|length }})</option>
+          {% for v in views %}<option value="{{ v }}" {% if view==v %}selected{% endif %}>{{ v }} ({{ fc_views.get(v, 0) }})</option>{% endfor %}
         </select>
+        {% endif %}
         <select name="delivery" class="ctrl-sm" aria-label="按交付筛选">
-          <option value="">全部交付</option>
+          <option value="">全部交付 ({{ index.deliveries|length }})</option>
           {% for d in index.deliveries|reverse %}<option value="{{ d.version }}" {% if delivery==d.version %}selected{% endif %}>{{ d.version }}</option>{% endfor %}
         </select>
-        <select name="adoption" class="ctrl-sm" aria-label="按采用状态筛选">
-          <option value="">全部采用状态</option>
-          <option value="adopted" {% if adoption=='adopted' %}selected{% endif %}>当前版已采用</option>
-          <option value="unadopted" {% if adoption=='unadopted' %}selected{% endif %}>当前版未采用</option>
-        </select>
+        {% if not use_nl_chips %}
         <select name="nl_rel" class="ctrl-sm" aria-label="按 Formal 对照筛选">
           <option value="">全部 Formal 关系</option>
-          {% for rel in ('来源相同','来源不同','无法确认','无法对照','最新快照未观察到','尚无 Formal 快照') %}
-          <option value="{{ rel }}" {% if nl_rel==rel %}selected{% endif %}>{{ rel }}</option>
+          {% for rel in nl_rel_order %}
+          <option value="{{ rel }}" {% if nl_rel==rel %}selected{% endif %}>{{ rel }}{% if fc_nl.get(rel) %} ({{ fc_nl.get(rel) }}){% endif %}</option>
           {% endfor %}
         </select>
+        {% endif %}
       </div>
       <div class="toolbar-group">
         <div class="search-wrap">
@@ -106,61 +120,90 @@
           <input type="search" name="q" value="{{ q }}" class="search-input ctrl-sm" aria-label="搜索路径或版本" placeholder="搜索路径或版本…" autocomplete="off" spellcheck="false">
         </div>
         {% if view or delivery or adoption or nl_rel or q %}
-        <a class="btn ghost btn-sm" href="{{ url_for('index_page',vendor=vendor,library=library,ip=business_ip,revision=revision) }}">重置</a>
+        <a class="btn ghost btn-sm" href="{{ url_for('index_page',vendor=vendor,library=library,ip=business_ip,revision=revision,nl_version=nl_version) }}">重置</a>
         {% endif %}
       </div>
     </div>
+    {% if (use_view_chips and views|length > 1) or (use_nl_chips and active_nl_rels|length > 1) %}
+    <div class="toolbar-subrow" aria-label="View 与 Formal 快捷筛选">
+      {% if use_view_chips and views|length > 1 %}
+      <div class="filter-chip-group" role="group" aria-label="按 View 快捷切换">
+        <span class="filter-chip-label">View</span>
+        <a class="filter-chip {{ 'active' if not view else '' }}" href="{{ url_for('index_page',vendor=vendor,library=library,ip=business_ip,revision=revision,nl_version=nl_version,view='',delivery=delivery,adoption=adoption,nl_rel=nl_rel,q=q) }}">全部</a>
+        {% for v in views %}
+        <a class="filter-chip {{ 'active' if view==v else '' }}" href="{{ url_for('index_page',vendor=vendor,library=library,ip=business_ip,revision=revision,nl_version=nl_version,view=('' if view==v else v),delivery=delivery,adoption=adoption,nl_rel=nl_rel,q=q) }}" translate="no">{{ v }} <span class="num">{{ fc_views.get(v, 0) }}</span></a>
+        {% endfor %}
+      </div>
+      {% endif %}
+      {% if use_nl_chips and active_nl_rels|length > 1 %}
+      <div class="filter-chip-group" role="group" aria-label="按 Formal 关系快捷切换">
+        <span class="filter-chip-label">Formal 对照</span>
+        <a class="filter-chip {{ 'active' if not nl_rel else '' }}" href="{{ url_for('index_page',vendor=vendor,library=library,ip=business_ip,revision=revision,nl_version=nl_version,view=view,delivery=delivery,adoption=adoption,nl_rel='',q=q) }}">全部</a>
+        {% for rel in active_nl_rels %}
+        <a class="filter-chip {{ 'active' if nl_rel==rel else '' }}" href="{{ url_for('index_page',vendor=vendor,library=library,ip=business_ip,revision=revision,nl_version=nl_version,view=view,delivery=delivery,adoption=adoption,nl_rel=('' if nl_rel==rel else rel),q=q) }}">{{ rel }} <span class="num">{{ fc_nl.get(rel, 0) }}</span></a>
+        {% endfor %}
+      </div>
+      {% endif %}
+    </div>
+    {% endif %}
   </form>
 
   <div class="table-wrap">
-    <table>
+    <table id="file-index-table" class="table-dense">
       <thead>
         <tr>
-          <th scope="col" class="w-96">View</th>
+          <th scope="col" class="w-80">View</th>
           <th scope="col">相对路径</th>
           <th scope="col" class="w-170">RAW 交付</th>
-          <th scope="col" class="w-180">Formal (<span translate="no">{{ nl_version or '无' }}</span>)</th>
-          <th scope="col" class="w-170"><span translate="no">{{ revision or '有效集' }}</span> 状态</th>
-          <th scope="col" class="w-96 align-right">时间线</th>
+          <th scope="col" class="w-150">Formal (<span translate="no">{{ nl_version or '无' }}</span>)</th>
+          <th scope="col" class="w-130"><span translate="no">{{ revision or '合成有效版本' }}</span> 纳入状态</th>
+          <th scope="col" class="w-70 align-right">时间线</th>
         </tr>
       </thead>
       <tbody>
         {% for row in rows %}
         <tr>
-          <td><span class="chip" translate="no">{{ row.view }}</span></td>
+          <td class="mono text-xs muted nowrap" translate="no">{{ row.view }}</td>
           <td>
             <div class="path-cell">
-              <span class="mono" translate="no">{{ row.path }}</span>
+              <strong class="mono path-main" title="{{ row.path }}" translate="no">{{ row.path }}</strong>
               <button type="button" class="copy-icon-btn" aria-label="复制路径 {{ row.path }}" title="复制路径" onclick="copyPath(this,'{{ row.path }}')">
                 <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
               </button>
             </div>
           </td>
-          <td>
-            <span class="num">{{ row.raw|length }} 次</span>
-            {% if row.raw %}<span class="sub-text mono" translate="no">{{ row.raw[-1].version }}</span>{% endif %}
+          <td class="nowrap">
+            {% if row.raw %}
+            <span class="inline-cell-row" title="共 {{ row.raw|length }} 次交付 · 最新 {{ row.raw[-1].version }}">
+              <span class="mono text-xs" translate="no">{{ row.raw[-1].version }}</span>
+              {% if row.raw|length > 1 %}<span class="muted text-xs num">×{{ row.raw|length }}</span>{% endif %}
+            </span>
+            {% else %}<span class="muted text-xs">—</span>{% endif %}
           </td>
-          <td>
+          <td class="nowrap">
             {% if row.nl_latest %}
-              <span class="tag {{ 'tag-new' if row.nl_relation=='来源相同' else ('tag-updated' if row.nl_relation=='来源不同' else 'tag-partial') }}">{{ row.nl_relation }}</span>
-              <span class="sub-text"><span translate="no">{{ row.nl_latest.version }}</span> · {{ row.nl_latest.source_match|source_match_label }}</span>
+              <span title="{{ row.nl_latest.version }} · {{ row.nl_latest.source_match|source_match_label }}">
+                {% if row.nl_relation == '来源相同' %}
+                  <span class="state-ok-quiet"><span class="dot" aria-hidden="true"></span>来源相同</span>
+                {% else %}
+                  <span class="tag {{ 'tag-updated' if row.nl_relation=='来源不同' else 'tag-partial' }} tag-sm">{{ row.nl_relation }}</span>
+                {% endif %}
+              </span>
             {% else %}
               <span class="muted text-xs">最新快照未观察到</span>
             {% endif %}
           </td>
-          <td>
+          <td class="nowrap">
             {% if row.effective_in_rev %}
-              <span class="chip chip-accent" translate="no">{{ revision }}</span>
-              <span class="sub-text mono" translate="no">{{ row.effective_in_rev.version }}</span>
+              <span class="state-ok-quiet mono text-xs" title="已纳入 {{ revision }} · {{ row.effective_in_rev.version }}" translate="no"><span class="dot" aria-hidden="true"></span>{{ revision }}</span>
             {% elif row.effective %}
-              <span class="tag tag-inherited">历史采用</span>
-              <span class="sub-text mono" translate="no">{{ row.effective[-1].revision }}</span>
+              <span class="state-quiet text-xs" title="仅历史有效版包含：{{ row.effective[-1].revision }}">仅历史版包含</span>
             {% else %}
-              <span class="muted">未采用</span>
+              <span class="muted text-xs">未纳入当前版</span>
             {% endif %}
           </td>
-          <td class="align-right">
-            <button type="button" class="secondary btn-xs" aria-expanded="false" aria-controls="subrow-{{ loop.index0 }}" onclick="toggleTimeline('subrow-{{ loop.index0 }}',this)">展开</button>
+          <td class="align-right nowrap">
+            <button type="button" class="ghost btn-xs" aria-expanded="false" aria-controls="subrow-{{ loop.index0 }}" onclick="toggleTimeline('subrow-{{ loop.index0 }}',this)">展开</button>
           </td>
         </tr>
         <tr id="subrow-{{ loop.index0 }}" class="subrow" style="display:none">
@@ -203,18 +246,18 @@
                 </div>
               </div>
               <div class="tl-col">
-                <h4><span>有效版本采用记录</span><span class="muted num">{{ row.effective|length }}</span></h4>
+                <h4><span>合成有效版本收录记录</span><span class="muted num">{{ row.effective|length }}</span></h4>
                 <div class="tl-scroll">
                   {% for x in row.effective %}
                   <div class="tl-item">
                     <div><span class="chip chip-accent" translate="no">{{ x.revision }}</span> <span class="mono ml-xs" translate="no">{{ x.version }}</span></div>
                     <div class="mono muted tl-path" translate="no">{{ x.path }}</div>
                   </div>
-                  {% else %}<p class="muted text-xs">尚未纳入有效版本</p>{% endfor %}
+                  {% else %}<p class="muted text-xs">尚未纳入合成有效版本</p>{% endfor %}
                   {% if row.view in ['LEF','LIBERTY','VERILOG','CDL','SPICE'] and row.raw %}
                   <form class="mt-sm" method="post" action="{{ url_for('facts') }}">
                     <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="vendor" value="{{ vendor }}"><input type="hidden" name="library" value="{{ library }}"><input type="hidden" name="view" value="{{ row.view }}"><input type="hidden" name="path" value="{{ row.path }}"><input type="hidden" name="version" value="{{ row.raw[-1].version }}">
-                    <button type="submit" class="secondary btn-xs">提取最新结构数据 (<span translate="no">{{ row.raw[-1].version }}</span>)</button>
+                    <button type="submit" class="secondary btn-xs" title="立即解析最新交付 {{ row.raw[-1].version }} 的 Macro / Cell / Pin 结构明细">立即解析最新文件</button>
                   </form>
                   {% endif %}
                 </div>
@@ -245,14 +288,14 @@
 {% if index.revisions and rows %}
 <details class="card panel">
   <summary>
-    <span>高级维护：手工批量调整有效版本成员</span>
+    <span>高级维护：手工批量调整合成有效版本成员</span>
     <span class="toolbar-group">
       <span class="chip">批量调整</span>
       <svg class="ico chevron muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
     </span>
   </summary>
   <form class="card-body panel-divider" method="post" action="{{ url_for('effective_preview') }}">
-    <p class="muted text-sm mb-md" style="margin-top:0">以最新有效版本 <strong class="mono" translate="no">{{ index.revisions[-1] }}</strong>{% if business_ip %}（轨道 <span translate="no">{{ business_ip }}</span>）{% endif %} 为父版本生成新版本；历史版本只读不可改写，常规更新建议通过自动同步推进。</p>
+    <p class="muted text-sm mb-md" style="margin-top:0">以最新合成有效版本 <strong class="mono" translate="no">{{ index.revisions[-1] }}</strong>{% if business_ip %}（轨道 <span translate="no">{{ business_ip }}</span>）{% endif %} 为父版本生成新版本；历史版本只读不可改写，常规更新建议通过自动同步推进。</p>
     <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="vendor" value="{{ vendor }}"><input type="hidden" name="library" value="{{ library }}">{% if business_ip %}<input type="hidden" name="ip" value="{{ business_ip }}">{% endif %}<input type="hidden" name="action" value="batch">
     {% for row in rows %}
     {% set row_number=loop.index0 %}

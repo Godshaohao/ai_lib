@@ -12,12 +12,13 @@ import sys
 SCHEMA_VERSION = 'lef_liberty_check.v1'
 OUTPUT_JSON = 'lef_liberty_check.json'
 OUTPUT_MD = 'lef_liberty_check.md'
-LIBERTY_PARSER_VERSION = 'standalone-interface-3'
+LIBERTY_PARSER_VERSION = 'standalone-interface-4'
 _POWER_TYPES = {'primary_power', 'backup_power', 'internal_power'}
 _GROUND_TYPES = {'primary_ground', 'backup_ground', 'internal_ground'}
 _PROCESS_CORNER_RE = re.compile(r'(?:^|[_.-])(SSG|FFG|TTG|FFPG|SSPG|TTNOMINAL|FAST|SLOW|TYP|TT|SS|FF|SF|FS)(?=$|[_.-])', re.IGNORECASE)
 _RC_CORNER_RE = re.compile(r'(?:^|[_.-])(SIGRCMIN|SIGRCMAX)(?=$|[_.-])', re.IGNORECASE)
 _RE_ATTR = re.compile(r'^\s*([A-Za-z_][\w]*)\s*:\s*([^;]+)\s*;')
+_RE_MEMBERS = re.compile(r'^\s*members\s*\((.+)\)\s*$', re.I | re.S)
 _STREAM_MARKER = re.compile(r'[{};"/\\*\n]')
 _RE_GROUP = re.compile(r'^([A-Za-z_]\w*)\s*\((.*?)\)\s*$', re.S)
 
@@ -98,23 +99,48 @@ def parse_liberty_interface_data_file(
                     complete = False
                     note('bus_pin_without_parent_cell', text)
                     cell = {'pins': {}, 'pg_pins': {}, 'pin_order': []}
-                if not name or ',' in name or name in cell[group]:
+                raw_arg = match.group(2) if match else ''
+                pin_names = [_clean_name(part) for part in raw_arg.split(',')] if ',' in raw_arg else [name]
+                created_pins = []
+                if not pin_names or any(not pn for pn in pin_names) or len(pin_names) != len(set(pin_names)):
                     complete = False
-                value = {'name': name, 'line_start': event_line}
-                value.update({'direction': None, 'capacitance': None, 'function': None} if kind == 'pin'
-                             else {'pg_type': None, 'voltage_name': None})
-                if parent in {'bus', 'bundle'} and kind == 'pin' and value['direction'] is None:
-                    value['direction'] = record.get('direction')
-                cell[group][name] = value
-                if kind == 'pin':
-                    cell['pin_order'].append(name)
-                    if parent in {'bus', 'bundle'}:
-                        record['explicit_pin_count'] += 1
+                for pn in pin_names:
+                    if not pn:
+                        continue
+                    if pn in cell[group]:
+                        complete = False
+                    p_rec = {'name': pn, 'line_start': event_line}
+                    p_rec.update({'direction': None, 'capacitance': None, 'function': None} if kind == 'pin'
+                                 else {'pg_type': None, 'voltage_name': None})
+                    if parent in {'bus', 'bundle'} and kind == 'pin' and p_rec['direction'] is None:
+                        p_rec['direction'] = record.get('direction')
+                    cell[group][pn] = p_rec
+                    if kind == 'pin':
+                        cell['pin_order'].append(pn)
+                        if parent in {'bus', 'bundle'}:
+                            record['explicit_pin_count'] += 1
+                            record['explicit_pins'].append(p_rec)
+                    created_pins.append(p_rec)
+                if len(created_pins) == 1:
+                    value = created_pins[0]
+                elif created_pins:
+                    value = {'_multi': created_pins}
+                else:
+                    value = None
             elif kind == 'operating_conditions' and parent == 'library' and record is not None:
                 value = {'name': name}
                 record['operating_conditions'][name] = value
             elif kind in {'bus', 'bundle'} and parent == 'cell' and record is not None:
-                value = {'name': name, 'cell': record, 'direction': None, 'bus_type': None, 'explicit_pin_count': 0, 'line_start': event_line}
+                value = {
+                    'name': name,
+                    'cell': record,
+                    'direction': None,
+                    'bus_type': None,
+                    'explicit_pin_count': 0,
+                    'explicit_pins': [],
+                    'members': [],
+                    'line_start': event_line,
+                }
             stack.append((kind, value))
         elif delimiter == '}':
             if text or not stack:
@@ -124,41 +150,75 @@ def parse_liberty_interface_data_file(
                 closed_kind, closed_record = stack.pop()
                 if closed_kind == 'cell' and isinstance(closed_record, dict):
                     closed_record.pop('_library', None)
-                elif closed_kind in {'bus', 'bundle'} and closed_record.get('explicit_pin_count', 0) == 0:
+                elif closed_kind in {'bus', 'bundle'} and isinstance(closed_record, dict):
+                    parent_dir = closed_record.get('direction')
+                    if parent_dir:
+                        for p_rec in closed_record.get('explicit_pins') or ():
+                            if p_rec.get('direction') is None:
+                                p_rec['direction'] = parent_dir
+                    cell = closed_record.get('cell')
                     expanded = False
-                    if closed_kind == 'bus' and closed_record.get('bus_type') and closed_record.get('direction'):
-                        cell = closed_record.get('cell')
-                        lib_rec = cell.get('_library') if isinstance(cell, dict) else None
-                        btype = (lib_rec or {}).get('bus_types', {}).get(closed_record['bus_type'])
-                        if btype and btype.get('bit_from') is not None and btype.get('bit_to') is not None:
-                            try:
-                                b_from = int(btype['bit_from'])
-                                b_to = int(btype['bit_to'])
-                                count = abs(b_from - b_to) + 1
-                                if 1 <= count <= 4096:
-                                    step = -1 if b_from >= b_to else 1
-                                    for bit in range(b_from, b_to + step, step):
-                                        member_name = f"{closed_record['name']}[{bit}]"
-                                        if member_name in cell['pins']:
-                                            complete = False
-                                        cell['pins'][member_name] = {
-                                            'name': member_name,
-                                            'line_start': closed_record.get('line_start', event_line),
-                                            'direction': closed_record['direction'],
-                                            'capacitance': None,
-                                            'function': None,
-                                        }
-                                        cell['pin_order'].append(member_name)
-                                    expanded = True
-                            except (TypeError, ValueError):
-                                expanded = False
-                    if not expanded:
-                        complete = False
-                        note('bus_without_explicit_member_pins', closed_record.get('name', ''))
+                    if closed_kind == 'bundle' and closed_record.get('members') and isinstance(cell, dict):
+                        missing_dir = False
+                        for member_name in closed_record['members']:
+                            existing = cell['pins'].get(member_name)
+                            if existing is not None:
+                                if existing.get('direction') is None and parent_dir:
+                                    existing['direction'] = parent_dir
+                            elif parent_dir:
+                                cell['pins'][member_name] = {
+                                    'name': member_name,
+                                    'line_start': closed_record.get('line_start', event_line),
+                                    'direction': parent_dir,
+                                    'capacitance': None,
+                                    'function': None,
+                                }
+                                cell['pin_order'].append(member_name)
+                            else:
+                                missing_dir = True
+                        if not missing_dir:
+                            expanded = True
+                    if closed_record.get('explicit_pin_count', 0) == 0 and not expanded:
+                        if closed_kind == 'bus' and closed_record.get('bus_type') and parent_dir and isinstance(cell, dict):
+                            lib_rec = cell.get('_library')
+                            btype = (lib_rec or {}).get('bus_types', {}).get(closed_record['bus_type'])
+                            if btype and btype.get('bit_from') is not None and btype.get('bit_to') is not None:
+                                try:
+                                    b_from = int(btype['bit_from'])
+                                    b_to = int(btype['bit_to'])
+                                    count = abs(b_from - b_to) + 1
+                                    if 1 <= count <= 4096:
+                                        step = -1 if b_from >= b_to else 1
+                                        for bit in range(b_from, b_to + step, step):
+                                            member_name = f"{closed_record['name']}[{bit}]"
+                                            if member_name in cell['pins']:
+                                                complete = False
+                                            cell['pins'][member_name] = {
+                                                'name': member_name,
+                                                'line_start': closed_record.get('line_start', event_line),
+                                                'direction': parent_dir,
+                                                'capacitance': None,
+                                                'function': None,
+                                            }
+                                            cell['pin_order'].append(member_name)
+                                        expanded = True
+                                except (TypeError, ValueError):
+                                    expanded = False
+                        if not expanded:
+                            complete = False
+                            note('bus_without_explicit_member_pins', closed_record.get('name', ''))
         elif delimiter == ';':
             if re.match(r'^(pin|pg_pin|bus|bundle|cell|library)\s*\(', text, re.I):
                 complete = False
                 note('incomplete_object_group', text)
+            if parent == 'bundle' and record is not None:
+                m_mem = _RE_MEMBERS.match(text)
+                if m_mem:
+                    members = [_clean_name(part) for part in m_mem.group(1).split(',') if _clean_name(part)]
+                    if members:
+                        record['members'].extend(members)
+                    statement_start = line_no
+                    return
             match = _RE_ATTR.match(text + ';')
             if match and record is not None:
                 key, value = match.group(1), _clean_attr_value(match.group(2))
@@ -173,13 +233,25 @@ def parse_liberty_interface_data_file(
                     record['attrs'][key] = value
                     record['attr_lines'][key] = event_line
                 elif parent == 'pin' and key in {'direction', 'capacitance', 'function', 'related_power_pin', 'related_ground_pin'}:
-                    record[key] = value
+                    if '_multi' in record:
+                        for p_rec in record['_multi']:
+                            p_rec[key] = value
+                    else:
+                        record[key] = value
                 elif parent in {'bus', 'bundle'} and key in {'direction', 'bus_type'}:
                     record[key] = value
+                    if key == 'direction' and value:
+                        for p_rec in record.get('explicit_pins') or ():
+                            if p_rec.get('direction') is None:
+                                p_rec['direction'] = value
                 elif parent == 'type' and key in {'bit_from', 'bit_to', 'bit_width', 'downto'}:
                     record[key] = value
                 elif parent == 'pg_pin' and key in {'pg_type', 'voltage_name'}:
-                    record[key] = value
+                    if '_multi' in record:
+                        for p_rec in record['_multi']:
+                            p_rec[key] = value
+                    else:
+                        record[key] = value
                 elif parent == 'operating_conditions':
                     record[key] = value
         statement_start = line_no

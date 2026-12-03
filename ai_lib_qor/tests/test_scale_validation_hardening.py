@@ -121,7 +121,7 @@ class TestScaleValidationHardening(unittest.TestCase):
             resp = client.get('/path/library?vendor=v1&library=libA')
             self.assertEqual(resp.status_code, 200)
             html = resp.get_data(as_text=True)
-            self.assertIn('记录损坏（Schema 无效）', html)
+            self.assertIn('报告格式损坏', html)
             self.assertNotIn(f'name={corrupt_path.name}', html)
 
     def test_l1_noop_sync_reads_deliveries_linearly(self):
@@ -394,7 +394,7 @@ class TestScaleValidationHardening(unittest.TestCase):
                 self.assertEqual(m_inv.call_count, 0)
             home_html = r_home.get_data(as_text=True)
             self.assertIn('data-remote-search="1"', home_html)
-            self.assertIn('来源库清单已启用分页按需加载（共 60 个库）', home_html)
+            self.assertIn('IP 库清单已启用分页按需加载（共 60 个库）', home_html)
 
             # 2. ?view=libraries paginates 50 per page (page 2 has 10 rows)
             r_p2 = client.get('/?view=libraries&lib_page=2')
@@ -458,6 +458,37 @@ class TestScaleValidationHardening(unittest.TestCase):
             # Also confirm zero leaked .staging.tmp files in facts/
             facts_dir = library_folder(work, 'v1', 'libSub') / 'facts'
             self.assertEqual(list(facts_dir.glob('*.staging.tmp')), [])
+
+    def test_large_tsv_changes_field_exceeding_128kb_reads_cleanly(self):
+        import csv
+        from ai_lib_qor.application.minimal_effective import _audit, _audit_recover, derive_processed_versions
+        from ai_lib_qor.sources.layout import CSV_FIELD_SIZE_LIMIT, ensure_csv_field_limit
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            raw, work = root / 'raw', root / 'work'
+            _write_delivery(raw, 'v1', 'libBigTsv', '20261101_v1', 'BIG')
+            refresh_l1(work, raw_root=raw, raw=True, formal=False)
+            folder = library_folder(work, 'v1', 'libBigTsv')
+
+            # Generate a >250 KiB changes payload (well past Python's default 131072 byte csv limit)
+            big_changes = [
+                {'view': 'LIBERTY', 'path': f'LIB/corner_{i:04d}_ss_125c_0p72v_nldm.lib', 'before': None, 'after': '20261101_v1'}
+                for i in range(2500)
+            ]
+            self.assertGreater(len(json.dumps(big_changes)), 250_000)
+
+            # Reset csv limit back to Python default (128 KiB) to prove our readers raise it automatically!
+            csv.field_size_limit(131072)
+            _audit(folder, 'op_big', 'local', 'initialize', None, 'rev_0001', 'INTENT', big_changes, 'big payload test')
+            _audit_recover(folder, 'rev_0001')
+            self.assertGreaterEqual(csv.field_size_limit(), CSV_FIELD_SIZE_LIMIT)
+
+            csv.field_size_limit(131072)
+            consumed = derive_processed_versions(folder, 'libBigTsv')
+            self.assertIn('20261101_v1', consumed)
+            self.assertGreaterEqual(csv.field_size_limit(), CSV_FIELD_SIZE_LIMIT)
+            self.assertGreaterEqual(ensure_csv_field_limit(), 256 * 1024 * 1024)
 
 
 if __name__ == '__main__':

@@ -48,7 +48,8 @@ def compute_library_signature(work: Path, vendor: str, library: str) -> tuple:
         library,
         _safe_stat_sig(work / 'path_sources.json'),
         _safe_stat_sig(work / 'corner_acceptance.json'),
-        _safe_stat_sig(work / f'ip_partition_{vendor}_{library}.json'),
+        _safe_stat_sig(work / 'formal_observations.tsv'),
+        _safe_stat_sig(work / f'ip_partition_{library}.json'),
         _safe_stat_sig(lp),
         _safe_stat_sig(lp / 'delivery'),
         _safe_stat_sig(lp / 'formal'),
@@ -56,6 +57,7 @@ def compute_library_signature(work: Path, vendor: str, library: str) -> tuple:
         _safe_stat_sig(lp / 'log'),
         _safe_stat_sig(lp / 'facts'),
         _safe_stat_sig(lp / 'ip_partition.json'),
+        _safe_stat_sig(lp / 'view_pairing.json'),
         _safe_stat_sig(lp / 'file_index.json'),
         _safe_stat_sig(lp / '.file_index_manifest.json'),
         _safe_stat_sig(lp / 'auto_effective_state.json'),
@@ -66,12 +68,18 @@ def compute_library_signature(work: Path, vendor: str, library: str) -> tuple:
 
 
 def compute_work_signature(work: Path) -> tuple:
-    """Compute a fast, deterministic stat-based fingerprint of all mutable state under `work`."""
+    """Compute a fast, deterministic stat-based fingerprint of all mutable state under `work`.
+
+    Deliberately excludes bare `work` directory mtime so SQLite WAL/SHM churn on derived
+    `catalog.sqlite3` does not falsely invalidate authoritative overview read caches;
+    all authoritative root files (`path_sources.json`, `refresh_history.jsonl`,
+    `corner_acceptance.json`, legacy `ip_partition_*.json`) and `libraries/` are tracked directly.
+    """
     parts = [
-        _safe_stat_sig(work),
         _safe_stat_sig(work / 'path_sources.json'),
         _safe_stat_sig(work / 'refresh_history.jsonl'),
         _safe_stat_sig(work / 'corner_acceptance.json'),
+        _safe_stat_sig(work / 'formal_observations.tsv'),
     ]
     # Include legacy work/ip_partition_*.json files if present (covers in-place edits).
     try:
@@ -112,6 +120,7 @@ def compute_work_signature(work: Path) -> tuple:
                                     _safe_stat_sig(lp / 'log'),
                                     _safe_stat_sig(lp / 'facts'),
                                     _safe_stat_sig(lp / 'ip_partition.json'),
+                                    _safe_stat_sig(lp / 'view_pairing.json'),
                                     _safe_stat_sig(lp / 'file_index.json'),
                                     _safe_stat_sig(lp / '.file_index_manifest.json'),
                                     _safe_stat_sig(lp / 'auto_effective_state.json'),

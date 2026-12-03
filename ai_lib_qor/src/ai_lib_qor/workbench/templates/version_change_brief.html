@@ -1,0 +1,172 @@
+{% if cb %}
+{% set _cbc = cb.counts %}
+{% set _is_compact = brief_compact|default(false) %}
+{% set _max_cc = 4 if _is_compact else 6 %}
+{% set _max_cf = 4 if _is_compact else 5 %}
+<section class="card scroll-anchor change-brief-card" id="{{ brief_id|default('sec-change-brief') }}" aria-label="本版变化总览">
+  <div class="card-head">
+    <div>
+      <h2>
+        <span class="sec-idx">{{ brief_sec_num|default('01') }}</span>本版变化总览
+        <span class="muted text-xs" style="font-weight:400">· 改了什么 · 对比了哪些文件 · Macro / Pin 哪些内容变了</span>
+      </h2>
+      <p class="num text-xs muted">
+        {% if cb.source_version %}当前版本 <strong class="mono" translate="no">{{ cb.source_version }}</strong>（合成有效版本 <span class="mono" translate="no">{{ cb.revision }}</span>）{% else %}合成有效版本 <strong class="mono" translate="no">{{ cb.revision }}</strong>{% endif %}
+        · 对比基准：<strong>{% if cb.baseline == '__prev_file__' %}逐文件对比各自上一交付{% elif cb.baseline %}<span class="mono" translate="no">{{ cb.baseline }}</span>{% else %}仅单版自检（未设基线）{% endif %}</strong>
+        {% if brief_hide_3q|default(false) %}
+        · 实到 <strong>{{ _cbc.this_drop_files }}</strong> 份（沿用 {{ _cbc.inherited_files }} / 合成全集 {{ _cbc.total_files }}）· 旧版对照 <strong>{{ _cbc.compared_pairs }}</strong> 份（有变 {{ _cbc.compared_diff }}）· 对象变化 <strong>{{ _cbc.content_changes_total }}</strong> 处
+        {% endif %}
+      </p>
+    </div>
+    {% if _is_compact and brief_check_name %}
+    <a class="btn ghost btn-xs" href="{{ url_for('check_view_page',vendor=vendor,library=library,name=brief_check_name) }}#sec-change-brief">完整变化明细 →</a>
+    {% endif %}
+  </div>
+
+  {% if not brief_hide_3q|default(false) %}
+  <!-- 三问速览微条 -->
+  <div class="change-brief-3q num">
+    <div class="change-q-cell">
+      <div class="change-q-label">① 本版交付文件</div>
+      <div class="change-q-val"><strong>{{ _cbc.this_drop_files }}</strong> 份实到{% if _cbc.removed_files %} · <span class="stat-bad">移除 {{ _cbc.removed_files }}</span>{% endif %}</div>
+      <div class="change-q-sub">沿用历史 {{ _cbc.inherited_files }} 份 · 合成全集 {{ _cbc.total_files }} 份</div>
+    </div>
+    <div class="change-q-cell">
+      <div class="change-q-label">② 跨版对比文件</div>
+      {% if cb.has_baseline %}
+      <div class="change-q-val"><strong>{{ _cbc.compared_pairs }}</strong> 份有旧版对照</div>
+      <div class="change-q-sub">内容有变 <strong class="{{ 'text-warn' if _cbc.compared_diff else '' }}">{{ _cbc.compared_diff }}</strong> 份 · 内容/接口一致 <strong>{{ _cbc.compared_match }}</strong> 份</div>
+      {% else %}
+      <div class="change-q-val muted">未执行跨版对比</div>
+      <div class="change-q-sub">切换为「按文件上一交付对比」可定位逐文件变化</div>
+      {% endif %}
+    </div>
+    <div class="change-q-cell">
+      <div class="change-q-label">③ 文件内对象变化</div>
+      <div class="change-q-val">
+        <strong class="{{ 'text-warn' if _cbc.content_changes_total else '' }}">{{ _cbc.content_changes_total }}</strong> 处变化
+        {% if _cbc.current_drop_changes and _cbc.current_drop_changes != _cbc.content_changes_total %}<span class="muted text-xs">（本版 {{ _cbc.current_drop_changes }}）</span>{% endif %}
+      </div>
+      <div class="change-q-sub">Macro {{ _cbc.macro_changes }} · Pin {{ _cbc.pin_changes }} · Cell {{ _cbc.cell_changes }} · Corner {{ _cbc.corner_changes }}</div>
+    </div>
+  </div>
+  {% endif %}
+
+  <!-- 子区 A：文件内具体内容变化（Macro / Pin / Cell / Corner） -->
+  <div class="change-subblock">
+    <div class="change-subhead">
+      <strong>A. 文件内具体内容变化（Macro 尺寸 / Pin 增删改向 / Cell / Corner）</strong>
+      <span class="muted text-xs num">共 {{ _cbc.content_changes_total }} 处{% if cb.content_changes|length > _max_cc or cb.content_changes_truncated %}（展示前 {{ [cb.content_changes|length, _max_cc]|min }} 处{% if not _is_compact %} · <a href="#cv-changes-section">查看全部 ↓</a>{% endif %}）{% endif %}</span>
+    </div>
+    {% if cb.content_changes %}
+    <div class="table-wrap scroll-box-sm">
+      <table class="table-dense" aria-label="文件内具体内容变化明细">
+        <thead>
+          <tr>
+            <th scope="col" class="w-70">归属</th>
+            <th scope="col" class="w-80">View</th>
+            <th scope="col">对象与引脚</th>
+            <th scope="col" class="w-130">变化类型</th>
+            <th scope="col">旧值 → 新值</th>
+            <th scope="col">涉及文件与对比版本</th>
+            <th scope="col" class="w-150 align-right">复核与差异</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for item in cb.content_changes[:_max_cc] %}
+          {% set _has_pair_abs = item.baseline_raw_path and item.target_raw_path and item.baseline_raw_path != item.target_raw_path %}
+          <tr>
+            <td class="nowrap"><span class="tag {{ 'tag-updated' if item.is_current_drop else 'tag-inherited' }} tag-sm">{{ '本版' if item.is_current_drop else '历史' }}</span></td>
+            <td class="mono text-xs muted nowrap" translate="no">{{ item.view }}</td>
+            <td class="nowrap"><span class="chip mono" translate="no">{{ item.object_type }}</span> <strong class="mono" translate="no">{{ item.object_name }}</strong></td>
+            <td class="nowrap"><span class="tag {{ item.change_cls }} tag-sm">{{ item.change_label }}</span></td>
+            <td class="mono text-xs nowrap" translate="no"><span class="muted">{{ item.old_text }}</span> <span class="diff-arrow" aria-hidden="true">→</span> <strong>{{ item.new_text }}</strong></td>
+            <td{% if _has_pair_abs %} title="旧版: {{ item.baseline_raw_path }}&#10;新版: {{ item.target_raw_path }}"{% elif item.target_raw_path or item.baseline_raw_path %} title="{{ item.target_raw_path or item.baseline_raw_path }}"{% endif %}>
+              <div class="mono text-xs" translate="no">{{ item.path or '—' }}</div>
+              {% if item.baseline_version or item.target_version %}
+              <div class="sub-text mono" translate="no">{{ item.baseline_version or '无' }} → {{ item.target_version or '移除' }}</div>
+              {% endif %}
+            </td>
+            <td class="align-right nowrap">
+              <span class="inline-cell-row" style="justify-content:flex-end">
+                {% if item.target_raw_path or item.baseline_raw_path %}
+                <button type="button" class="copy-mini-btn" data-p="{{ item.target_raw_path or item.baseline_raw_path }}" title="复制绝对路径" onclick="copyPath(this,this.dataset.p)">路径</button>
+                {% endif %}
+                {% if _has_pair_abs %}
+                <button type="button" class="copy-mini-btn" data-o="{{ item.baseline_raw_path }}" data-n="{{ item.target_raw_path }}" title="复制终端对比命令" onclick="copyDiffCmd(this,this.dataset.o,this.dataset.n)">Diff</button>
+                {% endif %}
+                {% if brief_check_name and item.compare_old and item.compare_new and item.compare_old != item.compare_new %}
+                <a class="cell-link-muted" href="{{ url_for('facts_compare_page',vendor=vendor,library=library,check=brief_check_name,old=item.compare_old,new=item.compare_new) }}">差异 →</a>
+                {% elif not (item.target_raw_path or item.baseline_raw_path) %}<span class="muted text-xs">—</span>{% endif %}
+              </span>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="change-empty-line muted text-xs">
+      {% if cb.has_baseline %}本次已比对的解析文件内，Macro 尺寸、Pin 名称/方向、Liberty Cell/Pin 与 PVT/RC Corner 均未发现变化。{% else %}当前为单版自检模式，未设置对比基线；如需查看相对上一版改了哪些 Macro/Pin，请选择「按文件上一交付对比」重新检查。{% endif %}
+    </div>
+    {% endif %}
+  </div>
+
+  <!-- 子区 B：本次参与对比的文件清单（旧版 → 新版对照） -->
+  {% if cb.compared_files %}
+  <div class="change-subblock">
+    <div class="change-subhead">
+      <strong>B. 对比了之前的哪些文件（基线旧版 → 当前新版对照）</strong>
+      <span class="muted text-xs num">展示 {{ [cb.compared_files|length, _max_cf]|min }} / 共 {{ cb.compared_files|length }} 份变动或对比文件{% if not _is_compact and (cb.compared_files|length > _max_cf or cb.compared_files_truncated) %} · <a href="#cv-files-section">全量文件对照 ↓</a>{% endif %}</span>
+    </div>
+    <div class="table-wrap scroll-box-sm">
+      <table class="table-dense" aria-label="跨版本文件对照清单">
+        <thead>
+          <tr>
+            <th scope="col" class="w-70">归属</th>
+            <th scope="col" class="w-80">View</th>
+            <th scope="col">文件相对路径</th>
+            <th scope="col">对比版本（旧版 → 新版）</th>
+            <th scope="col" class="w-180">比对结果</th>
+            <th scope="col" class="w-180 align-right">人工复核与查看</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for cf in cb.compared_files[:_max_cf] %}
+          {% set _cf_pair_abs = cf.baseline_raw_path and cf.target_raw_path and cf.baseline_raw_path != cf.target_raw_path %}
+          <tr>
+            <td class="nowrap"><span class="tag {{ 'tag-updated' if cf.is_current_drop else 'tag-inherited' }} tag-sm">{{ '本版' if cf.is_current_drop else '历史' }}</span></td>
+            <td class="mono text-xs muted nowrap" translate="no">{{ cf.view }}</td>
+            <td class="mono text-xs" translate="no"{% if _cf_pair_abs %} title="旧版: {{ cf.baseline_raw_path }}&#10;新版: {{ cf.target_raw_path }}"{% elif cf.target_raw_path or cf.baseline_raw_path %} title="{{ cf.target_raw_path or cf.baseline_raw_path }}"{% endif %}><strong>{{ cf.path }}</strong></td>
+            <td class="mono text-xs nowrap" translate="no">
+              {% if cf.baseline_version %}
+              <span class="muted">{{ cf.baseline_version }}</span> <span class="diff-arrow" aria-hidden="true">→</span> <strong>{{ cf.target_version or '移除' }}</strong>
+              {% else %}
+              <span class="muted">无旧版</span> <span class="diff-arrow" aria-hidden="true">→</span> <strong>{{ cf.target_version }}</strong>
+              {% endif %}
+            </td>
+            <td class="nowrap"><span class="tag {{ cf.status_cls }} tag-sm">{{ cf.status_zh }}</span></td>
+            <td class="align-right nowrap">
+              <span class="inline-cell-row" style="justify-content:flex-end">
+                {% if cf.target_raw_path or cf.baseline_raw_path %}
+                <button type="button" class="copy-mini-btn" data-p="{{ cf.target_raw_path or cf.baseline_raw_path }}" title="复制绝对路径" onclick="copyPath(this,this.dataset.p)">路径</button>
+                {% endif %}
+                {% if _cf_pair_abs %}
+                <button type="button" class="copy-mini-btn" data-o="{{ cf.baseline_raw_path }}" data-n="{{ cf.target_raw_path }}" title="复制终端对比命令" onclick="copyDiffCmd(this,this.dataset.o,this.dataset.n)">Diff</button>
+                {% endif %}
+                {% if brief_check_name and cf.compare_old and cf.compare_new %}
+                <a class="btn secondary btn-xs" href="{{ url_for('facts_compare_page',vendor=vendor,library=library,check=brief_check_name,old=cf.compare_old,new=cf.compare_new) }}">文件差异</a>
+                {% elif brief_check_name and cf.fact_ref %}
+                <a class="cell-link-muted" href="{{ url_for('facts_view_page',vendor=vendor,library=library,check=brief_check_name,ref=cf.fact_ref) }}">明细</a>
+                {% elif not (cf.target_raw_path or cf.baseline_raw_path) %}<span class="muted text-xs">—</span>{% endif %}
+              </span>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+  {% endif %}
+</section>
+{% endif %}

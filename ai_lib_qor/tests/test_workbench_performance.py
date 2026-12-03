@@ -156,7 +156,7 @@ class WorkbenchPerformanceTests(unittest.TestCase):
             r3 = client.get('/')
             self.assertEqual(r3.status_code, 200)
             html3 = r3.get_data(as_text=True)
-            self.assertIn('已采纳 2/2', html3)
+            self.assertIn('已签核 2/2', html3)
 
     def test_workspace_activity_skips_parsing_out_of_window_deliveries(self):
         with tempfile.TemporaryDirectory() as td:
@@ -254,6 +254,283 @@ class WorkbenchPerformanceTests(unittest.TestCase):
                 self.assertIn('首屏展示最新 200 条', cap_html)
                 self.assertIn('20261101_IP_0_v0', cap_html)
                 self.assertNotIn('20261101_IP_0_v249', cap_html)
+
+    def test_large_library_and_check_html_stay_bounded_with_live_pagination_and_gzip(self):
+        """Regression guard for 50MB HTML bloat on multi-thousand-file IP libraries (e.g. LPDDR6_PHY / gpio)."""
+        import gzip as _gzip
+        import json as _json
+        import re as _re
+        from ai_lib_qor.application.minimal_file_index import refresh_index
+        from ai_lib_qor.application.path_refresh import refresh_l2
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            work = root / 'work'
+            folder = work / 'libraries' / 'V1' / 'LPDDR6_PHY'
+            (folder / 'delivery').mkdir(parents=True, exist_ok=True)
+            (folder / 'effective').mkdir(parents=True, exist_ok=True)
+            (folder / 'log').mkdir(parents=True, exist_ok=True)
+            (folder / 'facts').mkdir(parents=True, exist_ok=True)
+            write_atomic(work / 'path_sources.json', {'raw_root': str(root / 'raw'), 'update_formal': False})
+
+            # Synthesize a real 3,000-file delivery + real L2/L3 (1000 LIBERTY, 1000 DB, 500 LEF, 500 GDS)
+            deliv_views = {}
+            all_file_keys = []
+            check_files = []
+            for view_name, count, ext in (('LIBERTY', 1000, 'lib'), ('DB', 1000, 'db'), ('LEF', 500, 'lef'), ('GDS', 500, 'gds')):
+                deliv_views[view_name] = []
+                for i in range(count):
+                    rel = f'{view_name}/lpddr6_phy_corner_{i:04d}.{ext}'
+                    phys = f'/nfs/vendor/foundry/n3/lpddr6_phy/20261127_r1/{rel}'
+                    deliv_views[view_name].append(rel)
+                    all_file_keys.append(f'{view_name}:{rel}')
+                    check_files.append({
+                        'view': view_name,
+                        'path': rel,
+                        'version': '20261127_r1',
+                        'absolute_path': phys,
+                        'status': 'PARSED' if view_name == 'LEF' and i < 5 else 'NOT_CHECKED',
+                        'facts': None,
+                        'note': 'ok',
+                    })
+
+            write_atomic(folder / 'delivery' / 'delivery_LPDDR6_PHY_20261127_r1.json', {
+                'vendor': 'V1',
+                'library': 'LPDDR6_PHY',
+                'version': '20261127_r1',
+                'version_date': '2026-11-27',
+                'directory_mtime': '2026-11-27T07:00:00Z',
+                'root': '/nfs/vendor/foundry/n3/lpddr6_phy/20261127_r1',
+                'views': deliv_views,
+            })
+            refresh_l2(work, vendor='V1', library='LPDDR6_PHY')
+            refresh_index(work, 'V1', 'LPDDR6_PHY')
+
+            # Synthesize a heavy CheckResult with 600 rule entries (one with 2000 scope_file_keys!) and 600 changes
+            pool_rel = 'facts/fact_ca_dummy.json.gz'
+            (folder / pool_rel).write_bytes(_gzip.compress(_json.dumps({
+                'view': 'LEF', 'parser': {'name': 'lef', 'version': '1'}, 'parse_status': 'COMPLETE',
+                'covered_sections': ['MACRO'], 'units': {}, 'objects': {'macros': []},
+            }).encode('utf-8')))
+
+            heavy_checks = [{
+                'check_id': 'MANIFEST_CHECK',
+                'result': 'FAIL',
+                'coverage': 'MANIFEST',
+                'detail': 'Huge scope check across 2000 files',
+                'scope_file_keys': all_file_keys[:2000],
+                'facts_refs': [],
+            }]
+            for i in range(600):
+                heavy_checks.append({
+                    'check_id': 'LEF_LIBERTY_PIN_MATCH',
+                    'result': 'FAIL' if i < 5 else 'PASS',
+                    'coverage': 'FULL',
+                    'detail': f'Pin check entry #{i:04d}',
+                    'scope_file_keys': [all_file_keys[i % len(all_file_keys)]],
+                    'facts_refs': ['ref_0'],
+                })
+            heavy_changes = [
+                {
+                    'view': 'LEF',
+                    'path': f'LEF/lpddr6_phy_corner_{i % 500:04d}.lef',
+                    'baseline_version': '20261120_r0',
+                    'version': '20261127_r1',
+                    'object_type': 'PIN',
+                    'object_name': f'DQ_{i:04d}',
+                    'attribute': 'DIRECTION',
+                    'old_value': 'INPUT',
+                    'new_value': 'INOUT',
+                    'unit': None,
+                    'facts_refs': ['ref_0', 'ref_0'],
+                }
+                for i in range(600)
+            ]
+            chk_name = 'check_rev_0001_20261127_1.json'
+            check_doc = {
+                'schema_version': 'check_result.path.v1',
+                'run_id': 'run_00000000000000000000000000000009',
+                'vendor': 'V1',
+                'library': 'LPDDR6_PHY',
+                'revision': 'rev_0001',
+                'baseline': None,
+                'run_at': '2026-11-27T08:00:00Z',
+                'state': 'PARTIAL',
+                'files': check_files,
+                'checks': heavy_checks,
+                'comparisons': [],
+                'partial_comparisons': [],
+                'changes': heavy_changes,
+                'facts_evidence': {
+                    'ref_0': {
+                        'storage': 'CONTENT_ADDRESSED_POOL',
+                        'schema_version': 'file_facts.path.v1',
+                        'pool_file': pool_rel,
+                        'source_sha256': '0' * 64,
+                        'view': 'LEF',
+                        'source': {'relative_path': 'LEF/lpddr6_phy_corner_0000.lef', 'version': '20261127_r1'},
+                        'selection': {},
+                        'parsed_at': '2026-11-27T08:00:00Z',
+                        'parser': {'name': 'lef', 'version': '1'},
+                        'parse_status': 'COMPLETE',
+                        'covered_sections': ['MACRO'],
+                        'units': {},
+                    }
+                },
+                'summary': {
+                    'failed_checks': 6,
+                    'inconclusive_checks': 0,
+                    'failed_files': 0,
+                    'files_with_new_source': 0,
+                    'files_with_confirmed_content_change': 5,
+                },
+                'note': 'synthetic heavy check',
+            }
+            write_atomic(folder / 'log' / chk_name, check_doc)
+
+            app = create_path_app(work)
+            self.addCleanup(app.extensions['jobs'].shutdown, wait=True)
+            client = app.test_client()
+
+            # 1) /path/library HTML must stay strictly bounded (< 350 KB uncompressed, < 50 KB gzipped)
+            #    and build_check_view must NOT call read_pool (uses lightweight stat-cached verification)!
+            with patch('ai_lib_qor.application.facts_pool.read_pool', side_effect=AssertionError('build_check_view 不应全量反序列化 Facts 池')):
+                r_lib = client.get('/path/library?vendor=V1&library=LPDDR6_PHY')
+                r_lib_gz = client.get('/path/library?vendor=V1&library=LPDDR6_PHY', headers={'Accept-Encoding': 'gzip'})
+                r_cv = client.get(f'/path/check/view?vendor=V1&library=LPDDR6_PHY&name={chk_name}')
+
+            self.assertEqual(r_lib.status_code, 200)
+            lib_bytes = r_lib.get_data()
+            lib_html = lib_bytes.decode('utf-8')
+            self.assertLess(len(lib_bytes), 350_000, f'Library HTML too large: {len(lib_bytes)} bytes')
+            self.assertIn('data-server-paged="1"', lib_html)
+            self.assertIn('id="members-pager"', lib_html)
+            self.assertIn('共 3000 项', lib_html)
+            # Script modal must NOT inline 1000 .db / 500 .lef / 1000 .lib paths
+            self.assertNotIn('lpddr6_phy_corner_0999.db', lib_html)
+            # Only 100 rows rendered inside #members-table tbody
+            mem_tbody = lib_html.split('id="members-table"', 1)[1].split('<tbody>', 1)[1].split('</tbody>', 1)[0]
+            self.assertEqual(len(_re.findall(r'<tr\b', mem_tbody)), 100)
+
+            # Gzip response shrinks wire payload dramatically (< 40 KB)
+            self.assertEqual(r_lib_gz.status_code, 200)
+            self.assertEqual(r_lib_gz.headers.get('Content-Encoding'), 'gzip')
+            self.assertLess(len(r_lib_gz.get_data()), 40_000)
+            self.assertEqual(_gzip.decompress(r_lib_gz.get_data()), lib_bytes)
+
+            # 2) Live paginated JSON API for members & lazy script files
+            r_m2 = client.get('/api/v1/library/members?vendor=V1&library=LPDDR6_PHY&view=DB&q=099&page=1&page_size=50')
+            self.assertEqual(r_m2.status_code, 200)
+            m2 = r_m2.get_json()
+            self.assertEqual(m2['total'], 3000)
+            self.assertEqual(m2['matched'], 11)  # 0099 + 0990..0999
+            self.assertTrue(any('0999.db' in row['relative_path'] for row in m2['rows']))
+
+            r_sf = client.get('/api/v1/scripts/files?vendor=V1&library=LPDDR6_PHY&revision=rev_0001')
+            self.assertEqual(r_sf.status_code, 200)
+            sf = r_sf.get_json()
+            self.assertEqual(len(sf['db_files']), 1000)
+            self.assertEqual(len(sf['lef_files']), 500)
+            self.assertEqual(len(sf['lib_files']), 1000)
+
+            # 3) /path/check/view HTML must also stay strictly bounded (< 300 KB) + live files/changes APIs
+            self.assertEqual(r_cv.status_code, 200)
+            cv_bytes = r_cv.get_data()
+            cv_html = cv_bytes.decode('utf-8')
+            self.assertLess(len(cv_bytes), 300_000, f'CheckView HTML too large: {len(cv_bytes)} bytes')
+            self.assertIn('id="cv-files-pager"', cv_html)
+            self.assertIn('id="cv-ch-pager"', cv_html)
+            self.assertIn('已内联前 50 / 共 600 条结论', cv_html)
+
+            r_cf = client.get(f'/api/v1/check/files?vendor=V1&library=LPDDR6_PHY&name={chk_name}&view=GDS&q=0499')
+            self.assertEqual(r_cf.status_code, 200)
+            self.assertEqual(r_cf.get_json()['matched'], 1)
+
+            r_cc = client.get(f'/api/v1/check/changes?vendor=V1&library=LPDDR6_PHY&name={chk_name}&q=DQ_0599')
+            self.assertEqual(r_cc.status_code, 200)
+            self.assertEqual(r_cc.get_json()['matched'], 1)
+
+            # 4) Static JS/CSS assets are served gzip-compressed when client accepts gzip
+            r_js = client.get('/static/path_workbench.js', headers={'Accept-Encoding': 'gzip'})
+            r_css = client.get('/static/path_workbench.css', headers={'Accept-Encoding': 'gzip'})
+            self.assertEqual(r_js.status_code, 200)
+            self.assertEqual(r_js.headers.get('Content-Encoding'), 'gzip')
+            self.assertLess(len(r_js.get_data()), 60_000)
+            self.assertIn('applyMemberFilters', _gzip.decompress(r_js.get_data()).decode('utf-8'))
+            self.assertEqual(r_css.status_code, 200)
+            self.assertEqual(r_css.headers.get('Content-Encoding'), 'gzip')
+            self.assertLess(len(r_css.get_data()), 35_000)
+
+            # 5) Shared lib_members_snap cache & build_check_view cache hit cleanly,
+            #    and in-place truncation of a Facts pool blob invalidates build_check_view immediately!
+            with patch(
+                'ai_lib_qor.workbench.routes_api.build_library_members_snapshot',
+                side_effect=AssertionError('Page 2 API 应命中与 library_page 共享的快照缓存'),
+            ):
+                r_m_hit = client.get('/api/v1/library/members?vendor=V1&library=LPDDR6_PHY&page=2')
+                self.assertEqual(r_m_hit.status_code, 200)
+                self.assertEqual(len(r_m_hit.get_json()['rows']), 100)
+
+            with patch(
+                'ai_lib_qor.reporting.qor_views.load_check_bundle',
+                side_effect=AssertionError('Warm check/files API 应命中 build_check_view 缓存'),
+            ):
+                r_cf_hit = client.get(f'/api/v1/check/files?vendor=V1&library=LPDDR6_PHY&name={chk_name}&page=2')
+                self.assertEqual(r_cf_hit.status_code, 200)
+                self.assertEqual(len(r_cf_hit.get_json()['rows']), 100)
+
+            # In-place truncation of pool file must invalidate build_check_view cache immediately
+            (folder / pool_rel).write_bytes(b'corrupt_gz_12')
+            r_cv_bad = client.get(f'/api/v1/check?vendor=V1&library=LPDDR6_PHY&name={chk_name}')
+            self.assertEqual(r_cv_bad.status_code, 200)
+            self.assertIn('ref_0', r_cv_bad.get_json()['unavailable_facts'])
+
+    def test_fast_validate_strict_rejection_and_wal_signature_stability(self):
+        from ai_lib_qor.versions.fast_validate import (
+            fast_validate_check_result_path,
+            fast_validate_delivery_minimal,
+            fast_validate_file_index_path,
+        )
+        from ai_lib_qor.versions.store import validate
+
+        # 1) Fast validators MUST reject malformed inputs and fall back to Draft202012Validator ValueError
+        bad_fi = {'vendor': 'V1', 'library': 'L1', 'deliveries': [], 'nl_snapshots': [], 'revisions': ['rev_0001', 'rev_0001'], 'views': {}}
+        self.assertFalse(fast_validate_file_index_path(bad_fi))
+        with self.assertRaises(ValueError):
+            validate(bad_fi, 'file_index_path')
+
+        bad_dm = {
+            'vendor': 'V1', 'library': 'L1', 'version': 'v1', 'version_date': '2026-11-27',
+            'directory_mtime': '2026-11-27T00:00:00Z', 'directory_created_at': '2026-11-27T00:00:00Z',
+            'root': '/r', 'views': {},
+        }
+        self.assertFalse(fast_validate_delivery_minimal(bad_dm))
+        with self.assertRaises(ValueError):
+            validate(bad_dm, 'delivery_minimal')
+
+        bad_cr = {
+            'schema_version': 'check_result.path.v1', 'run_id': 'r1', 'vendor': 'V1', 'library': 'L1',
+            'revision': 'rev_0001', 'baseline': None, 'run_at': '2026-11-27T00:00:00Z', 'state': 'SUCCEEDED',
+            'files': [], 'checks': [], 'comparisons': [], 'changes': [],
+            # bool is subclass of int in Python — must be rejected strictly!
+            'summary': {
+                'failed_checks': True, 'inconclusive_checks': 0, 'failed_files': 0,
+                'files_with_new_source': 0, 'files_with_confirmed_content_change': 0,
+            },
+            'note': 'bad bool',
+        }
+        self.assertFalse(fast_validate_check_result_path(bad_cr))
+        with self.assertRaises(ValueError):
+            validate(bad_cr, 'check_result_path')
+
+        # 2) Writing derived SQLite WAL files in work root must NOT invalidate compute_work_signature
+        with tempfile.TemporaryDirectory() as td:
+            work = Path(td)
+            write_atomic(work / 'path_sources.json', {'raw_root': str(work / 'raw'), 'update_formal': False})
+            sig_before = compute_work_signature(work)
+            (work / 'catalog.sqlite3-wal').write_bytes(b'wal-churn')
+            sig_after = compute_work_signature(work)
+            self.assertEqual(sig_before, sig_after)
 
 
 if __name__ == '__main__':

@@ -9,7 +9,12 @@ from ai_lib_qor.sources.root_inventory import inventory_sources, update_pointer
 from ai_lib_qor.sources.timestamps import instant, utc_text
 from ai_lib_qor.versions.runtime import check_cancel, emit_progress
 from ai_lib_qor.versions.store import locked, write_atomic
-from .ip_partition import active_tracks_for_library, partition_library_ips
+from .ip_partition import (
+    active_tracks_for_library,
+    is_member_allowed,
+    partition_library_ips,
+    resolve_track_membership,
+)
 from .minimal_effective import (
     _audit_recover,
     _candidate,
@@ -36,6 +41,7 @@ from .minimal_file_index import (
     refresh_index_locked,
 )
 from .path_config import (
+    effective_path_normalization,
     excluded_versions,
     ignored_unadopted_files,
     initial_delivery_tail,
@@ -47,34 +53,113 @@ from .path_config import (
 from .path_query import unadopted_new_files
 
 
-def _build_auto_evolution_ops(members, delivery, ver, ranks, *, processed_set, ignored):
-    """Build L2 auto-evolution set ops for a candidate delivery.
+def _build_auto_evolution_ops(
+    members,
+    delivery,
+    ver,
+    ranks,
+    *,
+    processed_set,
+    ignored,
+    membership=None,
+    deliveries=None,
+    path_policy=None,
+):
+    """Build L2 auto-evolution set/remove/relocations ops for a candidate delivery.
 
     Rules:
-    - Existing members present in `delivery` upgrade whenever `ranks[ver] > ranks[current_ver]`.
-    - Brand-new file paths in `delivery` (not in `members` and not in `ignored`) are automatically merged
-      ONLY when `ver` is strictly newer than the current baseline (`ranks[ver] > baseline_rank`),
-      where `baseline_rank` spans current member sources and already-processed versions.
+    - Existing members present at exact `(view, path)` in `delivery` upgrade whenever `ranks[ver] > ranks[current_ver]`
+      and `(ver, view, path)` is permitted by `membership`.
+    - Re-rooted deliveries: when an incoming `(view, new_path)` uniquely matches a single existing member
+      `(view, old_path)` by `(view, canonical_path)` with `ranks[ver] > ranks[old_ver]` and ZERO intra-delivery or
+      existing-set collision, replace `old_path` with `new_path` and record `relocations` (preventing member bloat).
+      On any collision/ambiguity, NEVER auto-remove existing members.
+    - Brand-new file paths in `delivery` (not matched by exact path or unique logical key, not in `ignored`, and
+      permitted by `membership`) are automatically merged ONLY when `ranks[ver] > baseline_rank`.
     - Missing members in `delivery` are always inherited (never deleted).
     """
+    from .file_identity import analyze_delivery_identities, format_logical_key
+
     baseline_rank = max((ranks[v] for v in (*members.values(), *processed_set) if v in ranks), default=-1)
     ops_set = []
+    ops_remove = []
+    ops_relocs = []
     updated_count = 0
     added_count = 0
+    matched_old: set[tuple[str, str]] = set()
+    matched_new: set[tuple[str, str]] = set()
 
+    # Pass 1: exact (view, path) upgrades
     for view, path in sorted(members):
-        if path in delivery['views'].get(view, []) and members[(view, path)] in ranks and ranks[ver] > ranks[members[(view, path)]]:
-            ops_set.append({'view': view, 'version': ver, 'path': path})
-            updated_count += 1
+        if not is_member_allowed(membership, ver, view, path):
+            continue
+        if path in delivery['views'].get(view, []):
+            matched_old.add((view, path))
+            matched_new.add((view, path))
+            if members[(view, path)] in ranks and ranks[ver] > ranks[members[(view, path)]]:
+                ops_set.append({'view': view, 'version': ver, 'path': path})
+                updated_count += 1
 
+    # Pass 2: collision-free logical-key relocation replacement
+    if deliveries is not None:
+        old_id_by_ver = {
+            ov: analyze_delivery_identities(deliveries[ov].get('views') or {}, policy=path_policy)
+            for ov in {v for v in members.values() if v in deliveries}
+        }
+        inc_id = analyze_delivery_identities(delivery.get('views') or {}, policy=path_policy)
+        old_by_lkey: dict[tuple[str, str], list[tuple[str, str]]] = {}
+        for (v, p), ov in sorted(members.items()):
+            canon = (old_id_by_ver.get(ov) or {}).get('by_rel', {}).get((v, p), p)
+            old_by_lkey.setdefault((v, canon), []).append((p, ov))
+
+        for view, paths in sorted((delivery.get('views') or {}).items()):
+            for new_path in sorted(paths):
+                if (view, new_path) in matched_new:
+                    continue
+                if not is_member_allowed(membership, ver, view, new_path):
+                    continue
+                canon = inc_id['by_rel'].get((view, new_path), new_path)
+                lkey = (view, canon)
+                if lkey in inc_id['collisions']:
+                    continue
+                if len(inc_id['by_logical'].get(lkey, [])) != 1:
+                    continue
+                old_cands = [
+                    (op, ov) for op, ov in old_by_lkey.get(lkey, [])
+                    if (view, op) not in matched_old
+                ]
+                if len(old_cands) != 1:
+                    continue
+                old_path, old_ver = old_cands[0]
+                if old_path != new_path and old_ver in ranks and ranks[ver] > ranks[old_ver]:
+                    ops_set.append({'view': view, 'version': ver, 'path': new_path})
+                    ops_remove.append({'view': view, 'path': old_path})
+                    ops_relocs.append({
+                        'view': view,
+                        'logical_key': format_logical_key(view, canon),
+                        'from_version': old_ver,
+                        'from_path': old_path,
+                        'to_version': ver,
+                        'to_path': new_path,
+                    })
+                    matched_old.add((view, old_path))
+                    matched_new.add((view, new_path))
+                    updated_count += 1
+
+    # Pass 3: truly new paths (only when ver strictly advances past baseline_rank)
     if ranks[ver] > baseline_rank:
         for view, paths in sorted((delivery.get('views') or {}).items()):
             for path in sorted(paths):
-                if (view, path) not in members and (view, path) not in ignored:
+                if not is_member_allowed(membership, ver, view, path):
+                    continue
+                if (view, path) not in matched_new and (view, path) not in members and (view, path) not in ignored:
                     ops_set.append({'view': view, 'version': ver, 'path': path})
                     added_count += 1
 
-    return {'set': ops_set, 'remove': []}, updated_count, added_count
+    ops = {'set': ops_set, 'remove': ops_remove}
+    if ops_relocs:
+        ops['relocations'] = ops_relocs
+    return ops, updated_count, added_count
 
 
 def _target_libraries(work, vendor=None, library=None):
@@ -182,6 +267,7 @@ def _evolve_library_l2_locked(
 
     excluded = excluded_versions(work, vendor, library)
     ignored = ignored_unadopted_files(work, vendor, library)
+    norm_policy = effective_path_normalization(work, vendor, library)
     derived_processed = derive_processed_versions(folder, library, history=history)
     processed_set = (set(processed_list) | derived_processed) - set(pending_list)
     processed_list = list(dict.fromkeys([*processed_list, *sorted(derived_processed - set(pending_list))]))
@@ -208,7 +294,14 @@ def _evolve_library_l2_locked(
             members = _flat(parent_row['views'])
             delivery = deliveries[ver]
             ops, updated_cnt, added_cnt = _build_auto_evolution_ops(
-                members, delivery, ver, ranks, processed_set=processed_set, ignored=ignored,
+                members,
+                delivery,
+                ver,
+                ranks,
+                processed_set=processed_set,
+                ignored=ignored,
+                deliveries=deliveries,
+                path_policy=norm_policy,
             )
             if ops['set']:
                 _, _, row = _candidate(
@@ -426,12 +519,25 @@ def _latest_formal_file(folder):
     return candidates[-1][2]
 
 
-def _formal_covers_versions(formal_path: Path, allowed_versions: set[str]) -> bool:
+def _formal_covers_versions(formal_path: Path, allowed_versions: set[str], *, deliveries=None, membership=None) -> bool:
     try:
         formal = json.loads(formal_path.read_text(encoding='utf-8'))
-        for versions in (formal.get('views') or {}).values():
-            if any(ver in allowed_versions and links for ver, links in versions.items()):
-                return True
+        for view, versions in (formal.get('views') or {}).items():
+            for ver, links in versions.items():
+                if ver not in allowed_versions or not links:
+                    continue
+                if membership is None or membership['selections'].get(ver) is None:
+                    return True
+                delivery = (deliveries or {}).get(ver)
+                if not delivery:
+                    continue
+                d_root = Path(delivery['root'])
+                for link in links:
+                    resolved = Path(link.get('raw_path', link['resolved']))
+                    if d_root.is_absolute() and resolved.is_absolute() and resolved.is_relative_to(d_root):
+                        raw = resolved.relative_to(d_root).as_posix()
+                        if is_member_allowed(membership, ver, view, raw):
+                            return True
     except (OSError, ValueError, TypeError, AttributeError):
         return False
     return False
@@ -471,6 +577,7 @@ def _evolve_track_l2_locked(
         return {'initialized': 0, 'published': 0, 'events': [], 'unchanged': 1}
 
     allowed_set = set(ordered_track)
+    membership = resolve_track_membership(work, vendor, library, ip)
     initialized = 0
     published = 0
     events = []
@@ -480,7 +587,7 @@ def _evolve_track_l2_locked(
         if not auto_init_from_formal:
             return {'initialized': 0, 'published': 0, 'events': [], 'unchanged': 1}
         formal_path = _latest_formal_file(folder)
-        if formal_path is not None and _formal_covers_versions(formal_path, allowed_set):
+        if formal_path is not None and _formal_covers_versions(formal_path, allowed_set, deliveries=deliveries, membership=membership):
             res = initialize_from_formal(
                 work,
                 vendor,
@@ -491,6 +598,7 @@ def _evolve_track_l2_locked(
                 business_ip=ip,
                 ip_type=ip_type,
                 allowed_versions=allowed_set,
+                membership=membership,
                 _folder_locked=True,
             )
             if res.get('state') in ('PUBLISHED', 'PUBLISHED_INDEX_STALE'):
@@ -507,6 +615,7 @@ def _evolve_track_l2_locked(
                 ip_type=ip_type,
                 actor=actor,
                 refresh_idx=False,
+                membership=membership,
                 _folder_locked=True,
             )
             if res.get('state') in ('PUBLISHED', 'PUBLISHED_INDEX_STALE'):
@@ -533,6 +642,7 @@ def _evolve_track_l2_locked(
 
     ranks = {ver: idx for idx, ver in enumerate(ordered_track)}
     ignored = ignored_unadopted_files(work, vendor, library)
+    norm_policy = effective_path_normalization(work, vendor, library)
     state = load_auto_effective_state(folder, business_ip=ip)
     pending_list = [v for v in state['pending'] if v in ranks]
     processed_list = list(state['processed'])
@@ -548,7 +658,15 @@ def _evolve_track_l2_locked(
             members = _flat(parent_row['views'])
             delivery = deliveries[ver]
             ops, updated_cnt, added_cnt = _build_auto_evolution_ops(
-                members, delivery, ver, ranks, processed_set=processed_set, ignored=ignored,
+                members,
+                delivery,
+                ver,
+                ranks,
+                processed_set=processed_set,
+                ignored=ignored,
+                membership=membership,
+                deliveries=deliveries,
+                path_policy=norm_policy,
             )
             if ops['set']:
                 _, _, row = _candidate(
@@ -560,6 +678,7 @@ def _evolve_track_l2_locked(
                     business_ip=ip,
                     ip_type=ip_type,
                     allowed_versions=allowed_set,
+                    membership=membership,
                     history=history,
                     deliveries=deliveries,
                     excluded=excluded,

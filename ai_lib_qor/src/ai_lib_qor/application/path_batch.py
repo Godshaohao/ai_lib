@@ -41,6 +41,7 @@ def check_pending(
     library=None,
     business_ip=None,
     ip_type=None,
+    delivery=None,
     render_excel=False,
     single_renderer=None,
     rerun=False,
@@ -50,11 +51,19 @@ def check_pending(
     progress_cb=None,
     cancel_event=None,
 ):
-    """Run single-revision checks for libraries/tracks whose latest effective revision lacks a saved check."""
+    """Run single-revision checks for libraries/tracks whose latest effective revision lacks a saved check.
+
+    When `delivery` is specified, scopes execution to all tracks (or single-track libraries) that
+    participate in that physical delivery version, checking the revision adopting that delivery.
+    """
+    from .minimal_effective import _deliveries, _flat
+    from .path_query import delivery_coverage
+
     root = Path(work).resolve(strict=True)
     query = PathDataQuery(root)
     wanted_ip = _norm_business_ip(business_ip)
     wanted_type = ip_type.strip().casefold() if isinstance(ip_type, str) and ip_type.strip() else None
+    wanted_delivery = delivery.strip() if isinstance(delivery, str) and delivery.strip() else None
     lib_targets = _iter_targets(root, vendor=vendor, library=library)
 
     # Expand multi-track libraries into per-(vendor, library, business_ip) units while preserving single-track libraries.
@@ -63,13 +72,27 @@ def check_pending(
         ip_cfg = library_ip_config(root, v, lib)
         if wanted_type is not None and (ip_cfg['ip_type'] or '').casefold() != wanted_type:
             continue
+        folder = library_folder(root, v, lib)
+        if wanted_delivery is not None:
+            lib_delivs = _deliveries(folder, v, lib)
+            if wanted_delivery not in lib_delivs:
+                continue
         if ip_cfg['is_multi_track']:
-            folder = library_folder(root, v, lib)
             tinfo = active_tracks_for_library(root, v, lib)
             ips = list(dict.fromkeys([*tinfo['tracks'].keys(), *list_track_effective_ips(folder, lib)]))
             for ip in ips:
                 if wanted_ip is not None and ip != wanted_ip:
                     continue
+                if wanted_delivery is not None:
+                    in_track = wanted_delivery in (tinfo['tracks'].get(ip) or [])
+                    if not in_track:
+                        try:
+                            h_chk = _history(folder, lib, business_ip=ip)
+                        except (OSError, ValueError):
+                            h_chk = []
+                        in_hist = any(wanted_delivery in set(_flat(r.get('views') or {}).values()) for _, _, r in h_chk)
+                        if not in_hist:
+                            continue
                 work_units.append((v, lib, ip, ip_cfg['ip_type']))
         else:
             if wanted_ip is not None:
@@ -99,8 +122,9 @@ def check_pending(
             errors.append(err_row)
             continue
 
+        folder = library_folder(root, v, lib)
+        hist = None
         if ip is not None:
-            folder = library_folder(root, v, lib)
             try:
                 hist = _history(folder, lib, business_ip=ip)
             except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -109,6 +133,11 @@ def check_pending(
             revs = [r[2]['revision'] for r in hist]
         else:
             revs = index.get('revisions') or []
+            if wanted_delivery is not None:
+                try:
+                    hist = _history(folder, lib)
+                except (OSError, ValueError):
+                    hist = []
 
         if not revs:
             row = {'vendor': v, 'library': lib}
@@ -118,8 +147,19 @@ def check_pending(
             skipped_no_revision.append(row)
             continue
 
-        latest = revs[-1]
-        baseline = revs[-2] if len(revs) >= 2 else None
+        target_idx = len(revs) - 1
+        if wanted_delivery is not None and hist:
+            scored = []
+            for i, (_, _, h_row) in enumerate(hist):
+                cnt = sum(1 for src_ver in _flat(h_row.get('views') or {}).values() if src_ver == wanted_delivery)
+                if cnt > 0:
+                    scored.append((cnt, i))
+            if scored:
+                # Pick the revision with the most members sourced from `wanted_delivery` (ties -> latest rev)
+                # so a later revision that overwrote part of `wanted_delivery` does not shadow the full adoption rev.
+                target_idx = max(scored)[1]
+        latest = revs[target_idx]
+        baseline = revs[target_idx - 1] if target_idx >= 1 else None
         rerun_reason = 'FORCED_RERUN' if rerun else None
         eff_plugins = effective_check_plugins(root, v, lib, ip_type=lib_ip_type, explicit_plugins=plugins)
         expected_plugins = [name for name, _ in resolve_path_plugins(eff_plugins)]
@@ -210,7 +250,7 @@ def check_pending(
             'PARTIAL' if any(x['state'] != 'SUCCEEDED' for x in checked) else 'SUCCEEDED'
         )
     )
-    return {
+    out = {
         'work': str(root),
         'state': overall_state,
         'render_excel': render_excel,
@@ -226,3 +266,11 @@ def check_pending(
         'skipped_no_revision': skipped_no_revision,
         'errors': errors,
     }
+    if wanted_delivery is not None:
+        out['delivery'] = wanted_delivery
+        if vendor and library:
+            try:
+                out['delivery_coverage'] = delivery_coverage(root, vendor, library, wanted_delivery)
+            except (OSError, ValueError):
+                pass
+    return out

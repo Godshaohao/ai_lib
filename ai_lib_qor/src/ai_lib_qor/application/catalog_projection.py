@@ -446,13 +446,14 @@ def _library_folder_sig(
     cfg = work_cfg if work_cfg is not None else _load_work_cfg_safe(work)
     parts = [
         _library_config_slice(cfg, vendor, library),
-        _safe_stat_token(work / f'ip_partition_{vendor}_{library}.json'),
+        _safe_stat_token(work / f'ip_partition_{library}.json'),
         _safe_stat_token(folder),
         _safe_stat_token(folder / 'delivery'),
         _safe_stat_token(folder / 'formal'),
         _safe_stat_token(folder / 'effective'),
         _safe_stat_token(folder / 'log'),
         _safe_stat_token(folder / 'ip_partition.json'),
+        _safe_stat_token(folder / 'view_pairing.json'),
         _safe_stat_token(folder / 'file_index.json'),
         _safe_stat_token(folder / '.file_index_manifest.json'),
         _safe_stat_token(folder / 'latest_effective.json'),
@@ -573,7 +574,7 @@ def _collect_library_rows(
     is_multi_track = False
     ip_list: list[str] = []
     tracks_counts: dict[str, int] = {}
-    ver_to_track: dict[str, str] = {}
+    ver_to_tracks: dict[str, list[str]] = {}
     nr_versions: set[str] = set()
     needs_review_count = 0
     try:
@@ -586,7 +587,17 @@ def _collect_library_rows(
             tracks_counts = {k: len(vs) for k, vs in tracks_map.items()}
             for ip_name, vs in tracks_map.items():
                 for dv in vs:
-                    ver_to_track[dv] = ip_name
+                    bucket = ver_to_tracks.setdefault(dv, [])
+                    if ip_name not in bucket:
+                        bucket.append(ip_name)
+    except (OSError, ValueError, TypeError):
+        pass
+    ver_to_track: dict[str, str] = {
+        dv: (ips[0] if len(ips) == 1 else ','.join(sorted(ips)))
+        for dv, ips in ver_to_tracks.items()
+    }
+    try:
+        if is_multi_track:
             nr = tinfo.get('needs_review') or {}
             c_list = nr.get('conflicts') or []
             u_list = nr.get('unassigned') or []
@@ -1402,7 +1413,7 @@ def sync_library_projection(work, vendor: str, library: str, *, best_effort: boo
     return {'synced': True, 'vendor': vendor, 'library': library, 'db_path': res['db_path']}
 
 
-def is_projection_fresh_readonly(work) -> bool:
+def is_projection_fresh_readonly(work, *, fresh_ttl_s: float = 0.0) -> bool:
     """Pure read-only check: True iff projection DB exists, matches schema/work_root, and all library sigs match."""
     if not catalog_enabled(work):
         return False
@@ -1410,6 +1421,13 @@ def is_projection_fresh_readonly(work) -> bool:
     target = catalog_db_path(root)
     if not target.is_file() or target.is_symlink() or target.parent.is_symlink():
         return False
+    cache_key = (str(root), str(target))
+    if fresh_ttl_s > 0:
+        cur_db_tok = _db_stat_token(target)
+        with _FRESHNESS_LOCK:
+            cached = _FRESHNESS_CACHE.get(cache_key)
+        if cached is not None and (time.monotonic() - cached[0]) <= fresh_ttl_s and cached[1] == cur_db_tok:
+            return True
     try:
         conn = _connect(target, readonly=True)
         try:
@@ -1436,6 +1454,9 @@ def is_projection_fresh_readonly(work) -> bool:
     for v, lib, folder in current_libs:
         if stored_sigs.get((v, lib)) != _library_folder_sig(root, v, lib, folder, work_cfg=work_cfg):
             return False
+    if fresh_ttl_s > 0:
+        with _FRESHNESS_LOCK:
+            _FRESHNESS_CACHE[cache_key] = (time.monotonic(), _db_stat_token(target))
     return True
 
 

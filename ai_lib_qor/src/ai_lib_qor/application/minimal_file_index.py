@@ -35,21 +35,33 @@ def _ordered(records,times):
 
 
 def build_index(work,vendor,library):
+    from .file_identity import analyze_delivery_identities, format_logical_key
+    from .path_config import effective_path_normalization
     folder=library_folder(work,vendor,library);deliveries=_deliveries(folder,vendor,library)
     ordered=_ordered(list(deliveries.values()),_configured_times(work,vendor,library))
     if not ordered:raise ValueError('没有来源交付')
+    norm_policy = effective_path_normalization(work, vendor, library)
     index={'vendor':vendor,'library':library,'deliveries':[],'nl_snapshots':[],'revisions':[],'views':{}}
     def node(view,path):return index['views'].setdefault(view,{}).setdefault(path,{'raw':[],'nl':[],'effective':[]})
     known={}
     for d in ordered:
-        root=_root(d['root']);index['deliveries'].append({'version':d['version'],'version_date':d['version_date'],'root':root})
+        root=_root(d['root'])
+        id_info = analyze_delivery_identities(d.get('views') or {}, policy=norm_policy)
+        d_entry = {'version':d['version'],'version_date':d['version_date'],'root':root}
+        if id_info['detected_strip_prefix']:
+            d_entry['strip_prefix'] = id_info['detected_strip_prefix']
+        index['deliveries'].append(d_entry)
         for view,paths in d['views'].items():
             if not isinstance(view,str) or not isinstance(paths,list):raise ValueError('交付 View 无效')
             for rel in paths:
                 _relative(rel);key=(view,d['version'],rel)
                 if key in known:raise ValueError('同一来源文件重复')
                 absolute=os.path.join(root,rel);known[key]=absolute
-                node(view,rel)['raw'].append({'version':d['version'],'path':absolute})
+                entry = node(view,rel)
+                entry['raw'].append({'version':d['version'],'path':absolute})
+                canon = id_info['by_rel'].get((view, rel), rel)
+                entry['canonical_path'] = canon
+                entry['logical_key'] = format_logical_key(view, canon)
     snapshots=[]
     for p in archive_files(folder,'formal','formal_*.json'):
         if p.is_symlink():raise ValueError('正式快照不能为软链接')
@@ -98,7 +110,7 @@ def build_index(work,vendor,library):
 
 
 def without_formal_snapshot_ids(index):
-    """Project the rebuilt index into the old storage shape for read-only verification."""
+    """Project the rebuilt index into the pre-snapshot_id shape for read-only verification."""
     def without_id(row):
         return {key: value for key, value in row.items() if key != 'snapshot_id'}
     return {
@@ -107,6 +119,29 @@ def without_formal_snapshot_ids(index):
         'views': {
             view: {path: {**row, 'nl': [without_id(link) for link in row['nl']]}
                    for path, row in group.items()}
+            for view, group in index['views'].items()
+        },
+    }
+
+
+def without_optional_index_fields(index):
+    """Project the rebuilt index into the legacy minimal storage shape (stripping optional snapshot_id & logical identity fields)."""
+    def without_id(row):
+        return {key: value for key, value in row.items() if key != 'snapshot_id'}
+    def legacy_delivery(row):
+        return {key: value for key, value in row.items() if key != 'strip_prefix'}
+    def legacy_node(row):
+        return {
+            'raw': row['raw'],
+            'nl': [without_id(link) for link in row['nl']],
+            'effective': row['effective'],
+        }
+    return {
+        **index,
+        'deliveries': [legacy_delivery(row) for row in index['deliveries']],
+        'nl_snapshots': [without_id(row) for row in index['nl_snapshots']],
+        'views': {
+            view: {path: legacy_node(row) for path, row in group.items()}
             for view, group in index['views'].items()
         },
     }

@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 import uuid
 
-from ai_lib_qor.sources.layout import SAFE, archive_files, library_folder, log_file, storage_dir
+from ai_lib_qor.sources.layout import SAFE, archive_files, ensure_csv_field_limit, library_folder, log_file, storage_dir
 from ai_lib_qor.sources.root_inventory import update_pointer
 from ai_lib_qor.sources.timestamps import utc_text
 from ai_lib_qor.versions.store import locked, validate, write_atomic
@@ -141,6 +141,7 @@ def derive_processed_versions(folder, library, *, history=None, business_ip=None
     if audit_path.is_symlink():
         raise ValueError('操作审计不能为软链接')
     if audit_path.is_file():
+        ensure_csv_field_limit()
         with audit_path.open(encoding='utf-8', newline='') as stream:
             for rec in csv.DictReader(stream, delimiter='\t'):
                 status = rec.get('status') or ''
@@ -346,7 +347,7 @@ def list_track_effective_ips(folder, library) -> list[str]:
     return sorted(ips)
 
 
-def _make(vendor, library, number, views, *, business_ip=None, ip_type=None):
+def _make(vendor, library, number, views, *, business_ip=None, ip_type=None, relocations=None):
     ip = _norm_business_ip(business_ip)
     row = {
         'vendor': vendor,
@@ -363,6 +364,8 @@ def _make(vendor, library, number, views, *, business_ip=None, ip_type=None):
         row['business_ip'] = ip
         row['ip_type'] = ip_type
         row['track_id'] = f'{vendor}/{library}::{ip}'
+    if relocations:
+        row['relocations'] = list(relocations)
     return row
 
 
@@ -388,6 +391,7 @@ def _audit_recover(folder, revision, *, business_ip=None):
         raise ValueError('操作审计不能为软链接')
     if not path.is_file():
         return
+    ensure_csv_field_limit()
     with path.open(encoding='utf-8', newline='') as stream:
         rows = [x for x in csv.DictReader(stream, delimiter='\t') if x.get('revision') == revision]
     if rows and rows[-1].get('status') in ('INTENT', 'INTERRUPTED'):
@@ -418,11 +422,24 @@ def _save(folder, library, number, row, work, *, actor='local', action='update',
         parent = parent_row
     before = _flat(parent['views']) if parent else {}
     after = _flat(row['views'])
-    changes = [
-        {'view': v, 'path': p, 'before': before.get((v, p)), 'after': after.get((v, p))}
-        for v, p in sorted(before.keys() | after.keys())
-        if before.get((v, p)) != after.get((v, p))
-    ]
+    reloc_by_new = {}
+    reloc_old_keys = set()
+    for rel_rec in row.get('relocations') or ():
+        if isinstance(rel_rec, dict) and rel_rec.get('view') and rel_rec.get('from_path') and rel_rec.get('to_path'):
+            reloc_by_new[(rel_rec['view'], rel_rec['to_path'])] = rel_rec
+            reloc_old_keys.add((rel_rec['view'], rel_rec['from_path']))
+    changes = []
+    for v, p in sorted(before.keys() | after.keys()):
+        if (v, p) in reloc_old_keys and (v, p) not in after:
+            # Captured cleanly under the destination path's relocated_from audit entry (no fake REMOVE+ADD churn).
+            continue
+        if before.get((v, p)) != after.get((v, p)):
+            rec = {'view': v, 'path': p, 'before': before.get((v, p)), 'after': after.get((v, p))}
+            rel_hit = reloc_by_new.get((v, p))
+            if rel_hit is not None:
+                rec['before'] = rel_hit.get('from_version')
+                rec['relocated_from'] = rel_hit.get('from_path')
+            changes.append(rec)
     operation = uuid.uuid4().hex
     parent_rev = parent['revision'] if parent else None
     _audit(folder, operation, actor, action, parent_rev, row['revision'], 'INTENT', changes, business_ip=ip)
@@ -447,16 +464,21 @@ def _save(folder, library, number, row, work, *, actor='local', action='update',
     return result
 
 
-def _track_allowed_versions(work, vendor, library, business_ip):
-    """If multi-track partition defines tracks for business_ip, return set of allowed delivery versions (or None)."""
+def _track_membership(work, vendor, library, business_ip):
+    """Return unified TrackMembership for `business_ip`, or None for single-track/unpartitioned."""
     ip = _norm_business_ip(business_ip)
     if ip is None or work is None:
         return None
-    from .ip_partition import load_partition
-    part = load_partition(work, vendor, library)
-    if part is None or ip not in part['tracks']:
+    from .ip_partition import resolve_track_membership
+    return resolve_track_membership(work, vendor, library, ip)
+
+
+def _track_allowed_versions(work, vendor, library, business_ip):
+    """If multi-track partition defines tracks for business_ip, return set of allowed delivery versions (or None)."""
+    membership = _track_membership(work, vendor, library, business_ip)
+    if membership is None:
         return None
-    return set(part['tracks'][ip])
+    return set(membership['allowed_versions'])
 
 
 def initialize_from_formal(
@@ -471,8 +493,10 @@ def initialize_from_formal(
     business_ip=None,
     ip_type=None,
     allowed_versions=None,
+    membership=None,
     _folder_locked=False,
 ):
+    from .ip_partition import is_member_allowed
     ip = _norm_business_ip(business_ip)
     folder = library_folder(work, vendor, library)
     lock_ctx = nullcontext() if _folder_locked else locked(folder)
@@ -485,7 +509,13 @@ def initialize_from_formal(
         if set(formal) != {'version', 'vendor', 'library', 'root', 'observed_at', 'views'} or (formal['vendor'], formal['library']) != (vendor, library):
             raise ValueError('正式快照格式或归属不匹配')
         deliveries = _deliveries(folder, vendor, library)
-        allowed = set(allowed_versions) if allowed_versions is not None else _track_allowed_versions(work, vendor, library, ip)
+        eff_membership = membership if membership is not None else _track_membership(work, vendor, library, ip)
+        if allowed_versions is not None:
+            allowed = set(allowed_versions)
+        elif eff_membership is not None:
+            allowed = set(eff_membership['allowed_versions'])
+        else:
+            allowed = None
         views = {}
         matched = set()
         selected = set(include) if include is not None else None
@@ -506,6 +536,8 @@ def initialize_from_formal(
                     raw = resolved.relative_to(root).as_posix()
                     if raw not in delivery['views'].get(view, []):
                         raise ValueError('正式目标不在对应的交付 View 中')
+                    if eff_membership is not None and not is_member_allowed(eff_membership, version, view, raw):
+                        continue
                     if selected is not None and (view, raw) not in selected:
                         continue
                     if (view, raw) in matched:
@@ -539,6 +571,7 @@ def initialize_from_deliveries(
     ip_type=None,
     actor='local',
     refresh_idx=True,
+    membership=None,
     _folder_locked=False,
 ):
     """Initialize rev_0001 by chronologically folding one or more ordered delivery versions (A+ non-Formal init).
@@ -547,6 +580,7 @@ def initialize_from_deliveries(
     and inherit untouched paths from earlier versions. All folded versions are recorded in the immutable
     audit watermark so L2 never replays them, while newer tail deliveries evolve naturally into rev_0002+.
     """
+    from .ip_partition import is_member_allowed
     from .path_config import excluded_versions, ignored_unadopted_files
     if not isinstance(versions, (list, tuple)) or not versions or any(not isinstance(v, str) or not v for v in versions):
         raise ValueError('初始化交付版本列表不能为空')
@@ -558,24 +592,55 @@ def initialize_from_deliveries(
     with lock_ctx:
         deliveries = _deliveries(folder, vendor, library)
         excluded = excluded_versions(work, vendor, library)
+        from .file_identity import analyze_delivery_identities, format_logical_key
+        from .path_config import effective_path_normalization
         ignored = ignored_unadopted_files(work, vendor, library)
+        norm_policy = effective_path_normalization(work, vendor, library)
+        eff_membership = membership if membership is not None else _track_membership(work, vendor, library, ip)
         members: dict[tuple[str, str], str] = {}
+        # Track unique (view, canonical_path) -> list of current physical rel_paths for relocation dedup while folding
+        logical_to_rels: dict[tuple[str, str], list[str]] = {}
+        fold_relocations: list[dict] = []
         for version in versions:
             if version not in deliveries:
                 raise ValueError(f'来源版本不存在: {version}')
             if version in excluded:
                 raise ValueError(f'来源版本已被排除: {version}')
             delivery = deliveries[version]
+            d_id = analyze_delivery_identities(delivery.get('views') or {}, policy=norm_policy)
             for view, paths in sorted((delivery.get('views') or {}).items()):
                 for rel in sorted(paths):
-                    if (view, rel) not in ignored:
-                        members[(view, rel)] = version
+                    if eff_membership is not None and not is_member_allowed(eff_membership, version, view, rel):
+                        continue
+                    if (view, rel) in ignored:
+                        continue
+                    canon = d_id['by_rel'].get((view, rel), rel)
+                    lkey = (view, canon)
+                    # Replace uniquely matched prior physical path when re-rooted across folded deliveries
+                    if (view, rel) not in members and lkey not in d_id['collisions']:
+                        prev_rels = [r for r in logical_to_rels.get(lkey, []) if (view, r) in members]
+                        if len(prev_rels) == 1 and prev_rels[0] != rel:
+                            old_rel = prev_rels[0]
+                            old_ver = members.pop((view, old_rel))
+                            logical_to_rels[lkey] = [rel]
+                            fold_relocations.append({
+                                'view': view,
+                                'logical_key': format_logical_key(view, canon),
+                                'from_version': old_ver,
+                                'from_path': old_rel,
+                                'to_version': version,
+                                'to_path': rel,
+                            })
+                    members[(view, rel)] = version
+                    cur_list = logical_to_rels.setdefault(lkey, [])
+                    if rel not in cur_list:
+                        cur_list.append(rel)
         views: dict[str, dict[str, list[str]]] = {}
         for (view, rel), ver in sorted(members.items()):
             views.setdefault(view, {}).setdefault(ver, []).append(rel)
         if not views:
             raise ValueError(f'来源版本不含可初始化成员: {", ".join(versions)}')
-        row = _make(vendor, library, 1, views, business_ip=ip, ip_type=ip_type)
+        row = _make(vendor, library, 1, views, business_ip=ip, ip_type=ip_type, relocations=fold_relocations or None)
         history = _history(folder, library, business_ip=ip)
         if history:
             if history[0][2]['views'] == row['views']:
@@ -635,12 +700,20 @@ def _candidate(
     business_ip=None,
     ip_type=None,
     allowed_versions=None,
+    membership=None,
     history=None,
     deliveries=None,
     excluded=None,
 ):
+    from .ip_partition import is_member_allowed
     ip = _norm_business_ip(business_ip)
-    if not isinstance(operations, dict) or set(operations) != {'set', 'remove'} or not isinstance(operations['set'], list) or not isinstance(operations['remove'], list):
+    if (
+        not isinstance(operations, dict)
+        or not {'set', 'remove'} <= set(operations)
+        or not set(operations) <= {'set', 'remove', 'relocations'}
+        or not isinstance(operations['set'], list)
+        or not isinstance(operations['remove'], list)
+    ):
         raise ValueError('操作必须包含 set 与 remove 数组')
     if history is None:
         history = _history(folder, library, business_ip=ip)
@@ -656,7 +729,13 @@ def _candidate(
     if excluded is None:
         from .path_config import excluded_versions
         excluded = excluded_versions(work, vendor, library) if work is not None else set()
-    allowed = set(allowed_versions) if allowed_versions is not None else _track_allowed_versions(work, vendor, library, ip)
+    eff_membership = membership if membership is not None else _track_membership(work, vendor, library, ip)
+    if allowed_versions is not None:
+        allowed = set(allowed_versions)
+    elif eff_membership is not None:
+        allowed = set(eff_membership['allowed_versions'])
+    else:
+        allowed = None
     eff_ip_type = ip_type if ip_type is not None else last.get('ip_type')
     for item in operations['set']:
         if not isinstance(item, dict) or set(item) != {'view', 'version', 'path'}:
@@ -670,6 +749,8 @@ def _candidate(
             raise ValueError('来源版本已被排除')
         if allowed is not None and version not in allowed:
             raise ValueError(f'来源版本 {version} 不属于业务 IP 轨道 {ip}')
+        if eff_membership is not None and not is_member_allowed(eff_membership, version, view, path):
+            raise ValueError(f'文件 {view}:{path}（版本 {version}）不属于业务 IP 轨道 {ip}')
         if version not in deliveries or path not in deliveries[version]['views'].get(view, []):
             raise ValueError('所选路径不在对应交付中')
         bucket = views.setdefault(view, {})
@@ -687,7 +768,10 @@ def _candidate(
         for paths in views.get(item['view'], {}).values():
             if item['path'] in paths:
                 paths.remove(item['path'])
-    row = _make(vendor, library, history[-1][0] + 1, views, business_ip=ip, ip_type=eff_ip_type)
+    relocs = operations.get('relocations')
+    if relocs is not None and not isinstance(relocs, list):
+        raise ValueError('relocations 必须为数组')
+    row = _make(vendor, library, history[-1][0] + 1, views, business_ip=ip, ip_type=eff_ip_type, relocations=relocs or None)
     return history, last, row
 
 
@@ -766,23 +850,75 @@ def preview_delivery(work, vendor, library, version, *, business_ip=None, includ
             raise ValueError('需要先初始化有效版本')
         if version not in deliveries:
             raise ValueError('来源版本不存在')
-        from .path_config import excluded_versions, ignored_unadopted_files
+        from .file_identity import analyze_delivery_identities, format_logical_key
+        from .path_config import effective_path_normalization, excluded_versions, ignored_unadopted_files
         if version in excluded_versions(work, vendor, library):
             raise ValueError('来源版本已被排除')
         old = _flat(history[-1][2]['views'])
         delivery = deliveries[version]
         ignored = ignored_unadopted_files(work, vendor, library)
-        ops_set = [
-            {'view': v, 'version': version, 'path': p}
-            for v, p in sorted(old)
-            if p in delivery['views'].get(v, []) and old[(v, p)] != version
-        ]
+        norm_policy = effective_path_normalization(work, vendor, library)
+        # Build logical_key maps for existing member deliveries & incoming delivery
+        old_id_by_ver = {
+            v: analyze_delivery_identities(deliveries[v].get('views') or {}, policy=norm_policy)
+            for v in {ov for ov in old.values() if ov in deliveries}
+        }
+        inc_id = analyze_delivery_identities(delivery.get('views') or {}, policy=norm_policy)
+        old_by_lkey: dict[tuple[str, str], list[tuple[str, str]]] = {}
+        for (v, p), ov in sorted(old.items()):
+            canon = (old_id_by_ver.get(ov) or {}).get('by_rel', {}).get((v, p), p)
+            old_by_lkey.setdefault((v, canon), []).append((p, ov))
+
+        ops_set = []
+        ops_remove = []
+        ops_relocs = []
+        matched_old: set[tuple[str, str]] = set()
+        matched_new: set[tuple[str, str]] = set()
+
+        for v, p in sorted(old):
+            if p in delivery['views'].get(v, []):
+                matched_old.add((v, p))
+                matched_new.add((v, p))
+                if old[(v, p)] != version:
+                    ops_set.append({'view': v, 'version': version, 'path': p})
+
+        # Unique logical-key relocation replacement (never removes on collision/ambiguity)
+        for v, paths in sorted((delivery.get('views') or {}).items()):
+            for new_p in sorted(paths):
+                if (v, new_p) in matched_new:
+                    continue
+                canon = inc_id['by_rel'].get((v, new_p), new_p)
+                lkey = (v, canon)
+                if lkey in inc_id['collisions']:
+                    continue
+                old_cands = [
+                    (op, ov) for op, ov in old_by_lkey.get(lkey, [])
+                    if (v, op) not in matched_old
+                ]
+                if len(old_cands) == 1 and len(inc_id['by_logical'].get(lkey, [])) == 1:
+                    old_p, old_v = old_cands[0]
+                    if old_p != new_p:
+                        ops_set.append({'view': v, 'version': version, 'path': new_p})
+                        ops_remove.append({'view': v, 'path': old_p})
+                        ops_relocs.append({
+                            'view': v,
+                            'logical_key': format_logical_key(v, canon),
+                            'from_version': old_v,
+                            'from_path': old_p,
+                            'to_version': version,
+                            'to_path': new_p,
+                        })
+                        matched_old.add((v, old_p))
+                        matched_new.add((v, new_p))
+
         if include_new:
             for v, paths in sorted((delivery.get('views') or {}).items()):
                 for p in sorted(paths):
-                    if (v, p) not in old and (v, p) not in ignored:
+                    if (v, p) not in matched_new and (v, p) not in old and (v, p) not in ignored:
                         ops_set.append({'view': v, 'version': version, 'path': p})
-        operations = {'set': ops_set, 'remove': []}
+        operations = {'set': ops_set, 'remove': ops_remove}
+        if ops_relocs:
+            operations['relocations'] = ops_relocs
         _, last, row = _candidate(folder, vendor, library, operations, work=work, business_ip=ip)
         after = _flat(row['views'])
         changes = [

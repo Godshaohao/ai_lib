@@ -7,7 +7,7 @@ import re
 
 from .base import BaseParser, make_parser_envelope, record_abs_path, get_field
 
-LEF_PARSER_VERSION = "2.5"
+LEF_PARSER_VERSION = "2.6"
 # A complete geometry payload is useful for small abstracts.  On a large
 # technology LEF it expands every RECT/OBS into JSON and can exceed the source
 # file by several times, without changing the review-level LEF summary.
@@ -26,7 +26,7 @@ _RE_SYMMETRY = re.compile(r"^\s*SYMMETRY\s+(?P<sym>.+?)\s*;", re.I)
 _RE_SITE = re.compile(r"^\s*SITE\s+(?P<site>\S+)\s*;", re.I)
 _RE_PIN_START = re.compile(r"^\s*PIN\s+(?P<name>\S+)", re.I)
 _RE_PORT = re.compile(r"^\s*PORT\b", re.I)
-_RE_DIRECTION = re.compile(r"^\s*DIRECTION\s+(?P<direction>\S+)\s*;", re.I)
+_RE_DIRECTION = re.compile(r"^\s*DIRECTION\s+(?P<direction>\S+(?:\s+TRISTATE)?)\s*;", re.I)
 _RE_USE = re.compile(r"^\s*USE\s+(?P<use>\S+)\s*;", re.I)
 _RE_SHAPE = re.compile(r"^\s*SHAPE\s+(?P<shape>\S+)\s*;", re.I)
 _RE_LAYER_START = re.compile(r"^\s*LAYER\s+(?P<layer>\S+)\s*;?\s*$", re.I)
@@ -337,7 +337,7 @@ def _parse_lef_lines(
             for regex, key in [(_RE_DIRECTION, "direction"), (_RE_USE, "use"), (_RE_SHAPE, "shape")]:
                 m = regex.match(line)
                 if m:
-                    current_pin[key] = next(iter(m.groupdict().values())).upper()
+                    current_pin[key] = " ".join(next(iter(m.groupdict().values())).upper().split())
                     break
             else:
                 m = _RE_LAYER_REF.match(line)

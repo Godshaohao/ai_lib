@@ -13,10 +13,17 @@ import xlsxwriter
 from ai_lib_qor.application.minimal_effective import _norm_business_ip
 from ai_lib_qor.application.path_acceptance import acceptance_status
 from ai_lib_qor.application.path_query import PathDataQuery, build_track_index_view, find_latest_check
-from ai_lib_qor.checks.path_plugins import evaluate_check_verdict
+from ai_lib_qor.checks.path_plugins import PATH_CHECK_PLUGIN_META, evaluate_check_verdict
 from ai_lib_qor.sources.layout import library_folder, storage_dir
 from ai_lib_qor.versions.store import read_json_readonly
-from .excel_style import build_palette, configure_sheet_print, write_banner, write_data_table
+from .excel_style import (
+    build_palette,
+    configure_sheet_print,
+    short_rule_title_excel,
+    write_banner,
+    write_data_table,
+)
+from .view_trend import build_view_count_trend
 
 
 _RUN_STATE_ZH = {
@@ -149,6 +156,8 @@ def build_timeline_model(work, vendor: str, library: str, *, business_ip=None, r
     columns: list[dict] = []
     comp_by_rev: dict[str, dict[tuple[str, str], dict]] = {}
     check_rows_flat: list[list] = []
+    extra_rule_ids: list[str] = []
+    _core_rules = ('LIBERTY_CORNER_COVERAGE', 'LIB_DB_PAIRING', 'LEF_LIBERTY_PIN_MATCH')
 
     for idx_r, rev in enumerate(revisions):
         prev_rev = revisions[idx_r - 1] if idx_r > 0 else None
@@ -158,12 +167,13 @@ def build_timeline_model(work, vendor: str, library: str, *, business_ip=None, r
         role = _role_label(rev, latest_rev, accepted_rev)
 
         if isinstance(doc, dict):
+            from ._report_enrichment import compute_parse_coverage_stats, compute_substantive_change_stats
             verdict = evaluate_check_verdict(doc)
             files = doc.get('files') or []
-            parsed_cnt = sum(1 for f in files if isinstance(f, dict) and f.get('status') == 'PARSED')
+            parse_st = compute_parse_coverage_stats(doc)
+            chg_st = compute_substantive_change_stats(doc)
             summ = doc.get('summary') or {}
             checks = doc.get('checks') or []
-            changes = doc.get('changes') or []
             comps = {
                 (c['view'], c['path']): c
                 for c in (doc.get('comparisons') or [])
@@ -185,9 +195,9 @@ def build_timeline_model(work, vendor: str, library: str, *, business_ip=None, r
                 'quality_cls': verdict['cls'],
                 'quality_text': verdict['text'],
                 'member_count': member_cnt,
-                'parsed_text': f"{parsed_cnt} / {summ.get('failed_files', 0)}",
-                'content_diff_count': int(summ.get('files_with_confirmed_content_change') or 0),
-                'object_changes_count': len(changes),
+                'parsed_text': f"{parse_st['parsed']} / {parse_st['active_parseable']}（失败 {parse_st['failed']}）",
+                'content_diff_count': chg_st['substantive_diff_files'],
+                'object_changes_count': chg_st['substantive_object_changes'],
                 'failed_checks': int(summ.get('failed_checks') or 0),
                 'inconclusive_checks': int(summ.get('inconclusive_checks') or 0),
                 'corner_status': _rule_status_summary(checks, 'LIBERTY_CORNER_COVERAGE'),
@@ -198,14 +208,20 @@ def build_timeline_model(work, vendor: str, library: str, *, business_ip=None, r
                 'check_name': cp.name if cp else None,
             }
             for c in checks:
+                cid = c.get('check_id', '')
+                if cid and cid not in _core_rules and cid not in extra_rule_ids:
+                    extra_rule_ids.append(cid)
+                meta = PATH_CHECK_PLUGIN_META.get(cid, {})
+                col['rule__' + cid] = _rule_status_summary(checks, cid)
                 check_rows_flat.append([
                     rev,
                     src_ver,
-                    c.get('check_id', ''),
+                    cid,
                     c.get('result', 'INCONCLUSIVE'),
                     c.get('coverage', 'UNKNOWN'),
                     '\n'.join(c.get('scope_file_keys') or []),
                     c.get('detail', ''),
+                    short_rule_title_excel(meta.get('description') or cid, cid),
                 ])
         else:
             comp_by_rev[rev] = {}
@@ -237,6 +253,10 @@ def build_timeline_model(work, vendor: str, library: str, *, business_ip=None, r
             }
         columns.append(col)
 
+    # Sort check rows by severity (FAIL -> INCONCLUSIVE -> PASS) then revision descending
+    _sev_ord = {'FAIL': 0, 'INCONCLUSIVE': 1, 'PASS': 2}
+    check_rows_flat.sort(key=lambda r: (_sev_ord.get(r[3], 1), r[0], r[2]))
+
     # Sheet 1 (horizontal metric rows: metrics x revisions)
     metric_defs = [
         ('版本角色 / 采纳状态', 'role'),
@@ -253,11 +273,17 @@ def build_timeline_model(work, vendor: str, library: str, *, business_ip=None, r
         ('Corner 完备性', 'corner_status'),
         ('.lib / .db 配对', 'lib_db_status'),
         ('LEF / Liberty Pin', 'pin_status'),
+    ]
+    for extra_id in extra_rule_ids:
+        emeta = PATH_CHECK_PLUGIN_META.get(extra_id, {})
+        elbl = short_rule_title_excel(emeta.get('description') or extra_id, extra_id)
+        metric_defs.append((elbl, 'rule__' + extra_id))
+    metric_defs.extend([
         ('检查时间 (UTC)', 'run_at'),
         ('Run ID', 'run_id'),
-    ]
+    ])
     metric_rows = [
-        {'label': label, 'key': key, 'values': [col[key] for col in columns]}
+        {'label': label, 'key': key, 'values': [col.get(key, '—' if col.get('checked') else '未检查') for col in columns]}
         for label, key in metric_defs
     ]
 
@@ -302,6 +328,7 @@ def build_timeline_model(work, vendor: str, library: str, *, business_ip=None, r
         'metric_rows': metric_rows,
         'file_timeline_rows': file_timeline_rows,
         'check_rows': check_rows_flat,
+        'view_trend': build_view_count_trend(index),
         'filename': timeline_excel_filename(ip),
     }
 
@@ -329,22 +356,66 @@ def render_timeline_excel(model: dict, output) -> Path:
     book.set_properties({'title': title, 'subject': '有效版本横向演进时间线（增量加列）'})
     pal = build_palette(book)
     try:
-        # Sheet 00: Version Timeline Matrix (metrics as rows, revisions as columns)
+        # Sheet 00: Version Timeline Matrix (semantic status coloring on revision columns!)
         sh0 = book.add_worksheet('00-版本演进时间线')
         headers0 = ['演进指标', *rev_headers]
-        specs0 = [{'kind': 'text', 'min_w': 20, 'max_w': 24}] + [
-            {'kind': 'center', 'min_w': 20, 'max_w': 28} for _ in rev_headers
+        specs0 = [{'kind': 'text', 'min_w': 22, 'max_w': 26}] + [
+            {'kind': 'status', 'min_w': 20, 'max_w': 28} for _ in rev_headers
         ]
         rows0 = [[m['label'], *m['values']] for m in model['metric_rows']]
         configure_sheet_print(sh0, header_row=3, tab_color='#1B365D')
         sh0.freeze_panes(4, 1)
         write_banner(sh0, pal, title, subtitle, max(2, len(headers0)))
-        write_data_table(
+        next_r, _ = write_data_table(
             sh0, pal, 3, headers0, rows0,
             col_specs=specs0,
             empty_message='当前尚无有效版本。',
             autofilter=False, set_widths=True,
         )
+
+        # File-type count matrix + native Excel line chart (X-axis: Time · Revision)
+        vt = model.get('view_trend') or {}
+        if vt.get('has_data') and vt.get('points') and vt.get('views'):
+            vt_pts = vt['points']
+            vt_views = vt['views']
+            vt_colors = vt.get('view_colors') or {}
+            sec_r = next_r + 1
+            sh0.set_row(sec_r, 23)
+            ncols_vt = max(2, 1 + len(vt_pts))
+            sh0.merge_range(sec_r, 0, sec_r, ncols_vt - 1, '各 RAW 原始交付文件类型数量变化表与折线图（横坐标：时间与 RAW 版本）', pal['section'])
+            vt_header_r = sec_r + 1
+            vt_headers = ['文件类型 (View)', *[p['x_label'] for p in vt_pts]]
+            vt_rows = [
+                [v, *[int(p['counts'].get(v, 0)) for p in vt_pts]]
+                for v in vt_views
+            ]
+            vt_rows.append(['文件总数', *[int(p['total']) for p in vt_pts]])
+            vt_specs = [{'kind': 'text', 'min_w': 22, 'max_w': 26}] + [
+                {'kind': 'int', 'min_w': 18, 'max_w': 24} for _ in vt_pts
+            ]
+            after_vt_r, _ = write_data_table(
+                sh0, pal, vt_header_r, vt_headers, vt_rows,
+                col_specs=vt_specs,
+                autofilter=False, set_widths=False,
+            )
+            chart = book.add_chart({'type': 'line'})
+            last_col = len(vt_pts)
+            for idx_v, v in enumerate(vt_views):
+                data_r = vt_header_r + 1 + idx_v
+                col_hex = vt_colors.get(v, '#0d5659')
+                chart.add_series({
+                    'name': ['00-版本演进时间线', data_r, 0],
+                    'categories': ['00-版本演进时间线', vt_header_r, 1, vt_header_r, last_col],
+                    'values': ['00-版本演进时间线', data_r, 1, data_r, last_col],
+                    'line': {'color': col_hex, 'width': 2.25},
+                    'marker': {'type': 'circle', 'size': 5, 'border': {'color': col_hex}, 'fill': {'color': '#FFFFFF'}},
+                })
+            chart.set_title({'name': 'RAW 原始交付文件类型数量变化趋势（时间 × 版本）'})
+            chart.set_x_axis({'name': '时间 · RAW 交付版本'})
+            chart.set_y_axis({'name': '文件数量', 'major_gridlines': {'visible': True}})
+            chart.set_legend({'position': 'bottom'})
+            chart.set_size({'width': 780, 'height': 320})
+            sh0.insert_chart(after_vt_r + 1, 0, chart)
 
         # Sheet 01: File Evolution Timeline Matrix (files as rows, revisions as columns)
         sh1 = book.add_worksheet('01-文件演进时间线')
@@ -367,9 +438,9 @@ def render_timeline_excel(model: dict, output) -> Path:
             autofilter=True, set_widths=True,
         )
 
-        # Sheet 02: Rule & Exception Log across revisions
+        # Sheet 02: Rule & Exception Log across revisions (severity-sorted + Chinese rule title)
         sh2 = book.add_worksheet('02-规则与异常流水')
-        headers2 = ['有效版本', '最新来源交付', '检查项 ID', '结果', '覆盖度', '涉及文件', '说明']
+        headers2 = ['有效版本', '最新来源交付', '检查项 ID', '结果', '覆盖度', '涉及文件', '说明', '规则名称']
         specs2 = [
             {'kind': 'center', 'min_w': 12, 'max_w': 14},
             {'kind': 'text', 'min_w': 20, 'max_w': 28},
@@ -378,6 +449,7 @@ def render_timeline_excel(model: dict, output) -> Path:
             {'kind': 'center', 'min_w': 12, 'max_w': 14},
             {'kind': 'text', 'min_w': 30, 'max_w': 48},
             {'kind': 'text', 'min_w': 36, 'max_w': 58},
+            {'kind': 'text', 'min_w': 20, 'max_w': 30},
         ]
         any_fail = any(r[3] == 'FAIL' for r in model['check_rows'])
         configure_sheet_print(sh2, header_row=3, freeze_row=4, tab_color='#DC2626' if any_fail else '#16A34A')

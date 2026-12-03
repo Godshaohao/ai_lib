@@ -1,8 +1,32 @@
-{% macro rule_results(checks, vendor, library, check_name) %}
-{% set result_labels = {'PASS': '通过', 'FAIL': '失败', 'INCONCLUSIVE': '无结论'} %}
+{% macro rule_results(checks, vendor, library, check_name, max_inline=50, max_findings=20) %}
+{% set result_labels = {'PASS': '通过', 'FAIL': '失败', 'INCONCLUSIVE': '无法判定'} %}
 {% set result_styles = {'PASS': 'tag-new', 'FAIL': 'tag-failed', 'INCONCLUSIVE': 'tag-partial'} %}
-{% set coverage_labels = {'FULL': '完整覆盖', 'COMPLETE': '完整覆盖', 'PARTIAL': '部分覆盖', 'UNKNOWN': '覆盖范围未知', 'MANIFEST': '清单级'} %}
-{% set category_labels = {'MANIFEST': '清单级', 'FACTS': '结构级', 'DIFF': '差异对比'} %}
+{% set coverage_labels = {'FULL': '完整覆盖', 'COMPLETE': '完整覆盖', 'PARTIAL': '部分覆盖', 'UNKNOWN': '覆盖范围未知', 'MANIFEST': '文件清单检查'} %}
+{% set category_labels = {'MANIFEST': '文件清单检查', 'FACTS': '内容解析检查', 'DIFF': '跨版本对比'} %}
+{% set diff_type_labels = {
+  'MISSING_DB': '缺少 .db',
+  'ORPHAN_DB': '多余 .db',
+  'DUPLICATE_LIB_STEM': '重名 .lib',
+  'DUPLICATE_DB_STEM': '重名 .db',
+  'MISSING_CORNER': '缺失 Corner',
+  'MISSING_CELL': '缺失 Cell',
+  'MISSING_PIN': '缺信号 Pin',
+  'EXTRA_PIN': 'Liberty 多出 Pin（待复核）',
+  'DIRECTION_MISMATCH': 'Pin 方向不一致',
+  'PIN_CONSISTENT_VARIANT': '候选 LEF（Pin 一致）',
+  'VARIANT_PIN_CONFLICT': 'LEF 变体 Pin 冲突',
+  'AMBIGUOUS_LEF': '候选 LEF 不唯一',
+  'CROSS_DIR_GUARD': '跨目录误配拦截',
+  'SIZE_CHANGED': '尺寸变化',
+  'MACRO_ADDED': '新增 Macro',
+  'MACRO_REMOVED': '移除 Macro',
+  'PIN_ADDED': '新增 Pin',
+  'PIN_REMOVED': '移除 Pin',
+  'PIN_DIRECTION_CHANGED': 'Pin 方向变化',
+  'VERSION_CONFLICT': '跨版本软链冲突',
+  'DUPLICATE_ALIAS': '重复别名链接',
+  'DUPLICATE_TARGET': '重复链接冲突'
+} %}
 {% if checks %}
   {% set groups = namespace(items=[], cat_counts={'MANIFEST': 0, 'FACTS': 0, 'DIFF': 0}, status_counts={'FAIL': 0, 'INCONCLUSIVE': 0, 'PASS': 0}) %}
   {% for c in checks %}
@@ -14,91 +38,240 @@
     {% set counts = entries|groupby('result') %}
     {% set priority = 2 if entries|selectattr('result', 'equalto', 'FAIL')|first else (1 if entries|selectattr('result', 'equalto', 'INCONCLUSIVE')|first else 0) %}
     {% set cat = entries[0].category or ('MANIFEST' if entries[0].coverage == 'MANIFEST' else 'FACTS') %}
+    {% set f_total = namespace(n=0) %}
+    {% for e in entries %}{% if e.findings %}{% set f_total.n = f_total.n + (e.findings|length) %}{% endif %}{% endfor %}
     {% if cat in groups.cat_counts %}
       {% set _ = groups.cat_counts.update({cat: groups.cat_counts[cat] + 1}) %}
     {% endif %}
-    {% set groups.items = groups.items + [{'id': rule_id, 'entries': entries, 'counts': counts, 'priority': priority, 'category': cat}] %}
+    {% set groups.items = groups.items + [{'id': rule_id, 'entries': entries, 'counts': counts, 'priority': priority, 'category': cat, 'findings_total': f_total.n}] %}
   {% endfor %}
   <div class="check-rules-widget" data-check-rules-widget data-total-rules="{{ groups.items|length }}" data-total-entries="{{ checks|length }}">
+    {% if groups.items|length > 1 or checks|length > 5 %}
     <div class="check-rules-toolbar" role="region" aria-label="规则结论筛选">
       <div class="toolbar-group">
         <div class="seg" data-rule-cat-seg role="group" aria-label="按规则分类切换">
           <button type="button" class="active" aria-pressed="true" data-cat="all">全部 <span class="num">{{ groups.items|length }}</span></button>
-          <button type="button" aria-pressed="false" data-cat="MANIFEST">清单级 <span class="num">{{ groups.cat_counts.MANIFEST }}</span></button>
-          <button type="button" aria-pressed="false" data-cat="FACTS">结构级 <span class="num">{{ groups.cat_counts.FACTS }}</span></button>
-          <button type="button" aria-pressed="false" data-cat="DIFF">差异对比 <span class="num">{{ groups.cat_counts.DIFF }}</span></button>
+          <button type="button" aria-pressed="false" data-cat="MANIFEST">文件清单检查 <span class="num">{{ groups.cat_counts.MANIFEST }}</span></button>
+          <button type="button" aria-pressed="false" data-cat="FACTS">内容解析检查 <span class="num">{{ groups.cat_counts.FACTS }}</span></button>
+          <button type="button" aria-pressed="false" data-cat="DIFF">跨版本对比 <span class="num">{{ groups.cat_counts.DIFF }}</span></button>
         </div>
         <div class="seg" data-rule-status-seg role="group" aria-label="按结论状态筛选">
           <button type="button" class="active" aria-pressed="true" data-status="all">全部状态</button>
           <button type="button" aria-pressed="false" data-status="FAIL">仅失败 <span class="num">{{ groups.status_counts.FAIL }}</span></button>
-          <button type="button" aria-pressed="false" data-status="INCONCLUSIVE">仅无结论 <span class="num">{{ groups.status_counts.INCONCLUSIVE }}</span></button>
+          <button type="button" aria-pressed="false" data-status="INCONCLUSIVE">仅无法判定 <span class="num">{{ groups.status_counts.INCONCLUSIVE }}</span></button>
           <button type="button" aria-pressed="false" data-status="PASS">仅通过 <span class="num">{{ groups.status_counts.PASS }}</span></button>
         </div>
       </div>
       <span class="muted text-xs num" data-rule-summary aria-live="polite">共 {{ groups.items|length }} 项规则 · {{ checks|length }} 条结论</span>
     </div>
+    {% endif %}
     <div class="check-rule-list">
       {% for group in groups.items|sort(attribute='priority', reverse=true) %}
-      <details class="check-rule" data-rule-id="{{ group.id }}" data-rule-cat="{{ group.category }}" data-entry-total="{{ group.entries|length }}">
+      <details class="check-rule" data-rule-id="{{ group.id }}" data-rule-cat="{{ group.category }}" data-entry-total="{{ group.entries|length }}" {% if group.priority == 2 %}open{% endif %}>
         <summary>
-          <span class="check-rule-title">
-            <strong>{{ group.entries[0].description or group.id }}</strong>
-            {% if group.entries[0].description %}<span class="mono muted text-xs" translate="no">{{ group.id }}</span>{% endif %}
+          <span class="check-rule-title" title="{{ group.entries[0].description or group.id }} ({{ group.id }})">
+            <strong>{{ (group.entries[0].description or group.id)|short_rule_title(group.id) }}</strong>
+            <span class="rule-cat-prefix">{{ category_labels.get(group.category, group.category) }}</span>
           </span>
           <span class="check-rule-tags">
-            <span class="chip" title="{{ group.category }}">{{ category_labels.get(group.category, group.category) }}</span>
-            {% for result, entries in group.counts %}
-            <span class="tag {{ result_styles.get(result, 'tag-inherited') }} tag-sm" title="{{ result }}">{{ result_labels.get(result, result) }} {{ entries|length }}</span>
-            {% endfor %}
-            {% set coverages = group.entries|map(attribute='coverage')|unique|list %}
-            {% if coverages|length == 1 and coverages[0] != group.category %}<span class="chip" title="{{ coverages[0] }}">{{ coverage_labels.get(coverages[0], coverages[0] or '覆盖范围未知') }}</span>{% endif %}
-            <span class="muted text-xs disclosure-label">规则详情</span>
+            {% set _cnt_fail = (group.entries|selectattr('result', 'equalto', 'FAIL')|list|length) %}
+            {% set _cnt_inc = (group.entries|selectattr('result', 'equalto', 'INCONCLUSIVE')|list|length) %}
+            {% set _cnt_pass = (group.entries|selectattr('result', 'equalto', 'PASS')|list|length) %}
+            {% if _cnt_fail %}
+              <span class="tag tag-failed tag-sm" title="FAIL">失败 {{ _cnt_fail }}</span>
+            {% endif %}
+            {% if _cnt_inc %}
+              <span class="tag tag-partial tag-sm" title="INCONCLUSIVE">无法判定 {{ _cnt_inc }}</span>
+            {% endif %}
+            {% if _cnt_pass and not _cnt_fail and not _cnt_inc %}
+              <span class="state-ok-quiet" title="PASS"><span class="dot" aria-hidden="true"></span>通过 {{ _cnt_pass }}</span>
+            {% elif _cnt_pass %}
+              <span class="rule-count-inline">通过 {{ _cnt_pass }}</span>
+            {% endif %}
+            {% if group.findings_total %}
+              <span class="rule-count-inline {{ 'is-bad' if _cnt_fail else ('is-warn' if _cnt_inc else '') }}">· {{ group.findings_total }} 项发现</span>
+            {% endif %}
+            <span class="sr-only">规则详情</span><span class="rule-chev" aria-hidden="true">▸</span>
           </span>
         </summary>
-        {% if group.entries|length > 1 %}
+        {% if group.entries|length > 4 %}
+        {% set _inner_ev_cnt = namespace(with_ref=0) %}
+        {% for c in group.entries %}{% if c.resolved_refs %}{% set _inner_ev_cnt.with_ref = _inner_ev_cnt.with_ref + 1 %}{% endif %}{% endfor %}
         <div class="check-rule-inner-bar">
-          <input type="search" class="ctrl-sm check-rule-inner-search" data-rule-inner-search
-                 aria-label="在 {{ group.id }} 中搜索文件或原因"
-                 placeholder="在 {{ group.entries|length }} 条结论中搜索文件路径、Cell/Macro 或原因…"
-                 autocomplete="off" spellcheck="false">
+          <div class="toolbar-group">
+            {% if group.counts|length > 1 or (_inner_ev_cnt.with_ref > 0 and _inner_ev_cnt.with_ref < group.entries|length) %}
+            <div class="filter-chip-group" data-rule-inner-chips role="group" aria-label="规则内快捷筛选">
+              <button type="button" class="filter-chip active" aria-pressed="true" data-inner-filter="all">全部 <span class="num">{{ group.entries|length }}</span></button>
+              {% if group.counts|length > 1 %}
+                {% for res_k, res_list in group.counts %}
+                <button type="button" class="filter-chip" aria-pressed="false" data-inner-filter="res:{{ res_k }}">{{ result_labels.get(res_k, res_k) }} <span class="num">{{ res_list|length }}</span></button>
+                {% endfor %}
+              {% endif %}
+              {% if _inner_ev_cnt.with_ref > 0 and _inner_ev_cnt.with_ref < group.entries|length %}
+              <button type="button" class="filter-chip" aria-pressed="false" data-inner-filter="has_ref">含解析明细 <span class="num">{{ _inner_ev_cnt.with_ref }}</span></button>
+              {% endif %}
+            </div>
+            {% endif %}
+            <input type="search" class="ctrl-sm check-rule-inner-search" data-rule-inner-search
+                   aria-label="在 {{ group.id }} 中搜索文件或原因"
+                   placeholder="在 {{ group.entries|length }} 条结论中搜索文件路径、Cell/Macro 或原因…"
+                   autocomplete="off" spellcheck="false">
+          </div>
           <span class="muted text-xs num" data-rule-inner-count aria-live="polite">{% if group.entries|length > 20 %}显示前 20 / {{ group.entries|length }} 条{% else %}共 {{ group.entries|length }} 条{% endif %}</span>
         </div>
         {% endif %}
+        {% set _entries_sorted = (group.entries|selectattr('result','equalto','FAIL')|list) + (group.entries|selectattr('result','equalto','INCONCLUSIVE')|list) + (group.entries|rejectattr('result','in',['FAIL','INCONCLUSIVE'])|list) %}
+        {% set _entries_inline = _entries_sorted[:max_inline] %}
+        {% set _entries_omitted = group.entries|length - _entries_inline|length %}
         <ol class="check-rule-evidence" data-page-limit="20">
-          {% for c in group.entries|sort(attribute='result') %}
+          {% for c in _entries_inline %}
+          {% set _scope_slice = (c.scope_file_keys or [])[:20] %}
+          {% set _refs_slice = (c.resolved_refs or [])[:20] %}
+          {% set _findings = c.findings or [] %}
+          {% set _is_lef_lib_pair = (c.check_id == 'LEF_LIBERTY_PIN_MATCH' and _scope_slice|length == 2) %}
+          {% set _primary_target = (_scope_slice[0].rsplit('/', 1)[-1] ~ ' ↔ ' ~ _scope_slice[1].rsplit('/', 1)[-1]) if _is_lef_lib_pair else ((_scope_slice[-1].rsplit('/', 1)[-1]) if _scope_slice else '') %}
+          {% set _primary_title = (_scope_slice[0] ~ ' ↔ ' ~ _scope_slice[1]) if _is_lef_lib_pair else (_scope_slice[-1] if _scope_slice else '') %}
+          {% set _fold_scope = (_findings|length > 0) or (_scope_slice|length > 2) or (_refs_slice|length > 2) %}
           <li data-result="{{ c.result }}"
-              data-search="{{ ((c.detail or '') ~ ' ' ~ (c.scope_file_keys|join(' ')) ~ ' ' ~ (c.resolved_refs|map(attribute='name')|join(' ')))|lower }}"
+              data-has-ref="{{ '1' if c.resolved_refs else '0' }}"
+              data-search="{{ ((c.detail or '')[:300] ~ ' ' ~ (_scope_slice|join(' ')) ~ ' ' ~ (_refs_slice|map(attribute='name')|join(' ')))|lower }}"
               {% if loop.index0 >= 20 %}data-overflow="1" hidden{% endif %}>
             <div class="check-rule-tags">
+              {% if c.result == 'PASS' %}
+              <span class="state-ok-quiet" title="{{ c.result }}"><span class="dot" aria-hidden="true"></span>通过</span>
+              {% else %}
               <span class="tag {{ result_styles.get(c.result, 'tag-inherited') }} tag-sm" title="{{ c.result }}">{{ result_labels.get(c.result, c.result) }}</span>
-              <span class="chip" title="{{ c.coverage }}">{{ coverage_labels.get(c.coverage, c.coverage or '覆盖范围未知') }}</span>
+              {% endif %}
+              {% if c.coverage in ('PARTIAL', 'UNKNOWN') %}
+              <span class="muted text-xs" title="{{ c.coverage }}">{{ coverage_labels.get(c.coverage, c.coverage) }}</span>
+              {% endif %}
+              {% if _primary_target %}
+              <span class="check-rule-entry-target mono text-xs" title="{{ _primary_title }}" translate="no">{{ _primary_target }}</span>
+              {% endif %}
             </div>
             <p>{{ c.detail or '本条结论未记录原因。' }}</p>
+            {% if c.check_id == 'LIBERTY_CORNER_COVERAGE' and c.result == 'INCONCLUSIVE' %}
+            <p class="text-xs mt-2xs"><a href="/?view=config&cfg_tab=policy#corner-editor" style="text-decoration:underline;text-underline-offset:2px">前往全局 Corner 验收表配置（支持按 IP / IP 类型映射或设置 default_groups 全库兜底）→</a></p>
+            {% endif %}
+            {% if _findings %}
+            <details class="check-findings-box" {% if _findings|length <= 12 %}open{% endif %}>
+              <summary class="text-xs">结构化发现明细（共 <span class="num">{{ _findings|length }}</span> 项{% if _findings|length > max_findings %}，页内展示前 {{ max_findings }} 项{% endif %}）</summary>
+              <div class="table-wrap scroll-box-sm mt-2xs">
+                <table class="check-findings-table table-dense">
+                  <thead>
+                    <tr>
+                      <th scope="col" class="w-130">类别</th>
+                      <th scope="col" class="w-165">对象</th>
+                      <th scope="col" class="w-160">对照 / 变化</th>
+                      <th scope="col">说明与路径</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {% set _lib_scopes = [] %}
+                    {% for _sp in _scope_slice %}{% if _sp.lower().endswith('.lib') or _sp.lower().endswith('.lib.gz') %}{% set _ = _lib_scopes.append(_sp) %}{% endif %}{% endfor %}
+                    {% set _lib_target = _lib_scopes[0] if _lib_scopes|length == 1 else '' %}
+                    {% for f in _findings[:max_findings] %}
+                    {% set _dt = f.diff_type or '' %}
+                    {% set _dt_cls = 'tag-failed' if _dt in ('MISSING_DB','ORPHAN_DB','DUPLICATE_LIB_STEM','DUPLICATE_DB_STEM','MISSING_CORNER','MISSING_CELL','MISSING_PIN','DIRECTION_MISMATCH','VARIANT_PIN_CONFLICT','VERSION_CONFLICT') else 'tag-partial' %}
+                    <tr>
+                      <td><span class="tag {{ _dt_cls }} tag-sm">{{ diff_type_labels.get(_dt, _dt or '异常项') }}</span></td>
+                      <td class="mono text-xs" translate="no"><strong>{{ f.object_name or '—' }}</strong></td>
+                      <td class="mono text-xs" translate="no">
+                        {% if f.old_value is not none or f.new_value is not none %}
+                          {{ f.old_value if f.old_value is not none else '—' }} → <strong>{{ f.new_value if f.new_value is not none else '—' }}</strong>
+                        {% else %}<span class="muted">—</span>{% endif %}
+                      </td>
+                      <td class="text-xs">
+                        <div>{{ f.detail or '—' }}</div>
+                        {% if f.path %}<div class="mono muted text-xs" translate="no">{{ f.path }}</div>{% endif %}
+                        {% if c.check_id == 'LEF_LIBERTY_PIN_MATCH' and _lib_target and f.path and _dt in ('AMBIGUOUS_LEF', 'PIN_CONSISTENT_VARIANT', 'VARIANT_PIN_CONFLICT', 'CROSS_DIR_GUARD') %}
+                        <div class="mt-2xs">
+                          <button type="button" class="secondary btn-xs"
+                                  onclick='confirmInlineViewPairing(this, {{ vendor|tojson }}, {{ library|tojson }}, {{ _lib_target|tojson }}, {{ f.path|tojson }})'>
+                            固定配对到此 LEF
+                          </button>
+                        </div>
+                        {% endif %}
+                      </td>
+                    </tr>
+                    {% endfor %}
+                  </tbody>
+                </table>
+              </div>
+              {% if _findings|length > max_findings %}
+              <div class="muted text-xs mt-2xs">… 其余 {{ _findings|length - max_findings }} 项发现已折叠，完整明细请下载本版 Excel / JSON。</div>
+              {% endif %}
+            </details>
+            {% endif %}
+            {% if _scope_slice or _refs_slice %}
+            {% if _fold_scope %}
+            <details class="check-scope-fold">
+              <summary>{% if _scope_slice %}关联文件 ({{ (c.scope_file_keys or [])|length }}){% endif %}{% if _scope_slice and _refs_slice %} · {% endif %}{% if _refs_slice %}解析明细 ({{ (c.resolved_refs or [])|length }}){% endif %}</summary>
+              <dl class="check-rule-scope">
+                {% if _scope_slice %}
+                <dt>范围文件{% if (c.scope_file_keys or [])|length > 20 %} ({{ (c.scope_file_keys or [])|length }}){% endif %}</dt>
+                <dd>
+                  {% for path in _scope_slice %}
+                  <div class="mono" translate="no">{{ path }}</div>
+                  {% endfor %}
+                  {% if (c.scope_file_keys or [])|length > 20 %}
+                  <div class="muted text-xs">… 其余 {{ (c.scope_file_keys|length) - 20 }} 个文件已省略（完整明细见本版 JSON / Excel）</div>
+                  {% endif %}
+                </dd>
+                {% endif %}
+                {% if _refs_slice %}
+                <dt>解析明细{% if (c.resolved_refs or [])|length > 20 %} ({{ (c.resolved_refs or [])|length }}){% endif %}</dt>
+                <dd>
+                  {% for ref in _refs_slice %}
+                    {% if ref.available %}
+                    <div><a href="{{ url_for('facts_view_page',vendor=vendor,library=library,check=check_name,ref=ref.name) }}" title="{{ ref.name }}">查看解析明细 · <span class="mono" translate="no">{{ ref.label or ref.name }}</span></a></div>
+                    {% else %}
+                    <div><span class="tag tag-partial tag-sm">解析缓存不可用</span> <span class="mono" translate="no" title="{{ ref.name }}">{{ ref.label or ref.name }}</span></div>
+                    {% endif %}
+                  {% endfor %}
+                  {% if (c.resolved_refs or [])|length > 20 %}
+                  <div class="muted text-xs">… 其余 {{ (c.resolved_refs|length) - 20 }} 份解析明细已省略</div>
+                  {% endif %}
+                </dd>
+                {% endif %}
+              </dl>
+            </details>
+            {% else %}
             <dl class="check-rule-scope">
+              {% if _scope_slice %}
               <dt>范围文件</dt>
               <dd>
-                {% for path in c.scope_file_keys %}
+                {% for path in _scope_slice %}
                 <div class="mono" translate="no">{{ path }}</div>
-                {% else %}<span class="muted">本条结论未关联文件</span>{% endfor %}
+                {% endfor %}
               </dd>
-              <dt>结构证据</dt>
+              {% endif %}
+              {% if _refs_slice %}
+              <dt>解析明细</dt>
               <dd>
-                {% for ref in c.resolved_refs %}
+                {% for ref in _refs_slice %}
                   {% if ref.available %}
-                  <div><a href="{{ url_for('facts_view_page',vendor=vendor,library=library,check=check_name,ref=ref.name) }}" title="{{ ref.name }}">查看结构证据 · <span class="mono" translate="no">{{ ref.label or ref.name }}</span></a></div>
+                  <div><a href="{{ url_for('facts_view_page',vendor=vendor,library=library,check=check_name,ref=ref.name) }}" title="{{ ref.name }}">查看解析明细 · <span class="mono" translate="no">{{ ref.label or ref.name }}</span></a></div>
                   {% else %}
-                  <div><span class="tag tag-partial tag-sm">证据不可用</span> <span class="mono" translate="no" title="{{ ref.name }}">{{ ref.label or ref.name }}</span></div>
+                  <div><span class="tag tag-partial tag-sm">解析缓存不可用</span> <span class="mono" translate="no" title="{{ ref.name }}">{{ ref.label or ref.name }}</span></div>
                   {% endif %}
-                {% else %}<span class="muted">本条结论无结构证据</span>{% endfor %}
+                {% endfor %}
               </dd>
+              {% endif %}
             </dl>
+            {% endif %}
+            {% endif %}
+            {% if not _scope_slice %}<span class="sr-only">本条结论未关联文件</span>{% endif %}{% if not _refs_slice %}<span class="sr-only">本条结论无解析明细</span>{% endif %}
           </li>
           {% endfor %}
         </ol>
-        {% if group.entries|length > 20 %}
+        {% if _entries_inline|length > 20 %}
         <div class="check-rule-more-bar" data-rule-more-bar>
-          <button type="button" class="secondary btn-xs" data-rule-toggle-more data-expanded="0">展开其余 {{ group.entries|length - 20 }} 条结论</button>
+          <button type="button" class="secondary btn-xs" data-rule-toggle-more data-expanded="0">展开其余 {{ _entries_inline|length - 20 }} 条结论</button>
         </div>
+        {% endif %}
+        {% if _entries_omitted > 0 %}
+        <p class="muted text-xs" style="padding:6px 12px;margin:0">为保证页面流畅，已内联前 {{ _entries_inline|length }} / 共 {{ group.entries|length }} 条结论（失败与无法判定优先）；完整明细请下载本版 JSON / Excel 或在「跨库检索」查询。</p>
         {% endif %}
         <p class="muted text-xs check-rule-inner-empty" data-rule-inner-empty hidden>当前规则下没有匹配该搜索条件的结论。</p>
       </details>

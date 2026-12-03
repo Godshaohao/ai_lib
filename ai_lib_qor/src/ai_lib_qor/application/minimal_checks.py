@@ -66,6 +66,14 @@ def render_excel_from_check(work, vendor, library, check_filename, excel_path=No
     return impl(work, vendor, library, check_filename, excel_path=excel_path)
 
 
+def render_html_from_check(work, vendor, library, check_filename, html_path=None):
+    """Render self-contained offline HTML via composition-root hook (co-located with Excel)."""
+    impl = get_hook('reporting.render_html_from_check')
+    if impl is None:
+        return None
+    return impl(work, vendor, library, check_filename, html_path=html_path)
+
+
 def render_overall_excel_from_saved(work, vendor, library, overall_filename, excel_path=None):
     """Backward-compatible wrapper delegating via composition-root hook (no upward reporting import)."""
     impl = get_hook('reporting.render_overall_excel_from_saved')
@@ -74,17 +82,25 @@ def render_overall_excel_from_saved(work, vendor, library, overall_filename, exc
     return impl(work, vendor, library, overall_filename, excel_path=excel_path)
 
 
+def render_overall_html_from_saved(work, vendor, library, overall_filename, html_path=None, *, live_index=None):
+    """Render self-contained offline Overall HTML via composition-root hook (co-located with Excel)."""
+    impl = get_hook('reporting.render_overall_html_from_saved')
+    if impl is None:
+        return None
+    return impl(work, vendor, library, overall_filename, html_path=html_path, live_index=live_index)
+
+
 def _next_dated_stem(log_dir: Path, base_prefix: str, date_str: str, *, sep: str = '_') -> tuple[str, str]:
     """Allocate clean `(stem, run_id)` as `<base_prefix><sep><YYYYMMDD>` (appending `_2`, `_3` only on same-day collision)."""
     candidate_id = date_str
     stem = f'{base_prefix}{sep}{candidate_id}'
-    if not (log_dir / f'{stem}.json').exists() and not (log_dir / f'{stem}.xlsx').exists():
+    if not (log_dir / f'{stem}.json').exists() and not (log_dir / f'{stem}.xlsx').exists() and not (log_dir / f'{stem}.html').exists():
         return stem, candidate_id
     seq = 2
     while True:
         candidate_id = f'{date_str}_{seq}'
         stem = f'{base_prefix}{sep}{candidate_id}'
-        if not (log_dir / f'{stem}.json').exists() and not (log_dir / f'{stem}.xlsx').exists():
+        if not (log_dir / f'{stem}.json').exists() and not (log_dir / f'{stem}.xlsx').exists() and not (log_dir / f'{stem}.html').exists():
             return stem, candidate_id
         seq += 1
 
@@ -118,7 +134,18 @@ def _check_semantic_signature(report: dict) -> dict:
         return obj
 
     files_sig = [
-        (f.get('view'), f.get('path'), f.get('version'), f.get('status'), f.get('note'), _ref_key(f.get('facts')))
+        (
+            f.get('view'),
+            f.get('path'),
+            f.get('version'),
+            f.get('status'),
+            f.get('note'),
+            _ref_key(f.get('facts')),
+            f.get('identity_state'),
+            f.get('relocated_from'),
+            f.get('delivery_origin'),
+            f.get('not_checked_reason'),
+        )
         for f in (report.get('files') or [])
     ]
     rc = report.get('report_context') or {}
@@ -246,6 +273,7 @@ def _run(
     progress_cb=None,
     cancel_event=None,
     _verified=None,
+    verify_full_hash=False,
 ):
     from .minimal_effective import _norm_business_ip
     from .path_config import library_ip_config
@@ -270,20 +298,8 @@ def _run(
             if ip_cfg['is_multi_track'] and not physical_index.get('revisions'):
                 raise ValueError('该库已启用多业务 IP 分轨，请通过 --ip / business_ip 指定目标业务 IP 轨道')
             index, eff_ip_type, start_track_stat = physical_index, ip_cfg['ip_type'], []
-    from .ip_partition import active_tracks_for_library
-    from .path_config import excluded_versions
-    excl_vers = excluded_versions(work, vendor, library)
-    if ip is not None:
-        tinfo = active_tracks_for_library(work, vendor, library)
-        allowed_vers = set((tinfo.get('tracks') or {}).get(ip) or []) - excl_vers
-        # Always include delivery versions already committed into this track's effective revisions.
-        for grp in (index.get('views') or {}).values():
-            for row in grp.values():
-                for eff_row in row.get('effective') or []:
-                    if eff_row.get('version'):
-                        allowed_vers.add(eff_row['version'])
-    else:
-        allowed_vers = {d['version'] for d in (index.get('deliveries') or [])} - excl_vers
+    from .path_query import resolve_check_allowed_scope
+    allowed_vers, membership = resolve_check_allowed_scope(work, vendor, library, index, business_ip=ip)
 
     context = build_check_context_from_index(
         vendor,
@@ -294,10 +310,47 @@ def _run(
         business_ip=ip,
         ip_type=eff_ip_type,
         allowed_versions=allowed_vers,
+        membership=membership,
     )
     parent = context['baseline']
+    prev_rev = context.get('prev_rev')
+    member_meta = {(row['view'], row['path']): row for row in context['members']}
     target = {(row['view'], row['path']): {'version': row['version'], 'path': row['absolute_path']} for row in context['members']}
     baseline_map = {(row['view'], row['path']): row['baseline'] for row in context['members'] if row['baseline']}
+    delta_ref_rev = prev_rev if parent == '__prev_file__' else (parent if parent else None)
+    baseline_full = _members(index, parent) if (parent and parent != '__prev_file__') else baseline_map
+    delta_ref_full = _members(index, delta_ref_rev) if delta_ref_rev else {}
+    _relocated_old_keys = {
+        (k[0], b['rel_path'])
+        for k, b in baseline_map.items()
+        if isinstance(b, dict) and b.get('rel_path') and b['rel_path'] != k[1]
+    }
+    _relocated_new_keys = {
+        k for k, b in baseline_map.items()
+        if isinstance(b, dict) and b.get('rel_path') and b['rel_path'] != k[1]
+    }
+    _delta_added = (set(target) - set(delta_ref_full) - _relocated_new_keys) if delta_ref_rev else set()
+    _delta_removed = (set(delta_ref_full) - set(target) - _relocated_old_keys) if delta_ref_rev else set()
+    _delta_updated = (
+        {
+            k for k in (set(target) & set(delta_ref_full))
+            if target[k].get('version') != delta_ref_full[k].get('version')
+        }
+        | _relocated_new_keys
+    ) if delta_ref_rev else set()
+    _delta_inherited = (set(target) & set(delta_ref_full)) - _delta_updated if delta_ref_rev else set()
+    _delta_changed_keys = _delta_added | _delta_updated | _delta_removed
+    delta_info = {
+        'has_baseline': bool(delta_ref_rev),
+        'is_incremental': bool(delta_ref_rev and _delta_inherited and _delta_changed_keys),
+        'added_count': len(_delta_added),
+        'updated_count': len(_delta_updated),
+        'removed_count': len(_delta_removed),
+        'relocated_count': len(_relocated_new_keys),
+        'inherited_count': len(_delta_inherited),
+        'changed_views': sorted({v for (v, _) in _delta_changed_keys}),
+        'changed_paths': sorted({p for (_, p) in _delta_changed_keys}),
+    }
 
     run = 'pending'
     rows = []
@@ -530,17 +583,23 @@ def _run(
     skipped_views = set(skipped_views_list)
     skipped_view_counts: dict[str, int] = {}
     lib_policy = liberty_parse_filter(work, vendor, library)
+    lef_target_paths = [] if 'LEF' in skipped_views else [p for (v, p) in target if v == 'LEF']
     lib_selection = select_liberty_files(
         [] if 'LIBERTY' in skipped_views else [p for (v, p) in target if v == 'LIBERTY'],
         lib_policy,
+        lef_paths=lef_target_paths,
     )
     selected_lib_paths = set(lib_selection['selected'])
     lib_skip_note = None
     if lib_selection['applied']:
         kw_desc = f"，关键词: {', '.join(lib_selection['keywords'])}" if lib_selection['keywords'] else ''
+        lef_cov_desc = (
+            f"，覆盖 {lib_selection['lef_context_covered']}/{lib_selection['lef_context_total']} 个 LEF 目录"
+            if lib_selection.get('lef_context_total') else ''
+        )
         lib_skip_note = (
-            f"已按 liberty_parse_filter 跳过（LIBERTY 共 {lib_selection['total_liberty_files']} 个 > 阈值 "
-            f"{lib_selection['threshold']}；抽样解析 {lib_selection['selected_count']} 个{kw_desc}）"
+            f"按抽样策略跳过（liberty_parse_filter：LIBERTY 共 {lib_selection['total_liberty_files']} 份 > 阈值 "
+            f"{lib_selection['threshold']}，已抽样解析 {lib_selection['selected_count']} 份{lef_cov_desc}{kw_desc}；属预期配置）"
         )
 
     target_items = sorted(target.items())
@@ -560,9 +619,11 @@ def _run(
             }
             if view in skipped_views:
                 row['note'] = f'已按 skip_parse_views 配置跳过解析（当前暂不处理 {view}）'
+                row['not_checked_reason'] = 'SKIPPED_VIEW'
                 skipped_view_counts[view] = skipped_view_counts.get(view, 0) + 1
             elif view == 'LIBERTY' and lib_selection['applied'] and path not in selected_lib_paths:
                 row['note'] = lib_skip_note
+                row['not_checked_reason'] = 'LIBERTY_SAMPLED_OUT'
             elif view in parseable:
                 try:
                     fp, fact = obtain(view, path, source)
@@ -574,9 +635,12 @@ def _run(
                     )
                 except (OSError, ValueError, KeyError, TypeError) as exc:
                     row.update(status='FAILED', note=f'{type(exc).__name__}: {exc}')
+            else:
+                row['not_checked_reason'] = 'NON_PARSEABLE'
             rows.append(row)
 
-        from .path_config import effective_check_plugins, effective_plugin_params
+        from .path_config import effective_check_plugins, effective_plugin_params, effective_pvt_rc_custom_rules
+        from .view_pairing import load_view_pairing, view_pairing_digest
         resolved_plugins = effective_check_plugins(
             work,
             vendor,
@@ -585,6 +649,9 @@ def _run(
             explicit_plugins=plugins,
         )
         plugin_params = effective_plugin_params(work, vendor, library, ip_type=eff_ip_type)
+        pvt_rc_custom = effective_pvt_rc_custom_rules(work, vendor, library)
+        vp_doc = load_view_pairing(work, vendor, library)
+        vp_digest = view_pairing_digest(vp_doc)
         plugin_ctx = {
             'work': work,
             'vendor': vendor,
@@ -596,9 +663,13 @@ def _run(
             'baseline_revision': parent,
             'target': target,
             'baseline': baseline_map,
+            'baseline_full': baseline_full,
+            'delta_info': delta_info,
             'facts': facts,
             'obtain': obtain,
             'plugin_params': plugin_params,
+            'pvt_rc_custom_rules': pvt_rc_custom,
+            'view_pairing': vp_doc,
             'explicit_plugins': plugins is not None,
         }
         out = run_path_plugins(plugin_ctx, plugins=resolved_plugins)
@@ -610,6 +681,148 @@ def _run(
     partial_comparisons = out['partial_comparisons']
     changes = out['changes']
     plugins_executed = out['plugins_executed']
+
+    # --- 4-tier lazy content fingerprinting (L0 -> L2 -> L1 -> L3) & honest identity states ---
+    from .file_identity import FingerprintCache, verify_pairs_batch
+    log_dir_fp = storage_dir(folder, 'log')
+    fp_cache = FingerprintCache(log_dir_fp / '.fingerprint_cache.json')
+    parsed_diff_keys = {
+        (c['view'], c['path'])
+        for c in comparisons
+        if c.get('content_status') == 'CURRENT_CONTENT_DIFF'
+    } | {
+        (c['view'], c['path'])
+        for c in partial_comparisons
+        if c.get('differences')
+    }
+    fp_batch_items = []
+    for row in rows:
+        key = (row['view'], row['path'])
+        meta = member_meta.get(key) or {}
+        prev = baseline_map.get(key)
+        if not prev:
+            continue
+        old_rel = prev.get('rel_path') or row['path']
+        relocated = (old_rel != row['path'])
+        if not relocated and prev.get('version') == row['version'] and not verify_full_hash:
+            continue
+        new_sha = None
+        old_sha = None
+        c_new = cache.get((row['view'], row['path'], row['version']))
+        if c_new is not None and len(c_new) >= 5:
+            new_sha = c_new[4]
+        c_old = cache.get((row['view'], old_rel, prev['version']))
+        if c_old is not None and len(c_old) >= 5:
+            old_sha = c_old[4]
+        fp_batch_items.append({
+            'view': row['view'],
+            'path': row['path'],
+            'old_abs': prev['path'],
+            'new_abs': row['absolute_path'],
+            'relocated': relocated,
+            'old_sha256': old_sha,
+            'new_sha256': new_sha,
+        })
+
+    fp_results, fp_stats = verify_pairs_batch(
+        fp_batch_items,
+        cache=fp_cache,
+        max_workers=8,
+        verify_full_hash=bool(verify_full_hash),
+    )
+    id_counts = {
+        'initial_count': 0,
+        'unchanged_count': 0,
+        'quick_match_count': 0,
+        'relocated_unchanged_count': 0,
+        'relocated_quick_match_count': 0,
+        'modified_count': 0,
+        'truly_new_count': 0,
+        'ambiguous_count': 0,
+        'relocated_total': 0,
+        'this_drop_count': 0,
+        'inherited_count': 0,
+        'delivered_unchanged_count': 0,
+    }
+    for row in rows:
+        key = (row['view'], row['path'])
+        meta = member_meta.get(key) or {}
+        prev = baseline_map.get(key)
+        origin = meta.get('delivery_origin')
+        if origin:
+            row['delivery_origin'] = origin
+        is_inherited = (origin == 'INHERITED')
+        if is_inherited:
+            id_counts['inherited_count'] += 1
+        else:
+            id_counts['this_drop_count'] += 1
+
+        lkey_str = meta.get('logical_key')
+        if lkey_str:
+            row['logical_key'] = lkey_str
+        old_rel = (prev.get('rel_path') or row['path']) if isinstance(prev, dict) else None
+        relocated = bool(prev and old_rel and old_rel != row['path'])
+        if relocated:
+            row['relocated_from'] = old_rel
+            id_counts['relocated_total'] += 1
+        if isinstance(prev, dict) and prev.get('version'):
+            row['baseline_version'] = prev['version']
+
+        if parent is None:
+            st = 'INITIAL'
+            fp_lvl = None
+            id_counts['initial_count'] += 1
+        elif is_inherited and (parent == '__prev_file__' or parent == prev_rev):
+            st = 'UNCHANGED'
+            fp_lvl = 'L0_INHERITED'
+        elif meta.get('identity_ambiguous'):
+            st = 'UNPAIRED_AMBIGUOUS'
+            fp_lvl = None
+            id_counts['ambiguous_count'] += 1
+        elif prev is None:
+            if origin == 'INITIAL_REV':
+                st = 'INITIAL'
+                fp_lvl = None
+                id_counts['initial_count'] += 1
+            else:
+                st = 'TRULY_NEW'
+                fp_lvl = None
+                id_counts['truly_new_count'] += 1
+        elif key in fp_results:
+            fr = fp_results[key]
+            st = fr['identity_state']
+            fp_lvl = fr['fingerprint_level']
+            if key in parsed_diff_keys:
+                st = 'MODIFIED'
+        else:
+            st = 'UNCHANGED'
+            fp_lvl = 'L0_SAME_SOURCE'
+
+        if st == 'UNCHANGED':
+            id_counts['unchanged_count'] += 1
+            if not is_inherited:
+                id_counts['delivered_unchanged_count'] += 1
+        elif st == 'QUICK_MATCH':
+            id_counts['quick_match_count'] += 1
+            if not is_inherited:
+                id_counts['delivered_unchanged_count'] += 1
+        elif st == 'RELOCATED_UNCHANGED':
+            id_counts['relocated_unchanged_count'] += 1
+        elif st == 'RELOCATED_QUICK_MATCH':
+            id_counts['relocated_quick_match_count'] += 1
+        elif st == 'MODIFIED':
+            id_counts['modified_count'] += 1
+
+        row['identity_state'] = st
+        if fp_lvl is not None:
+            row['fingerprint_level'] = fp_lvl
+
+    identity_summary = {
+        **id_counts,
+        'bytes_read': fp_stats['bytes_read'],
+        'cache_hits': fp_stats['cache_hits'],
+        'elapsed_ms': fp_stats['elapsed_ms'],
+    }
     executed_plugin_versions = out['plugin_versions']
     plugin_produced = out.get('plugin_produced')
     if not isinstance(plugin_produced, dict):
@@ -716,6 +929,8 @@ def _run(
     }
     if skipped_views_list:
         tooling_block['skipped_views'] = skipped_views_list
+    if vp_digest is not None:
+        tooling_block['view_pairing_digest'] = vp_digest
     sampling_evidence = liberty_filter_evidence(lib_selection)
     if sampling_evidence is not None:
         tooling_block['liberty_filter'] = sampling_evidence
@@ -748,7 +963,9 @@ def _run(
             'revisions': list(index.get('revisions') or []),
             'nl_observed_cutoff': nl_snaps[-1].get('observed_at') if nl_snaps else None,
             'formal_snapshots': formal_snapshot_ids,
+            **({'partition_digest': membership['partition_digest']} if membership is not None else {}),
         },
+        'identity_summary': identity_summary,
         'note': dynamic_note,
     }
     if ip is not None:
@@ -758,6 +975,7 @@ def _run(
     log = storage_dir(folder, 'log')
     latest_json_name = f'latest_check__{ip}.json' if ip is not None else 'latest_check.json'
     latest_xlsx_name = f'latest_check__{ip}.xlsx' if ip is not None else 'latest_check.xlsx'
+    latest_html_name = f'latest_check__{ip}.html' if ip is not None else 'latest_check.html'
     date_str = run_at[:10].replace('-', '')
     base_prefix = f'check__{ip}__{revision}' if ip is not None else f'check_{library}_{revision}'
     candidate_sig = _check_semantic_signature(report)
@@ -807,6 +1025,7 @@ def _run(
                 check, ex_report = matched_existing
                 run = ex_report['run_id']
                 excel = check.with_suffix('.xlsx')
+                html = check.with_suffix('.html')
                 check_rel = str(check.relative_to(folder))
                 for _, (pool_path, staged_path) in sorted(used_pool_blobs.items()):
                     _commit_staged_pool_blob(staged_path, pool_path)
@@ -817,6 +1036,12 @@ def _run(
                     latest_xlsx_ptr = folder / latest_xlsx_name
                     if latest_xlsx_ptr.is_symlink():
                         latest_xlsx_ptr.unlink()
+                if report_cache_is_current(folder, html, ip):
+                    update_pointer(folder, latest_html_name, str(html.relative_to(folder)))
+                else:
+                    latest_html_ptr = folder / latest_html_name
+                    if latest_html_ptr.is_symlink():
+                        latest_html_ptr.unlink()
                 reused = True
             else:
                 stem, run = _next_dated_stem(log, base_prefix, date_str)
@@ -824,15 +1049,17 @@ def _run(
                 validate(report, 'check_result_path')
                 check = log / (stem + '.json')
                 excel = log / (stem + '.xlsx')
+                html = log / (stem + '.html')
                 check_rel = str(check.relative_to(folder))
                 for _, (pool_path, staged_path) in sorted(used_pool_blobs.items()):
                     _commit_staged_pool_blob(staged_path, pool_path)
                 write_atomic(check, report, immutable=True)
                 update_pointer(folder, latest_json_name, check_rel)
-                # Keep latest_check.json and latest_check.xlsx strictly paired: remove stale xlsx pointer until/unless rendered for THIS run.
-                latest_xlsx_ptr = folder / latest_xlsx_name
-                if latest_xlsx_ptr.is_symlink():
-                    latest_xlsx_ptr.unlink()
+                # Keep latest_check.json / .xlsx / .html strictly paired: remove stale pointers until rendered for THIS run.
+                for stale_ptr_name in (latest_xlsx_name, latest_html_name):
+                    stale_ptr = folder / stale_ptr_name
+                    if stale_ptr.is_symlink():
+                        stale_ptr.unlink()
                 run_event = {
                     'type': 'CHECK',
                     'run_id': run,
@@ -843,6 +1070,7 @@ def _run(
                     'time': report['run_at'],
                     'json': check_rel,
                     'excel': str(excel.relative_to(folder)) if render else None,
+                    'html': str(html.relative_to(folder)) if render else None,
                 }
                 if ip is not None:
                     run_event['business_ip'] = ip
@@ -852,15 +1080,23 @@ def _run(
     finally:
         _cleanup_staged()
 
-    if render and not (reused and report_cache_is_current(folder, excel, ip)):
-        renderer = single_renderer or render_excel_from_check
-        renderer(work, vendor, library, check.name, excel)
-        if excel.is_file():
-            with locked(folder):
-                # Only update latest_check.xlsx if latest_check.json still points to THIS exact check run.
-                latest_json_ptr = folder / latest_json_name
-                if latest_json_ptr.is_symlink() and os.readlink(latest_json_ptr) == check_rel:
-                    update_pointer(folder, latest_xlsx_name, str(excel.relative_to(folder)))
+    if render:
+        if not (reused and report_cache_is_current(folder, excel, ip)):
+            renderer = single_renderer or render_excel_from_check
+            renderer(work, vendor, library, check.name, excel)
+            if excel.is_file():
+                with locked(folder):
+                    # Only update latest_check.xlsx if latest_check.json still points to THIS exact check run.
+                    latest_json_ptr = folder / latest_json_name
+                    if latest_json_ptr.is_symlink() and os.readlink(latest_json_ptr) == check_rel:
+                        update_pointer(folder, latest_xlsx_name, str(excel.relative_to(folder)))
+        if not (reused and report_cache_is_current(folder, html, ip)):
+            render_html_from_check(work, vendor, library, check.name, html)
+            if html.is_file():
+                with locked(folder):
+                    latest_json_ptr = folder / latest_json_name
+                    if latest_json_ptr.is_symlink() and os.readlink(latest_json_ptr) == check_rel:
+                        update_pointer(folder, latest_html_name, str(html.relative_to(folder)))
 
     ret = {
         'state': state,
@@ -868,6 +1104,7 @@ def _run(
         'run_id': run,
         'check': str(check),
         'excel': str(excel) if render else None,
+        'html': str(html) if (render and html.is_file()) else None,
         'reused': reused,
     }
     if ip is not None:
@@ -889,7 +1126,7 @@ def _append_run(log, event):
         os.fsync(stream.fileno())
 
 
-def run_revision(work, vendor, library, revision, *, baseline=None, business_ip=None, plugins=None, render=True, single_renderer=None, progress_cb=None, cancel_event=None):
+def run_revision(work, vendor, library, revision, *, baseline=None, business_ip=None, plugins=None, render=True, single_renderer=None, progress_cb=None, cancel_event=None, verify_full_hash=False):
     return _run(
         work,
         vendor,
@@ -903,6 +1140,7 @@ def run_revision(work, vendor, library, revision, *, baseline=None, business_ip=
         single_renderer=single_renderer,
         progress_cb=progress_cb,
         cancel_event=cancel_event,
+        verify_full_hash=verify_full_hash,
     )
 
 
@@ -1033,6 +1271,7 @@ def run_library(
         data['track_id'] = f'{vendor}/{library}::{ip}'
     state = 'SUCCEEDED' if all(x['state'] == 'SUCCEEDED' for x in runs) else 'PARTIAL'
     latest_ov_name = f'latest_overall__{ip}.xlsx' if ip is not None else 'latest_overall.xlsx'
+    latest_ov_html_name = f'latest_overall__{ip}.html' if ip is not None else 'latest_overall.html'
     ov_sig = _overall_semantic_signature(data)
     ov_reused = False
     with locked(folder):
@@ -1055,6 +1294,7 @@ def run_library(
                 if _overall_semantic_signature(prev_data) == ov_sig:
                     out = prev_ov
                     excel = prev_ov.with_suffix('.xlsx')
+                    ov_html = prev_ov.with_suffix('.html')
                     ov_reused = True
             except (OSError, ValueError, TypeError):
                 ov_reused = False
@@ -1066,6 +1306,7 @@ def run_library(
                 ov_stem, ident = _next_dated_stem(log, f'overall_{library}', ov_date, sep='_')
             out = log / f'{ov_stem}.json'
             excel = log / f'{ov_stem}.xlsx'
+            ov_html = log / f'{ov_stem}.html'
             write_atomic(out, data, immutable=True)
     if not report_cache_is_current(folder, excel, ip, include_latest=True):
         if overall_renderer is None:
@@ -1077,8 +1318,12 @@ def run_library(
                 overall_renderer(work, vendor, library, rows, excel, business_ip=ip, ip_type=eff_ip_type)
             else:
                 overall_renderer(work, vendor, library, rows, excel)
+    if not report_cache_is_current(folder, ov_html, ip, include_latest=True):
+        render_overall_html_from_saved(work, vendor, library, out.name, ov_html, live_index=index)
     with locked(folder):
         update_pointer(folder, latest_ov_name, str(excel.relative_to(folder)))
+        if ov_html.is_file():
+            update_pointer(folder, latest_ov_html_name, str(ov_html.relative_to(folder)))
         if not ov_reused:
             ov_event = {
                 'type': 'OVERALL',
@@ -1088,6 +1333,7 @@ def run_library(
                 'time': utc_text(),
                 'json': str(out.relative_to(folder)),
                 'excel': str(excel.relative_to(folder)),
+                'html': str(ov_html.relative_to(folder)) if ov_html.is_file() else None,
                 'rerun': rerun,
             }
             if ip is not None:
@@ -1095,7 +1341,14 @@ def run_library(
                 ov_event['ip_type'] = eff_ip_type
                 ov_event['track_id'] = f'{vendor}/{library}::{ip}'
             _append_run(log, ov_event)
-    ret = {'state': state, 'overall': str(out), 'excel': str(excel), 'versions': runs, 'reused': ov_reused}
+    ret = {
+        'state': state,
+        'overall': str(out),
+        'excel': str(excel),
+        'html': str(ov_html) if ov_html.is_file() else None,
+        'versions': runs,
+        'reused': ov_reused,
+    }
     if ip is not None:
         ret['business_ip'] = ip
         ret['ip_type'] = eff_ip_type
