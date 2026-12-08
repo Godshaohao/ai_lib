@@ -208,7 +208,12 @@ def slice_index_for_report(index: dict, report: dict) -> dict:
             nl = [e for e in row['nl'] if e['snapshot_id'] in selected_ids]
             eff = [e for e in (row.get('effective') or []) if e.get('revision') in allowed_revisions]
             if raw or nl or eff:
-                new_group[rel] = {'raw': raw, 'nl': nl, 'effective': eff}
+                entry = {'raw': raw, 'nl': nl, 'effective': eff}
+                if row.get('canonical_path'):
+                    entry['canonical_path'] = row['canonical_path']
+                if row.get('logical_key'):
+                    entry['logical_key'] = row['logical_key']
+                new_group[rel] = entry
         if new_group:
             sliced_views[view] = new_group
 

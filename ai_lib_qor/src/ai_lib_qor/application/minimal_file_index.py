@@ -4,14 +4,15 @@ import json
 import os
 import re
 import time
+import uuid
 from datetime import date
 from pathlib import Path, PurePosixPath
 
-from ai_lib_qor.sources.layout import library_folder,archive_files
+from ai_lib_qor.sources.layout import library_folder,archive_files,storage_dir
 from ai_lib_qor.sources.minimal_delivery import order_deliveries
 from ai_lib_qor.sources.timestamps import instant,utc_text
-from ai_lib_qor.versions.store import locked, read_json_readonly, validate, write_atomic
-from .minimal_effective import _deliveries,_history
+from ai_lib_qor.versions.store import locked, read_json_readonly, validate, write_atomic, write_bytes_atomic
+from ._archive_readers import _deliveries, _history
 
 
 def _relative(value):
@@ -163,6 +164,17 @@ def _archive_candidates(folder,library):
 _RACY_WINDOW_NS = 50_000_000  # 50ms racy-git guard for coarse-grained filesystem clocks
 
 
+def _path_normalization_digest(work, vendor, library) -> str:
+    from .path_config import effective_path_normalization
+    try:
+        cfg = effective_path_normalization(work, vendor, library)
+    except (OSError, ValueError, TypeError):
+        cfg = {}
+    return hashlib.sha256(
+        json.dumps(cfg or {}, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    ).hexdigest()
+
+
 def _archive_stat_summary(work, vendor, library, index_path):
     """Single unified stat summary (size, mtime_ns, ctime_ns, ino) serving both fast overview and tamper-aware reads."""
     folder = library_folder(work, vendor, library)
@@ -180,6 +192,7 @@ def _archive_stat_summary(work, vendor, library, index_path):
         'entries': entries,
         'index': [idx_st.st_size, idx_st.st_mtime_ns, idx_st.st_ctime_ns, idx_st.st_ino],
         'registration_times_sha256': times_hash,
+        'path_normalization_sha256': _path_normalization_digest(work, vendor, library),
     }
 
 
@@ -199,8 +212,10 @@ def _manifest_stat_entries(manifest: dict):
 
 
 def _fast_stat_matches(saved_stat: dict, cur_stat: dict) -> bool:
-    """Compare (rel, size, mtime_ns) + index (size, mtime_ns) + registration_times_sha256 (works for both 3-tuple and 5-tuple manifests)."""
+    """Compare (rel, size, mtime_ns) + index (size, mtime_ns) + registration_times_sha256 + path_normalization_sha256."""
     if saved_stat.get('registration_times_sha256') != cur_stat.get('registration_times_sha256'):
+        return False
+    if 'path_normalization_sha256' in saved_stat and saved_stat.get('path_normalization_sha256') != cur_stat.get('path_normalization_sha256'):
         return False
     s_idx = saved_stat.get('index') or []
     c_idx = cur_stat.get('index') or []
@@ -242,7 +257,11 @@ def archive_fingerprint(work, vendor, library, *, prev_manifest=None):
         files[rel] = _sha256_file(entry)
     times = _configured_times(work, vendor, library)
     times_hash = hashlib.sha256(json.dumps(times, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode('utf-8')).hexdigest()
-    return {'files': files, 'registration_times_sha256': times_hash}
+    return {
+        'files': files,
+        'registration_times_sha256': times_hash,
+        'path_normalization_sha256': _path_normalization_digest(work, vendor, library),
+    }
 
 
 def _manifest_path(folder):
@@ -365,27 +384,46 @@ def refresh_index_locked(work, vendor, library, *, force_verify=False):
         if matched:
             return {'state': 'UNCHANGED', 'path': str(path), 'refreshed_at': manifest.get('refreshed_at'), 'skipped_rebuild': True}
     new = build_index(work, vendor, library)
+    recovered_from = None
+    old = None
     if path.exists():
-        old = json.loads(path.read_text(encoding='utf-8'))
+        try:
+            old = json.loads(path.read_text(encoding='utf-8'))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            if not force_verify:
+                raise
+            recovered_from = storage_dir(folder, 'log') / f'file_index_corrupt_{uuid.uuid4().hex}.json'
+            write_bytes_atomic(recovered_from, path.read_bytes(), immutable=True)
+    if path.exists() and recovered_from is None:
         if not isinstance(old, dict) or set(old) != {'vendor', 'library', 'deliveries', 'nl_snapshots', 'revisions', 'views'} or (old['vendor'], old['library']) != (vendor, library):
             raise ValueError('已有索引属于其他格式，拒绝覆盖')
         if old == new:
             manifest = _write_manifest(work, vendor, library, path, index_obj=new, prev_manifest=prev_manifest)
             return {'state': 'UNCHANGED', 'path': str(path), 'refreshed_at': manifest['refreshed_at'], 'skipped_rebuild': False}
-        def contains(before, after, *, formal=False):
+        def contains(before, after, *, formal=False, deliveries=False):
             candidates = iter(after)
             for expected in before:
+                exp_cmp = (
+                    {k: v for k, v in expected.items() if k != 'strip_prefix'}
+                    if (deliveries and isinstance(expected, dict))
+                    else expected
+                )
                 for actual in candidates:
-                    if formal and 'snapshot_id' not in expected:
-                        actual = {key: value for key, value in actual.items() if key != 'snapshot_id'}
-                    if expected == actual:
+                    act_cmp = actual
+                    if formal and 'snapshot_id' not in expected and isinstance(act_cmp, dict):
+                        act_cmp = {key: value for key, value in act_cmp.items() if key != 'snapshot_id'}
+                    if deliveries and isinstance(act_cmp, dict):
+                        act_cmp = {key: value for key, value in act_cmp.items() if key != 'strip_prefix'}
+                    if exp_cmp == act_cmp:
                         break
                 else:
                     return False
             return True
         try:
-            preserved = all(contains(old[key], new[key], formal=key == 'nl_snapshots')
-                            for key in ('deliveries', 'nl_snapshots', 'revisions'))
+            preserved = all(
+                contains(old[key], new[key], formal=(key == 'nl_snapshots'), deliveries=(key == 'deliveries'))
+                for key in ('deliveries', 'nl_snapshots', 'revisions')
+            )
             for view, files in old['views'].items():
                 for relative, row in files.items():
                     target = new['views'].get(view, {}).get(relative)
@@ -398,7 +436,10 @@ def refresh_index_locked(work, vendor, library, *, force_verify=False):
             raise ValueError('已发布索引的历史记录或顺序发生变更，拒绝覆盖')
     write_atomic(path, new)
     manifest = _write_manifest(work, vendor, library, path, index_obj=new, prev_manifest=prev_manifest)
-    return {'state': 'UPDATED', 'path': str(path), 'refreshed_at': manifest['refreshed_at'], 'skipped_rebuild': False}
+    result = {'state': 'UPDATED', 'path': str(path), 'refreshed_at': manifest['refreshed_at'], 'skipped_rebuild': False}
+    if recovered_from is not None:
+        result['recovered_from'] = str(recovered_from)
+    return result
 
 
 def refresh_index(work,vendor,library,*,force_verify=False):
@@ -407,6 +448,41 @@ def refresh_index(work,vendor,library,*,force_verify=False):
     with locked(folder):return refresh_index_locked(work,vendor,library,force_verify=force_verify)
 
 
-def query_path(work,vendor,library,view,path,*,revision=None,version=None):
-    from .path_query import PathDataQuery
-    return PathDataQuery(work).file(vendor,library,view,path,revision=revision,version=version)
+def read_verified_index_locked(work, vendor, library, *, verify='manifest', cur_stat=None):
+    """Read and verify `file_index.json` assuming the caller ALREADY holds `locked(folder)`."""
+    folder = library_folder(work, vendor, library)
+    path = folder / 'file_index.json'
+    if path.is_symlink() or not path.is_file():
+        raise ValueError('文件索引不存在')
+    if verify == 'fast':
+        matched, _ = index_manifest_matches(work, vendor, library, fast=True, _cur_stat=cur_stat)
+        if matched:
+            return read_json_readonly(path)
+    if verify in ('manifest', 'fast'):
+        matched, _ = index_manifest_matches(work, vendor, library, fast=False, strict_hash=False, _cur_stat=cur_stat)
+        if matched:
+            return read_json_readonly(path)
+    elif verify == 'strict':
+        matched, _ = index_manifest_matches(work, vendor, library, fast=False, strict_hash=True)
+        if matched:
+            return read_json_readonly(path)
+    saved = read_json_readonly(path)
+    try:
+        current = build_index(work, vendor, library)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ValueError('文件索引过期或来源无效: ' + str(exc)) from exc
+    if (
+        saved != current
+        and without_optional_index_fields(saved) != without_optional_index_fields(current)
+        and without_formal_snapshot_ids(saved) != without_formal_snapshot_ids(current)
+    ):
+        raise ValueError('文件索引过期，请先刷新索引')
+    return saved
+
+
+def query_path(work, vendor, library, view, path, *, revision=None, version=None):
+    from ai_lib_qor.versions.runtime import get_hook
+    hook = get_hook('query.file')
+    if hook is None:
+        raise RuntimeError('未注册 query.file 钩子')
+    return hook(work, vendor, library, view, path, revision=revision, version=version)

@@ -223,8 +223,13 @@ class FormalChecksAndHealthTests(unittest.TestCase):
 
             r_ov = client.get('/?view=layers')
             self.assertEqual(r_ov.status_code, 200)
-            self.assertIn('Formal (NL) 链接健康检查', r_ov.get_data(as_text=True))
-            self.assertIn('broken_link.lef', r_ov.get_data(as_text=True))
+            summary_section = r_ov.get_data(as_text=True).split('id="workspace-formal-health"', 1)[1].split('</section>', 1)[0]
+            self.assertIn('Formal (NL) 来源核验', summary_section)
+            self.assertNotIn('broken_link.lef', summary_section)
+            group_id = ws_h['issue_groups'][0]['id']
+            issues = client.get('/path/formal', query_string={'tab': 'external', 'nl_version': 'NL2.5.3', 'issue': group_id})
+            self.assertEqual(issues.status_code, 200)
+            self.assertIn('broken_link.lef', issues.get_data(as_text=True))
 
             r_lib = client.get('/path/library?vendor=TSMC&library=sram_sp')
             self.assertEqual(r_lib.status_code, 200)

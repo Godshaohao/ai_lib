@@ -849,6 +849,10 @@ def _render_raw_dir_bar(raw_dir_summary: dict | None, diff_command: str = 'vimdi
             f'（懒指纹读取 {fp_kb} KB · 缓存命中 {id_sum.get("cache_hits", 0)} · {id_sum.get("elapsed_ms", 0)} ms）</div>'
         )
     summary_dir = t_dir or b_dir
+    summary_dir_html = ''
+    if summary_dir:
+        escaped_dir = escape(summary_dir)
+        summary_dir_html = f'<span class="meta-fold-dir" title="{escaped_dir}">{escaped_dir}</span>'
     copy_inline = (
         f'<button type="button" class="cp-btn" data-p="{escape(summary_dir)}" '
         f'onclick="event.preventDefault();event.stopPropagation();copyTxt(this,this.dataset.p)">复制目录</button>'
@@ -863,7 +867,7 @@ def _render_raw_dir_bar(raw_dir_summary: dict | None, diff_command: str = 'vimdi
         f'<summary class="meta-fold-sum">'
         f'<div class="meta-fold-left">'
         f'<strong>RAW 目录与迁移详情</strong>'
-        f'{f"<span class=\'meta-fold-dir\' title=\'{escape(summary_dir)}\'>{escape(summary_dir)}</span>" if summary_dir else ""}'
+        f'{summary_dir_html}'
         f'{copy_inline}{id_pill}'
         f'</div>'
         f'<span class="sub nowrap">终端复核 <code class="mono">{escape(diff_command)}</code> · 展开详情 ▾</span>'
@@ -1422,7 +1426,13 @@ def render_overall_html_report(data: dict) -> str:
 </html>"""
 
 
-def render_formal_check_html_report(data: dict, *, macro_summary: dict | None = None, diff_command: str = 'vimdiff') -> str:
+def render_formal_check_html_report(
+    data: dict,
+    *,
+    macro_summary: dict | None = None,
+    diff_command: str = 'vimdiff',
+    custom_rules: dict | None = None,
+) -> str:
     """Render a self-contained offline HTML report from `build_formal_check_view()` data."""
     report = data['report']
     vendor = data['vendor']
@@ -1436,17 +1446,62 @@ def render_formal_check_html_report(data: dict, *, macro_summary: dict | None = 
     all_file_rows = list(data.get('file_rows') or ())
     file_rows, files_truncated = _prioritize_file_rows(all_file_rows, _MAX_INLINE_FILE_ROWS)
     summ = report.get('summary') or {}
-    root_cause_html = _render_root_cause_card(build_root_cause_summary(data.get('checks')))
+    parse_cov = data.get('parse_coverage') or {}
+    narrative_zh = str(data.get('formal_narrative_zh') or '')
+    copyable_brief = str(data.get('copyable_brief') or narrative_zh)
+    snap_delta = data.get('snapshot_delta') if isinstance(data.get('snapshot_delta'), dict) else None
+    root_cause_html = _render_root_cause_card(
+        build_root_cause_summary(data.get('checks'), waivers=data.get('accepted_findings'))
+    )
     rules_html = _render_grouped_rules_card(data.get('checks'))
     macro_html = _render_macro_summary_card(macro_summary, sec_num='03')
-    pvt_html = _render_pvt_card(build_pvt_inventory_for_report(report))
+    pvt_inv = data.get('pvt_inventory') or build_pvt_inventory_for_report(report, custom_rules=custom_rules)
+    pvt_html = _render_pvt_card(pvt_inv)
+
+    narrative_card_html = ''
+    if narrative_zh:
+        narrative_card_html = (
+            '<div class="card">'
+            '<div class="card-h"><h2><span class="sec-idx">00</span>正式快照核验简报</h2>'
+            '<button type="button" class="btn-copy" onclick="(function(b){'
+            'var t=b.getAttribute(\'data-brief\')||\'\';'
+            'if(navigator.clipboard){navigator.clipboard.writeText(t).then(function(){var o=b.textContent;b.textContent=\'已复制\';setTimeout(function(){b.textContent=o;},1400);});}'
+            '})(this)" data-brief="' + escape(copyable_brief, quote=True) + '">复制简报</button></div>'
+            '<div class="card-b"><p style="margin:0;line-height:1.65;color:#111827">' + escape(narrative_zh) + '</p></div>'
+            '</div>'
+        )
+
+    delta_card_html = ''
+    if base_snap:
+        dc = (snap_delta or {}).get('counts') or {}
+        changes_items = list(data.get('changes') or ())
+        chg_trs = []
+        for ch in changes_items[:80]:
+            chg_trs.append(
+                f'<tr><td><span class="chip">{escape(str(ch.get("view") or ""))}</span></td>'
+                f'<td class="mono">{escape(str(ch.get("object_name") or ch.get("path") or ""))}</td>'
+                f'<td>{escape(str(ch.get("attribute") or ""))}</td>'
+                f'<td class="mono">{escape(str(ch.get("old_value") or "—"))} → {escape(str(ch.get("new_value") or "—"))}</td></tr>'
+            )
+        delta_card_html = (
+            '<div class="card">'
+            f'<div class="card-h"><h2><span class="sec-idx">01B</span>跨快照变更摘要（对比 {escape(str(base_snap))}）</h2>'
+            f'<span class="sub num">新合入 {int(dc.get("added", 0))} · 更新 {int(dc.get("updated", 0))} · 移除 {int(dc.get("removed", 0))} · 对象变更 {len(changes_items)}</span></div>'
+            + (
+                '<table><thead><tr><th style="width:90px">View</th><th>对象 / 文件</th><th style="width:140px">属性</th><th>变化详情</th></tr></thead>'
+                f'<tbody>{"".join(chg_trs)}</tbody></table>'
+                if chg_trs else '<div class="card-b"><div class="sub">较基线快照未检出已解析视图的对象级实质变更。</div></div>'
+            )
+            + '</div>'
+        )
 
     file_trs = []
     for r in file_rows:
+        nl_disp = r.get('full_nl_path') or r.get('link_path') or '—'
         file_trs.append(
             f'<tr>'
             f'<td><span class="chip">{escape(r["view"])}</span></td>'
-            f'<td class="mono">{escape(r["path"])}<div class="sub mono">NL: {escape(r.get("link_path") or "—")}</div></td>'
+            f'<td class="mono">{escape(r["path"])}<div class="sub mono">NL: {escape(nl_disp)}</div></td>'
             f'<td class="mono">{escape(r.get("target_version") or "—")}</td>'
             f'<td>{_parse_status_tag(r["parse_status"])}<div class="sub">{escape(r.get("parse_note") or "")}</div></td>'
             f'</tr>'
@@ -1458,6 +1513,23 @@ def render_formal_check_html_report(data: dict, *, macro_summary: dict | None = 
 
     obs_st = str(fhealth.get('observation_status') or 'NO_OBSERVATION')
     obs_cls = 'tag-failed' if obs_st == 'PARTIAL' else ('tag-new' if obs_st == 'COMPLETE' else 'tag-inherited')
+    act_parseable = int(parse_cov.get('active_parseable') or len(all_file_rows))
+    parsed_n = int(parse_cov.get('parsed') if 'parsed' in parse_cov else parse_counts.get('PARSED', 0))
+    excl_n = int(parse_cov.get('excluded_total') or 0)
+    tooling_r = report.get('tooling') if isinstance(report.get('tooling'), dict) else {}
+    raw_reuse_r = tooling_r.get('raw_reuse') if isinstance(tooling_r.get('raw_reuse'), dict) else None
+    reuse_html_line = ''
+    if raw_reuse_r and int(raw_reuse_r.get('reused_check_count') or 0) > 0:
+        r_mode_zh = '全集等价直出' if raw_reuse_r.get('mode') == 'EXACT_SET' else '细粒度指纹复用'
+        r_srcs = '、'.join(str(x) for x in (raw_reuse_r.get('source_checks') or ()))
+        reuse_html_line = (
+            f'<br><strong>RAW 检查复用：</strong>{r_mode_zh} {int(raw_reuse_r.get("reused_check_count") or 0)} 条'
+            f'（另现算 {int(raw_reuse_r.get("recomputed_check_count") or 0)} 条；来源：<span class="mono">{escape(r_srcs)}</span>）'
+        )
+    if tooling_r.get('sha256_mode') == 'STAT_TRUSTED':
+        reuse_html_line += (
+            f'<br><strong>指纹核验模式：</strong>STAT_TRUSTED（{int(tooling_r.get("stat_trusted_files") or 0)} 份按已归档 size+mtime 沿用内容指纹，未重读字节计算 sha256）'
+        )
     return f"""<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -1477,20 +1549,23 @@ def render_formal_check_html_report(data: dict, *, macro_summary: dict | None = 
     <div>{_tag(quality['text'], quality['cls'])}</div>
   </div>
 
+  {narrative_card_html}
+
   <div class="kpis num">
-    <div class="kpi"><div class="kpi-lbl">L1 链接观察完整度</div><div class="kpi-val">{_tag(obs_st, obs_cls)}</div><div class="kpi-sub">全区异常 {int(fhealth.get('unresolved_count', 0))} · NL_ONLY {int(fhealth.get('nl_only_count', 0))}</div></div>
-    <div class="kpi"><div class="kpi-lbl">快照文件解析覆盖</div><div class="kpi-val">{parse_counts.get('PARSED', 0)} / {len(all_file_rows)}</div><div class="kpi-sub">未检查 {parse_counts.get('NOT_CHECKED', 0)} · 失败 {parse_counts.get('FAILED', 0)}</div></div>
+    <div class="kpi"><div class="kpi-lbl">L1 链接观察完整度</div><div class="kpi-val">{_tag(obs_st, obs_cls)}</div><div class="kpi-sub">全区异常 {int(fhealth.get('unresolved_count', 0))} · 外部/独立 {int(fhealth.get('nl_only_count', 0))}</div></div>
+    <div class="kpi"><div class="kpi-lbl">应解析视图覆盖</div><div class="kpi-val">{parsed_n} / {act_parseable}</div><div class="kpi-sub">失败 {parse_counts.get('FAILED', 0)} · {excl_n} 份非解析/跳过（总 {len(all_file_rows)}）</div></div>
     <div class="kpi"><div class="kpi-lbl">快照内多链冲突</div><div class="kpi-val">{int(fhealth.get('link_conflict_count', 0))}</div><div class="kpi-sub">同逻辑路径冲突数</div></div>
     <div class="kpi"><div class="kpi-lbl">规则检查结论</div><div class="kpi-val">{summ.get('failed_checks', 0)} 失败 · {summ.get('inconclusive_checks', 0)} 无法判定</div><div class="kpi-sub">共 {len(data.get('checks') or [])} 条规则结论</div></div>
   </div>
 
   {root_cause_html}
+  {delta_card_html}
 
   <div class="card">
     <div class="card-h"><h2>健康度与边界声明</h2></div>
     <div class="card-b">
       <div class="sub"><strong>Formal 健康度：</strong>{escape(str(fhealth.get('note') or ''))}<br>
-      <strong>检查范围：</strong>{escape(str(report.get('note') or ''))}</div>
+      <strong>检查范围：</strong>{escape(str(report.get('note') or ''))}{reuse_html_line}</div>
     </div>
   </div>
 

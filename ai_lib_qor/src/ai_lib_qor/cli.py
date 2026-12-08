@@ -206,7 +206,8 @@ def parser():
 
     ref_l3 = sub.add_parser('refresh-index', parents=[fmt_parent], help='仅执行 L3 刷新：按归档指纹更新有变化的库 FileIndex')
     ref_l3.add_argument('--work', required=True)
-    ref_l3.add_argument('--verify', dest='force_verify', action='store_true', default=False)
+    ref_l3.add_argument('--verify', dest='force_verify', action='store_true', default=False,
+                        help='从归档重新校验索引，保留无法解析的旧索引并恢复')
     ref_l3.add_argument('--vendor'); ref_l3.add_argument('--library')
 
     part_cmd = sub.add_parser('partition-ips', parents=[fmt_parent], help='执行业务 IP 自动分轨（支持同目录混装文件级分轨，增量保留人工确认）')
@@ -285,15 +286,35 @@ def parser():
     fhealth.add_argument('--library', help='可选：指定库名')
     fhealth.add_argument('--revision', help='可选：单库模式下指定对照的有效版本（默认取最新有效版）')
     fhealth.add_argument('--nl-version', help='可选：限定指定 NL 阶段（如 NL2.5.3）')
+    fhealth.add_argument('--issue', help='打开 issue_groups 中的某组证据，需同时指定 --nl-version')
+    fhealth.add_argument('--page', type=int, default=1, help='证据页码，默认 1')
 
-    fcheck = sub.add_parser('check-formal', parents=[fmt_parent], help='直接对 Formal NL 快照 JSON 执行静态质量体检（B，单快照默认不跑跨版 Diff，与有效版本隔离）')
-    for name in ('work', 'vendor', 'library'): fcheck.add_argument('--' + name, required=True)
+    fcheck = sub.add_parser('check-formal', parents=[fmt_parent], help='直接对 Formal NL 快照执行静态或跨快照增量质量体检（独立于合成有效版本与签核）')
+    fcheck.add_argument('--work', required=True)
+    fcheck.add_argument('--vendor', help='单库模式下必填：供应商名称')
+    fcheck.add_argument('--library', help='单库模式下必填：库名称')
+    fcheck.add_argument('--all-libraries', action='store_true', help='对整个 NL 阶段下正式库批量执行体检（默认增量跳过已检未变快照）')
+    fcheck.add_argument('--force-all', action='store_true', help='配合 --all-libraries 使用：强制重检该阶段全部正式库，不跳过已检快照')
     fcheck.add_argument('--ip', dest='business_ip', help='多轨库可选：仅检查指定业务 IP 轨道对应的 Formal 成员')
     fcheck.add_argument('--nl-version', help='可选：指定 NL 阶段（默认最新归档快照）')
     fcheck.add_argument('--snapshot', dest='snapshot_id', help='可选：指定具体 formal_*.json 文件名')
-    fcheck.add_argument('--baseline-snapshot', dest='baseline_snapshot_id', help='可选：显式指定较早 Formal 快照以启用跨快照 Diff（默认单快照静态体检）')
+    fcheck.add_argument('--baseline-snapshot', dest='baseline_snapshot_id', help='可选：传 auto 自动对比同阶段上一快照，或指定具体 formal_*.json 文件名（默认单快照静检）')
     fcheck.add_argument('--plugins', help='逗号分隔的检查插件名称列表（省略时单快照仅运行静态规则）')
+    fcheck.add_argument('--no-reuse-raw', dest='reuse_raw', action='store_false', default=True, help='禁用 RAW 检查结论复用，强制全部规则独立重算')
+    fcheck.add_argument('--trust-raw-stat', dest='trust_raw_stat', action='store_true', default=None, help='开启只读 RAW 快模式：当文件 size+mtime 与已归档观测一致且缓存命中时，免重读字节计算 sha256（报告将诚实标注 STAT_TRUSTED）')
     fcheck.add_argument('--no-excel', action='store_true', help='仅保存 Formal 检查 JSON 与共享事实池，不立即渲染 Excel')
+
+    fcatalog = sub.add_parser('formal-catalog', parents=[fmt_parent], help='面向下游工作人员查询正式库 (NL) 阶段台账、检索正式路径/规格或导出台账 Excel/Filelist')
+    fcatalog.add_argument('--work', required=True)
+    fcatalog.add_argument('--nl-version', help='可选：指定 NL 阶段（默认最新阶段）')
+    fcatalog.add_argument('--q', default='', help='关键字搜索（Macro/Pin/文件名/路径/Corner）')
+    fcatalog.add_argument('--vendor', default='', help='筛选供应商')
+    fcatalog.add_argument('--library', default='', help='筛选库名')
+    fcatalog.add_argument('--view', default='', help='筛选 View（如 LEF/LIBERTY/DB）')
+    fcatalog.add_argument('--corner', default='', help='筛选 PVT/Corner')
+    fcatalog.add_argument('--macro', default='', help='筛选 Macro/Cell 名')
+    fcatalog.add_argument('--excel', dest='excel_out', help='可选：导出该阶段多 Sheet 正式库总台账 Excel')
+    fcatalog.add_argument('--filelist', dest='filelist_out', help='可选：导出筛选后的正式 NL 绝对路径清单 (.txt)')
 
     ov_xlsx = sub.add_parser('export-overview-excel', parents=[fmt_parent], help='只读导出全工作区跨库总览与待处理清单 Excel')
     ov_xlsx.add_argument('--work', required=True)
@@ -753,8 +774,12 @@ def run(a):
         fn = render_excel_from_formal_check if str(a.check).startswith('formal_check_') else render_excel_from_check
         return {'state': 'SUCCEEDED', 'excel': fn(a.work, a.vendor, a.library, a.check, a.out)}
     if a.command == 'formal-health':
-        from ai_lib_qor.application.formal_health import evaluate_library_formal_health, summarize_workspace_formal_health
+        from ai_lib_qor.application.formal_health import evaluate_library_formal_health, read_formal_issue_page, summarize_workspace_formal_health
         from ai_lib_qor.application.path_query import PathDataQuery
+        if a.issue:
+            if not a.nl_version or a.vendor or a.library:
+                raise ValueError('待办证据需要 --nl-version，库范围由 --issue 指定')
+            return read_formal_issue_page(a.work, a.nl_version, a.issue, a.page)
         if bool(a.vendor) != bool(a.library):
             raise ValueError('--vendor 和 --library 必须同时指定或同时省略')
         if a.vendor:
@@ -768,9 +793,24 @@ def run(a):
             )
         return summarize_workspace_formal_health(a.work, nl_version=a.nl_version)
     if a.command == 'check-formal':
-        from ai_lib_qor.application.formal_checks import run_formal_check
+        from ai_lib_qor.application.formal_checks import run_formal_check, run_formal_stage_checks
         from ai_lib_qor.reporting.check_renderer import render_excel_from_formal_check
         plugins = _parse_plugins_arg(a.plugins)
+        if a.all_libraries:
+            bmode = 'auto' if (a.baseline_snapshot_id in (None, 'auto', '__prev_snapshot__')) else 'none'
+            return run_formal_stage_checks(
+                a.work,
+                nl_version=a.nl_version,
+                baseline_mode=bmode,
+                only_pending=not bool(a.force_all),
+                plugins=plugins,
+                reuse_raw=bool(a.reuse_raw),
+                trust_raw_stat=a.trust_raw_stat,
+                render=not a.no_excel,
+                single_renderer=render_excel_from_formal_check,
+            )
+        if not a.vendor or not a.library:
+            raise ValueError('单库 check-formal 必须指定 --vendor 和 --library（或使用 --all-libraries 批量体检整阶段）')
         return run_formal_check(
             a.work,
             a.vendor,
@@ -780,9 +820,59 @@ def run(a):
             baseline_snapshot_id=a.baseline_snapshot_id,
             business_ip=a.business_ip,
             plugins=plugins,
+            reuse_raw=bool(a.reuse_raw),
+            trust_raw_stat=a.trust_raw_stat,
             render=not a.no_excel,
             single_renderer=render_excel_from_formal_check,
         )
+    if a.command == 'formal-catalog':
+        from ai_lib_qor.application.formal_catalog import (
+            build_formal_filelist,
+            build_formal_stage_overview,
+            query_formal_assets,
+        )
+        from ai_lib_qor.reporting.formal_excel import render_formal_stage_catalog_excel
+        if a.excel_out:
+            ov = build_formal_stage_overview(a.work, nl_version=a.nl_version)
+            assets = query_formal_assets(a.work, nl_version=ov.get('nl_version'), include_external=False, limit=None)
+            render_formal_stage_catalog_excel(ov, assets, a.excel_out)
+            return {
+                'nl_version': ov.get('nl_version'),
+                'excel': str(Path(a.excel_out).resolve()),
+                'libraries': ov['totals']['libraries'],
+                'files': assets['matched_count'],
+            }
+        if a.filelist_out:
+            txt, res = build_formal_filelist(
+                a.work,
+                nl_version=a.nl_version,
+                q=a.q,
+                vendor=a.vendor,
+                library=a.library,
+                view=a.view,
+                corner=a.corner,
+                macro=a.macro,
+            )
+            out_p = Path(a.filelist_out)
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(txt, encoding='utf-8')
+            return {
+                'nl_version': res.get('nl_version'),
+                'filelist': str(out_p.resolve()),
+                'matched_count': res['matched_count'],
+            }
+        if any((a.q, a.vendor, a.library, a.view, a.corner, a.macro)):
+            return query_formal_assets(
+                a.work,
+                nl_version=a.nl_version,
+                q=a.q,
+                vendor=a.vendor,
+                library=a.library,
+                view=a.view,
+                corner=a.corner,
+                macro=a.macro,
+            )
+        return build_formal_stage_overview(a.work, nl_version=a.nl_version)
     if a.command == 'export-overview-excel':
         from ai_lib_qor.reporting.work_overview_excel import render_work_overview_excel
         return render_work_overview_excel(a.work, a.out, overwrite=a.overwrite)

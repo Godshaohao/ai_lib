@@ -452,11 +452,26 @@ class WorkbenchPerformanceTests(unittest.TestCase):
 
             # 4) Static JS/CSS assets are served gzip-compressed when client accepts gzip
             r_js = client.get('/static/path_workbench.js', headers={'Accept-Encoding': 'gzip'})
+            r_lib_js = client.get('/static/workbench_library.js', headers={'Accept-Encoding': 'gzip'})
             r_css = client.get('/static/path_workbench.css', headers={'Accept-Encoding': 'gzip'})
             self.assertEqual(r_js.status_code, 200)
             self.assertEqual(r_js.headers.get('Content-Encoding'), 'gzip')
-            self.assertLess(len(r_js.get_data()), 60_000)
-            self.assertIn('applyMemberFilters', _gzip.decompress(r_js.get_data()).decode('utf-8'))
+            self.assertLess(len(r_js.get_data()), 25_000)
+            self.assertIn('runAsyncJobForm', _gzip.decompress(r_js.get_data()).decode('utf-8'))
+            self.assertEqual(r_lib_js.status_code, 200)
+            self.assertEqual(r_lib_js.headers.get('Content-Encoding'), 'gzip')
+            self.assertLess(len(r_lib_js.get_data()), 25_000)
+            self.assertIn('applyMemberFilters', _gzip.decompress(r_lib_js.get_data()).decode('utf-8'))
+            for mod in (
+                'workbench_nav.js',
+                'workbench_config.js',
+                'workbench_checks.js',
+                'workbench_catalog.js',
+                'workbench_pvtrc_macro.js',
+            ):
+                rm = client.get(f'/static/{mod}')
+                self.assertEqual(rm.status_code, 200, mod)
+                rm.close()
             self.assertEqual(r_css.status_code, 200)
             self.assertEqual(r_css.headers.get('Content-Encoding'), 'gzip')
             self.assertLess(len(r_css.get_data()), 35_000)

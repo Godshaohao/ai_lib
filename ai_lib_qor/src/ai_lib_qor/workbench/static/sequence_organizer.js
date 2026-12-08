@@ -88,8 +88,15 @@
   }
 
   function _csrf() {
+    if (window.AiLib && window.AiLib.csrfToken) return window.AiLib.csrfToken();
     var m = document.querySelector('meta[name="csrf-token"]');
     return m ? m.getAttribute('content') : '';
+  }
+
+  function _esc(s) {
+    if (window.AiLib && window.AiLib.escHtml) return window.AiLib.escHtml(s);
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
   function _validateSingleTrackOrder(orderList) {
@@ -1051,7 +1058,7 @@
           btn.setAttribute('aria-pressed', 'false');
           btn.setAttribute('translate', 'no');
           btn.title = tName + ' · ' + revTxt + ' (' + chkTxt + ')';
-          btn.innerHTML = tName + ' <span class="num">' + t.file_count + ' · ' + chkTxt + '</span>';
+          btn.innerHTML = _esc(tName) + ' <span class="num">' + t.file_count + ' · ' + _esc(chkTxt) + '</span>';
           btn.addEventListener('click', function() {
             covTrackFilter = (covTrackFilter === tName) ? '' : tName;
             syncCovControls();
@@ -1300,7 +1307,7 @@
         vb.className = 'filter-chip';
         vb.setAttribute('aria-pressed', 'false');
         vb.setAttribute('translate', 'no');
-        vb.innerHTML = vk + ' <span class="num">' + (fbv[vk] || []).length + '</span>';
+        vb.innerHTML = _esc(vk) + ' <span class="num">' + (fbv[vk] || []).length + '</span>';
         vb.addEventListener('click', function() {
           drawerViewFilter = (drawerViewFilter === vk) ? '' : vk;
           syncDrawerViewChips();
@@ -1335,7 +1342,7 @@
         grp.className = 'org-drawer-view-group';
         var vh = document.createElement('div');
         vh.className = 'org-drawer-view-head';
-        vh.innerHTML = '<span class="chip" translate="no">' + vk + '</span><span class="muted text-xs num">' + matches.length + ' 项</span>';
+        vh.innerHTML = '<span class="chip" translate="no">' + _esc(vk) + '</span><span class="muted text-xs num">' + matches.length + ' 项</span>';
         grp.appendChild(vh);
         var ul = document.createElement('ul');
         ul.className = 'org-ev-list mono';
@@ -1453,7 +1460,7 @@
         b.className = on ? 'active' : '';
         b.setAttribute('aria-pressed', on ? 'true' : 'false');
         if (o.mono) b.setAttribute('translate', 'no');
-        b.innerHTML = o.label + ' <span class="seg-cnt num">' + o.count + '</span>';
+        b.innerHTML = _esc(o.label) + ' <span class="seg-cnt num">' + o.count + '</span>';
         b.addEventListener('click', function() {
           scopeFilter = o.val;
           render();
@@ -1505,7 +1512,7 @@
             cb.className = 'filter-chip' + (on ? ' active' : '');
             cb.setAttribute('aria-pressed', on ? 'true' : 'false');
             cb.setAttribute('translate', 'no');
-            cb.innerHTML = vk + ' <span class="num">' + viewCountsAll[vk] + '</span>';
+            cb.innerHTML = _esc(vk) + ' <span class="num">' + viewCountsAll[vk] + '</span>';
             cb.addEventListener('click', function() {
               viewFilter = (viewFilter === vk) ? '' : vk;
               render();

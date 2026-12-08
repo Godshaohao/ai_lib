@@ -3,6 +3,7 @@ exact check_name context, and L2 workspace_skill / script_template proposals + r
 """
 from __future__ import annotations
 
+from contextlib import ExitStack
 import json
 import tempfile
 import unittest
@@ -129,7 +130,7 @@ class AgentSessionsNotesAndExtTests(unittest.TestCase):
             self.assertIn(check_name, html)
 
     def test_workspace_skill_and_script_template_proposals_with_recheck(self):
-        with tempfile.TemporaryDirectory() as td:
+        with tempfile.TemporaryDirectory() as td, ExitStack() as app_cleanup:
             work, check_name = self._seed_work(Path(td))
 
             # 1. L2 workspace_skill proposal -> unified diff preview -> confirmed apply -> hot-discovered by list_playbooks
@@ -216,6 +217,7 @@ class AgentSessionsNotesAndExtTests(unittest.TestCase):
 
             # 3. HTTP endpoints: chat persists session, review-notes API works, proposal apply can enqueue recheck job
             app = create_path_app(work)
+            app_cleanup.callback(app.extensions['jobs'].shutdown, wait=True)
             client = app.test_client()
             client.get('/path/library?vendor=SYNOPSYS&library=SERDES')
             with client.session_transaction() as sess:

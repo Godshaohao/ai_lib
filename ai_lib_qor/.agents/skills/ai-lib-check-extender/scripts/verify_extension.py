@@ -10,6 +10,7 @@ Verifies:
 """
 import argparse
 import ast
+from graphlib import CycleError, TopologicalSorter
 import json
 from pathlib import Path
 import sys
@@ -31,7 +32,20 @@ LAYER_RANK = {
 
 
 def check_dag_and_bom() -> list[str]:
+    import io
+    import tokenize
+    from collections import defaultdict
+
     errors = []
+    def module_name(path):
+        parts = path.relative_to(SRC_ROOT).with_suffix('').parts
+        if parts[-1] == '__init__':
+            parts = parts[:-1]
+        return '.'.join(('ai_lib_qor', *parts))
+
+    app_mods = {module_name(p) for p in (SRC_ROOT / 'application').rglob('*.py')}
+    app_edges: dict[str, set[str]] = defaultdict(set)
+
     for layer in LAYER_RANK:
         layer_dir = SRC_ROOT / layer
         if not layer_dir.is_dir():
@@ -41,14 +55,65 @@ def check_dag_and_bom() -> list[str]:
             rel = py.relative_to(REPO_ROOT).as_posix()
             if raw.startswith(b'\xef\xbb\xbf'):
                 errors.append(f'UTF-8 BOM detected: {rel}')
-            tree = ast.parse(raw.decode('utf-8-sig'), filename=rel)
+            src_txt = raw.decode('utf-8-sig')
+            try:
+                tree = ast.parse(src_txt, filename=rel, feature_version=(3, 11))
+            except SyntaxError as exc:
+                errors.append(f'Python 3.11 syntax error: {rel}:{exc.lineno}: {exc.msg}')
+                continue
+
+            # Guard against Python 3.12+ PEP 701 f-string syntax (same-quote reuse or backslash in expr)
+            if hasattr(tokenize, 'FSTRING_START'):
+                try:
+                    fstack = []
+                    for tok in tokenize.generate_tokens(io.StringIO(src_txt).readline):
+                        ttype, tstr, (sline, _), _, _ = tok
+                        if ttype == tokenize.FSTRING_START:
+                            q = tstr.lstrip('fFrRuUbB')
+                            is_tri = len(q) == 3
+                            for oq, _, otri, _ in fstack:
+                                if oq == q or (not otri and q[0] == oq[0]):
+                                    errors.append(f'Python 3.11 PEP701 nested f-string quote reuse: {rel}:{sline}')
+                            fstack.append([q, sline, is_tri, 0])
+                        elif ttype == tokenize.FSTRING_END:
+                            if fstack:
+                                fstack.pop()
+                        elif ttype == tokenize.FSTRING_MIDDLE:
+                            pass
+                        elif fstack:
+                            cur = fstack[-1]
+                            if ttype == tokenize.OP and tstr == '{':
+                                cur[3] += 1
+                            elif ttype == tokenize.OP and tstr == '}':
+                                cur[3] -= 1
+                            elif ttype == tokenize.COMMENT:
+                                errors.append(f'Python 3.11 PEP701 comment in f-string expr: {rel}:{sline}')
+                            elif ttype in (tokenize.NL, tokenize.NEWLINE) and not cur[2] and cur[3] > 0:
+                                errors.append(f'Python 3.11 PEP701 newline in single-quoted f-string expr: {rel}:{sline}')
+                            elif ttype == tokenize.STRING:
+                                iq = tstr.lstrip('fFrRuUbB')
+                                for oq, _, otri, _ in fstack:
+                                    if iq.startswith(oq) or (not otri and iq[0] == oq[0]):
+                                        errors.append(f'Python 3.11 PEP701 quote reuse in f-string expr: {rel}:{sline}')
+                                if '\\' in tstr:
+                                    errors.append(f'Python 3.11 PEP701 backslash in f-string expr: {rel}:{sline}')
+                            elif '\\' in tstr:
+                                errors.append(f'Python 3.11 PEP701 backslash in f-string expr: {rel}:{sline}')
+                except tokenize.TokenError as exc:
+                    errors.append(f'Tokenize error: {rel}: {exc}')
+
+            cur_mod = module_name(py) if layer == 'application' else None
+            package = ['ai_lib_qor', *py.relative_to(SRC_ROOT).parts[:-1]]
             for node in ast.walk(tree):
                 mods = []
                 if isinstance(node, ast.Import):
                     mods = [a.name for a in node.names]
-                elif isinstance(node, ast.ImportFrom) and node.module:
-                    mods = [node.module]
-                for m in mods:
+                elif isinstance(node, ast.ImportFrom):
+                    prefix = package[:len(package) + 1 - node.level] if node.level else []
+                    module = '.'.join([*prefix, *([node.module] if node.module else [])])
+                    if module:
+                        mods = [module, *(f'{module}.{alias.name}' for alias in node.names)]
+                for m in dict.fromkeys(mods):
                     if layer == 'agent' and (m == 'flask' or m.startswith('flask.')):
                         errors.append(f'Forbidden Flask import in agent layer: {rel}:{node.lineno} -> {m}')
                     if not m.startswith('ai_lib_qor.'):
@@ -58,6 +123,15 @@ def check_dag_and_bom() -> list[str]:
                         tgt = parts[1]
                         if LAYER_RANK[tgt] > LAYER_RANK[layer]:
                             errors.append(f'DAG violation: {rel}:{node.lineno} ({layer}) -> {m} ({tgt})')
+                        if cur_mod and m in app_mods and m != cur_mod:
+                            app_edges[cur_mod].add(m)
+
+    graph = {mod: sorted(app_edges[mod]) for mod in sorted(app_mods)}
+    try:
+        TopologicalSorter(graph).prepare()
+    except CycleError as exc:
+        cycle = ' -> '.join(reversed(exc.args[1]))
+        errors.append(f'Intra-application import cycle: {cycle}')
     return errors
 
 

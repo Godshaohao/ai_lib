@@ -107,31 +107,8 @@ def _next_dated_stem(log_dir: Path, base_prefix: str, date_str: str, *, sep: str
 
 def _check_semantic_signature(report: dict) -> dict:
     """Canonical semantic projection of CheckResult (ignoring run_id/run_at/random fact aliases) for dedup reuse."""
+    from ._check_pipeline import canonical_fact_ref_key, normalize_facts_refs
     ev = report.get('facts_evidence') or {}
-
-    def _ref_key(ref):
-        if not ref:
-            return None
-        info = ev.get(str(ref))
-        if isinstance(info, dict):
-            src = info.get('source') or {}
-            return (
-                info.get('pool_file') or info.get('source_sha256') or str(ref),
-                info.get('view'),
-                src.get('version'),
-                src.get('relative_path'),
-            )
-        return str(ref)
-
-    def _norm(obj):
-        if isinstance(obj, dict):
-            return {
-                k: ([_ref_key(r) for r in v] if k == 'facts_refs' and isinstance(v, list) else _norm(v))
-                for k, v in obj.items()
-            }
-        if isinstance(obj, list):
-            return [_norm(item) for item in obj]
-        return obj
 
     files_sig = [
         (
@@ -140,7 +117,7 @@ def _check_semantic_signature(report: dict) -> dict:
             f.get('version'),
             f.get('status'),
             f.get('note'),
-            _ref_key(f.get('facts')),
+            canonical_fact_ref_key(f.get('facts'), ev),
             f.get('identity_state'),
             f.get('relocated_from'),
             f.get('delivery_origin'),
@@ -164,10 +141,10 @@ def _check_semantic_signature(report: dict) -> dict:
         'baseline': report.get('baseline'),
         'state': report.get('state'),
         'files': files_sig,
-        'checks': _norm(report.get('checks') or []),
-        'comparisons': _norm(report.get('comparisons') or []),
-        'partial_comparisons': _norm(report.get('partial_comparisons') or []),
-        'changes': _norm(report.get('changes') or []),
+        'checks': normalize_facts_refs(report.get('checks') or [], ev),
+        'comparisons': normalize_facts_refs(report.get('comparisons') or [], ev),
+        'partial_comparisons': normalize_facts_refs(report.get('partial_comparisons') or [], ev),
+        'changes': normalize_facts_refs(report.get('changes') or [], ev),
         'summary': report.get('summary') or {},
         'tooling': report.get('tooling') or {},
         'report_context': rc_sig,
@@ -578,29 +555,14 @@ def _run(
         used_parser_sigs[view] = sig
         return p, data
 
-    from .path_config import liberty_filter_evidence, liberty_parse_filter, select_liberty_files, skip_parse_views
-    skipped_views_list = skip_parse_views(work, vendor, library)
-    skipped_views = set(skipped_views_list)
+    from ._check_pipeline import prepare_check_file_selection
+    sel = prepare_check_file_selection(work, vendor, library, target)
+    skipped_views_list = sel['skipped_views_list']
+    skipped_views = sel['skipped_views']
     skipped_view_counts: dict[str, int] = {}
-    lib_policy = liberty_parse_filter(work, vendor, library)
-    lef_target_paths = [] if 'LEF' in skipped_views else [p for (v, p) in target if v == 'LEF']
-    lib_selection = select_liberty_files(
-        [] if 'LIBERTY' in skipped_views else [p for (v, p) in target if v == 'LIBERTY'],
-        lib_policy,
-        lef_paths=lef_target_paths,
-    )
-    selected_lib_paths = set(lib_selection['selected'])
-    lib_skip_note = None
-    if lib_selection['applied']:
-        kw_desc = f"，关键词: {', '.join(lib_selection['keywords'])}" if lib_selection['keywords'] else ''
-        lef_cov_desc = (
-            f"，覆盖 {lib_selection['lef_context_covered']}/{lib_selection['lef_context_total']} 个 LEF 目录"
-            if lib_selection.get('lef_context_total') else ''
-        )
-        lib_skip_note = (
-            f"按抽样策略跳过（liberty_parse_filter：LIBERTY 共 {lib_selection['total_liberty_files']} 份 > 阈值 "
-            f"{lib_selection['threshold']}，已抽样解析 {lib_selection['selected_count']} 份{lef_cov_desc}{kw_desc}；属预期配置）"
-        )
+    lib_selection = sel['lib_selection']
+    selected_lib_paths = sel['selected_lib_paths']
+    lib_skip_note = sel['lib_skip_note']
 
     target_items = sorted(target.items())
     total_files = len(target_items)
@@ -724,10 +686,13 @@ def _run(
             'new_sha256': new_sha,
         })
 
+    from .path_config import workbench_runtime_settings
+    _wb_workers = int((workbench_runtime_settings(work) or {}).get('max_workers') or 8)
+    fp_max_workers = max(1, min(16, _wb_workers))
     fp_results, fp_stats = verify_pairs_batch(
         fp_batch_items,
         cache=fp_cache,
-        max_workers=8,
+        max_workers=fp_max_workers,
         verify_full_hash=bool(verify_full_hash),
     )
     id_counts = {
@@ -921,19 +886,18 @@ def _run(
     run_at = utc_text()
     nl_snaps = index.get('nl_snapshots') or []
     formal_snapshot_ids = [snapshot['snapshot_id'] for snapshot in nl_snaps]
-    tooling_block = {
-        'parser_signatures': dict(sorted(used_parser_sigs.items())),
-        'plugins': plugins_executed,
-        'plugin_versions': dict(sorted(executed_plugin_versions.items())),
-        'plugin_coverage': plugin_coverage,
-    }
-    if skipped_views_list:
-        tooling_block['skipped_views'] = skipped_views_list
-    if vp_digest is not None:
-        tooling_block['view_pairing_digest'] = vp_digest
-    sampling_evidence = liberty_filter_evidence(lib_selection)
-    if sampling_evidence is not None:
-        tooling_block['liberty_filter'] = sampling_evidence
+    from ._check_pipeline import build_check_policy_tooling
+    tooling_block = build_check_policy_tooling(
+        work, vendor, library,
+        ip_type=eff_ip_type,
+        used_parser_sigs=used_parser_sigs,
+        plugins_executed=plugins_executed,
+        executed_plugin_versions=executed_plugin_versions,
+        plugin_coverage=plugin_coverage,
+        skipped_views_list=skipped_views_list,
+        vp_digest=vp_digest,
+        sampling_evidence=sel['sampling_evidence'],
+    )
     report = {
         'schema_version': 'check_result.path.v1',
         'run_id': run,
@@ -1027,8 +991,8 @@ def _run(
                 excel = check.with_suffix('.xlsx')
                 html = check.with_suffix('.html')
                 check_rel = str(check.relative_to(folder))
-                for _, (pool_path, staged_path) in sorted(used_pool_blobs.items()):
-                    _commit_staged_pool_blob(staged_path, pool_path)
+                from ._check_pipeline import commit_verified_pool_blobs
+                commit_verified_pool_blobs(used_pool_blobs, pool_mem)
                 update_pointer(folder, latest_json_name, check_rel)
                 if report_cache_is_current(folder, excel, ip):
                     update_pointer(folder, latest_xlsx_name, str(excel.relative_to(folder)))
@@ -1051,8 +1015,8 @@ def _run(
                 excel = log / (stem + '.xlsx')
                 html = log / (stem + '.html')
                 check_rel = str(check.relative_to(folder))
-                for _, (pool_path, staged_path) in sorted(used_pool_blobs.items()):
-                    _commit_staged_pool_blob(staged_path, pool_path)
+                from ._check_pipeline import commit_verified_pool_blobs
+                commit_verified_pool_blobs(used_pool_blobs, pool_mem)
                 write_atomic(check, report, immutable=True)
                 update_pointer(folder, latest_json_name, check_rel)
                 # Keep latest_check.json / .xlsx / .html strictly paired: remove stale pointers until rendered for THIS run.
@@ -1111,8 +1075,8 @@ def _run(
         ret['business_ip'] = ip
         ret['ip_type'] = eff_ip_type
         ret['track_id'] = f'{vendor}/{library}::{ip}'
-    from .catalog_projection import sync_library_projection
-    sync_library_projection(work, vendor, library)
+    from ._projection_events import notify_library_changed
+    notify_library_changed(work, vendor, library)
     return ret
 
 
@@ -1353,6 +1317,6 @@ def run_library(
         ret['business_ip'] = ip
         ret['ip_type'] = eff_ip_type
         ret['track_id'] = f'{vendor}/{library}::{ip}'
-    from .catalog_projection import sync_library_projection
-    sync_library_projection(work, vendor, library)
+    from ._projection_events import notify_library_changed
+    notify_library_changed(work, vendor, library)
     return ret

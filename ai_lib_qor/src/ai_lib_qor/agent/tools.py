@@ -829,7 +829,7 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         'name': 'get_formal_alignment_summary',
         'level': 'L1_READ',
-        'description': '只读查询指定库的 Formal (NL) 软链健康度（断链/未匹配 RAW）及与最新有效版本的对齐差异。',
+        'description': '只读查询指定库的 Formal (NL) 软链健康度（断链/未匹配 RAW）及与最新合成有效版本的对齐差异。',
         'parameters': {
             'type': 'object',
             'required': ['vendor', 'library'],
@@ -839,6 +839,53 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                 'revision': {'type': 'string'},
                 'business_ip': {'type': 'string'},
                 'nl_version': {'type': 'string'},
+            },
+        },
+    },
+    {
+        'name': 'get_formal_stage_overview',
+        'level': 'L1_READ',
+        'description': '只读查询正式库 (NL) 阶段总览：包含全部正式库列表、各库文件数/View 分布/来源 RAW 版本、最近合入变化、体检状态及外部非本 RAW 软链概况（不含未签核 RAW 草稿）。',
+        'parameters': {
+            'type': 'object',
+            'required': [],
+            'properties': {
+                'nl_version': {'type': 'string'},
+            },
+        },
+    },
+    {
+        'name': 'query_formal_assets',
+        'level': 'L1_READ',
+        'description': '面向下游工作人员跨库检索正式库 (NL) 官方资产：按关键字、Vendor、Library、View、PVT/Corner 或 Macro 名查找可直接使用的正式 NL 绝对路径、来源 RAW 版本及已解析规格（绝不混入未签核 RAW）。',
+        'parameters': {
+            'type': 'object',
+            'required': [],
+            'properties': {
+                'nl_version': {'type': 'string'},
+                'q': {'type': 'string'},
+                'vendor': {'type': 'string'},
+                'library': {'type': 'string'},
+                'view': {'type': 'string'},
+                'corner': {'type': 'string'},
+                'macro': {'type': 'string'},
+                'limit': {'type': 'integer'},
+            },
+        },
+    },
+    {
+        'name': 'get_formal_snapshot_diff',
+        'level': 'L1_READ',
+        'description': '只读查询指定库两次正式库 (NL) 快照之间的增量演进差异（默认最新 NL 快照对比同阶段上一快照，也可跨阶段对比）：列出新合入、版本更新、移除与沿用的正式文件。',
+        'parameters': {
+            'type': 'object',
+            'required': ['vendor', 'library'],
+            'properties': {
+                'vendor': {'type': 'string'},
+                'library': {'type': 'string'},
+                'nl_version': {'type': 'string'},
+                'target_snapshot_id': {'type': 'string'},
+                'baseline_snapshot_id': {'type': 'string'},
             },
         },
     },
@@ -1001,6 +1048,130 @@ def tool_search_library_documents(
     return _enforce_budget(res)
 
 
+def tool_get_formal_stage_overview(
+    work: str | Path,
+    *,
+    nl_version: str | None = None,
+) -> dict[str, Any]:
+    from ai_lib_qor.application.formal_catalog import build_formal_stage_overview
+    work_path = Path(work)
+    ov = build_formal_stage_overview(work_path, nl_version=nl_version)
+    libs_compact = [
+        {
+            'vendor': x['vendor'],
+            'library': x['library'],
+            'ip_type': x['ip_type'],
+            'file_count': x['file_count'],
+            'snapshot_count': x['snapshot_count'],
+            'view_counts': x['view_counts'],
+            'raw_versions': x['raw_versions'][:6],
+            'delta_text': x['delta_text'],
+            'check_quality': (x.get('latest_check') or {}).get('quality_text') or '未体检',
+            'promotion_status': (x.get('promotion') or {}).get('status_text') or '',
+        }
+        for x in (ov.get('libraries') or ())[:40]
+    ]
+    return _enforce_budget({
+        'asset_plane': 'FORMAL_NL_PRODUCTION',
+        'nl_version': ov.get('nl_version'),
+        'stages': [s['nl_version'] for s in (ov.get('stages') or ())],
+        'totals': ov.get('totals') or {},
+        'libraries': libs_compact,
+        'external_links_sample': (ov.get('external_links') or [])[:15],
+        'unresolved_sample': (ov.get('unresolved_items') or [])[:15],
+        'evidence_refs': ['formal_observations.tsv'] if (work_path / 'formal_observations.tsv').is_file() else [],
+    })
+
+
+def tool_query_formal_assets(
+    work: str | Path,
+    *,
+    nl_version: str | None = None,
+    q: str = '',
+    vendor: str = '',
+    library: str = '',
+    view: str = '',
+    corner: str = '',
+    macro: str = '',
+    limit: int = 30,
+) -> dict[str, Any]:
+    from ai_lib_qor.application.formal_catalog import query_formal_assets
+    res = query_formal_assets(
+        work,
+        nl_version=nl_version,
+        q=q,
+        vendor=vendor,
+        library=library,
+        view=view,
+        corner=corner,
+        macro=macro,
+        limit=max(1, min(60, int(limit or 30))),
+    )
+    items_out = [
+        {
+            'vendor': it['vendor'],
+            'library': it['library'],
+            'view': it['view'],
+            'filename': it['filename'],
+            'full_nl_path': it['full_nl_path'],
+            'raw_version': it['raw_version'],
+            'corner': it['corner'],
+            'macros': it['macros'][:10],
+            'macro_sizes': it['macro_sizes'][:4],
+            'pin_count': it['pin_count'],
+            'check_quality': it['check_quality'],
+        }
+        for it in (res.get('items') or ())
+    ]
+    return _enforce_budget({
+        'asset_plane': 'FORMAL_NL_PRODUCTION',
+        'nl_version': res.get('nl_version'),
+        'matched_count': res.get('matched_count', 0),
+        'truncated': res.get('truncated', False),
+        'items': items_out,
+        'external_matches': (res.get('external_matches') or [])[:10],
+        'facets': res.get('facets') or {},
+        'evidence_refs': sorted({f"libraries/{it['vendor']}/{it['library']}/formal/{it['snapshot_id']}" for it in (res.get('items') or ())[:10]}),
+    })
+
+
+def tool_get_formal_snapshot_diff(
+    work: str | Path,
+    vendor: str,
+    library: str,
+    *,
+    nl_version: str | None = None,
+    target_snapshot_id: str | None = None,
+    baseline_snapshot_id: str | None = None,
+) -> dict[str, Any]:
+    from ai_lib_qor.application.formal_catalog import diff_formal_snapshots
+    diff = diff_formal_snapshots(
+        work,
+        vendor,
+        library,
+        target_snapshot_id=target_snapshot_id,
+        baseline_snapshot_id=baseline_snapshot_id or 'auto',
+        nl_version=nl_version,
+    )
+    refs = [f"libraries/{vendor}/{library}/formal/{diff['target_snapshot_id']}"]
+    if diff.get('baseline_snapshot_id'):
+        refs.append(f"libraries/{vendor}/{library}/formal/{diff['baseline_snapshot_id']}")
+    return _enforce_budget({
+        'asset_plane': 'FORMAL_NL_PRODUCTION',
+        'vendor': vendor,
+        'library': library,
+        'nl_version': diff['nl_version'],
+        'target_snapshot_id': diff['target_snapshot_id'],
+        'baseline_snapshot_id': diff['baseline_snapshot_id'],
+        'is_cross_stage': diff['is_cross_stage'],
+        'counts': diff['counts'],
+        'added': diff['added'][:25],
+        'updated': diff['updated'][:25],
+        'removed': diff['removed'][:25],
+        'evidence_refs': refs,
+    })
+
+
 _TOOL_FN_MAP = {
     'query_library_status': query_library_status,
     'get_file_index_summary': get_file_index_summary,
@@ -1008,6 +1179,9 @@ _TOOL_FN_MAP = {
     'get_pvt_inventory_summary': get_pvt_inventory_summary,
     'get_needs_review_items': get_needs_review_items,
     'get_formal_alignment_summary': get_formal_alignment_summary,
+    'get_formal_stage_overview': tool_get_formal_stage_overview,
+    'query_formal_assets': tool_query_formal_assets,
+    'get_formal_snapshot_diff': tool_get_formal_snapshot_diff,
     'get_release_comparison_summary': get_release_comparison_summary,
     'get_script_template_content': get_script_template_content,
     'list_library_documents': tool_list_library_documents,
@@ -1028,6 +1202,11 @@ def run_l1_tool(work: str | Path, name: str, args: dict[str, Any] | None = None)
         if not tname:
             raise ValueError('get_script_template_content 缺少必需参数 template_name')
         return fn(work, tname)
+    if tool_name in ('get_formal_stage_overview', 'query_formal_assets'):
+        import inspect
+        sig = inspect.signature(fn)
+        allowed = {k: v for k, v in params.items() if k in sig.parameters and k != 'work' and v is not None}
+        return fn(work, **allowed)
     vendor = str(params.pop('vendor', '') or '').strip()
     library = str(params.pop('library', '') or '').strip()
     if not vendor or not library:

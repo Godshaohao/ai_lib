@@ -342,35 +342,37 @@ def create_path_app(work_root, *, subprocess_jobs: bool | None = None):
     def _static_asset_version() -> str:
         if not app.static_folder:
             return '1'
+        static_root = Path(app.static_folder)
         mtimes = []
-        for fn in ('path_workbench.css', 'path_workbench.js', 'agent_sidecar.css', 'agent_sidecar.js'):
-            try:
-                mtimes.append(int((Path(app.static_folder) / fn).stat().st_mtime))
-            except OSError:
-                pass
+        for pattern in ('*.css', '*.js'):
+            for fp in static_root.glob(pattern):
+                try:
+                    mtimes.append(int(fp.stat().st_mtime))
+                except OSError:
+                    pass
         return str(max(mtimes)) if mtimes else '1'
 
     _asset_version = _static_asset_version()
 
+    def load_libraries():
+        cfg = source_config() or {}
+        libs_cfg = cfg.get('libraries') if isinstance(cfg.get('libraries'), dict) else {}
+        out = []
+        try:
+            for f in sorted((work / 'libraries').glob('*/*')):
+                if f.is_dir() and not f.is_symlink() and not f.parent.is_symlink():
+                    vname, lname = f.parent.name, f.name
+                    v_cfg = libs_cfg.get(vname) if isinstance(libs_cfg.get(vname), dict) else {}
+                    l_cfg = v_cfg.get(lname) if isinstance(v_cfg.get(lname), dict) else {}
+                    ip_type = str(l_cfg.get('ip_type') or '').strip()
+                    out.append({'vendor': vname, 'library': lname, 'ip_type': ip_type})
+        except OSError:
+            pass
+        return out
+
     @app.context_processor
     def common():
-        def _load_libs():
-            cfg = source_config() or {}
-            libs_cfg = cfg.get('libraries') if isinstance(cfg.get('libraries'), dict) else {}
-            out = []
-            try:
-                for f in sorted((work / 'libraries').glob('*/*')):
-                    if f.is_dir() and not f.is_symlink() and not f.parent.is_symlink():
-                        vname, lname = f.parent.name, f.name
-                        v_cfg = libs_cfg.get(vname) if isinstance(libs_cfg.get(vname), dict) else {}
-                        l_cfg = v_cfg.get(lname) if isinstance(v_cfg.get(lname), dict) else {}
-                        ip_type = str(l_cfg.get('ip_type') or '').strip()
-                        out.append({'vendor': vname, 'library': lname, 'ip_type': ip_type})
-            except OSError:
-                pass
-            return out
-
-        lib_list = read_cache.get_or_compute('sidebar_all_libraries', _load_libs, sig=sidebar_signature())
+        lib_list = read_cache.get_or_compute('sidebar_all_libraries', load_libraries, sig=sidebar_signature())
         total_libs = len(lib_list)
         vendor_counts = {}
         iptype_counts = {}
@@ -420,6 +422,7 @@ def create_path_app(work_root, *, subprocess_jobs: bool | None = None):
         'scope': scope,
         'index_state': index_state,
         'source_config': source_config,
+        'load_libraries': load_libraries,
     }
     register_page_routes(app, ctx)
     register_action_routes(app, ctx)

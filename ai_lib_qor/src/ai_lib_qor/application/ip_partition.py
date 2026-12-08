@@ -5,11 +5,15 @@ import json
 from pathlib import Path
 
 from ai_lib_qor.sources.layout import SAFE, archive_files, library_folder
+from ai_lib_qor.sources.root_inventory import VIEW_EXTENSIONS
 from ai_lib_qor.sources.timestamps import utc_text
 from ai_lib_qor.versions.store import locked, read_json_readonly, validate, write_atomic
 from .path_config import excluded_versions, library_ip_config
 
-CORE_EDA_EXTENSIONS = frozenset({'.lef', '.lib', '.db', '.v', '.cdl', '.gds', '.oas', '.spi', '.sp'})
+CORE_EDA_EXTENSIONS = frozenset(
+    {ext for ext, view in VIEW_EXTENSIONS.items() if view not in ('DOC', 'OTHER')}
+    | {'.oas', '.spi'}
+)
 
 
 def track_id_for(vendor: str, library: str, business_ip: str) -> str:
@@ -541,8 +545,8 @@ def partition_library_ips(
     folder_ctx = nullcontext() if _folder_locked else locked(folder)
     with folder_ctx:
         if index is None:
-            from .path_query import PathDataQuery
-            index = PathDataQuery(root)._index_locked(vendor, library)
+            from .minimal_file_index import read_verified_index_locked
+            index = read_verified_index_locked(root, vendor, library)
 
         excluded = excluded_versions(root, vendor, library)
         files_by_ver = _view_files_by_version_from_index(index)
@@ -668,8 +672,8 @@ def partition_library_ips(
                 write_atomic(path, payload)
 
     if (changed or migrated_from_legacy) and not dry_run:
-        from .catalog_projection import sync_library_projection
-        sync_library_projection(work, vendor, library)
+        from ._projection_events import notify_library_changed
+        notify_library_changed(work, vendor, library)
 
     has_review = bool(conflicts or unassigned)
     state = 'NEEDS_REVIEW' if has_review else ('UPDATED' if changed else 'UNCHANGED')
@@ -855,7 +859,7 @@ def is_member_allowed(membership: dict | None, version: str, view: str, rel_path
 
 def audit_library_partition(work, vendor: str, library: str) -> dict:
     """Read-only dry-run audit detecting historical mixed deliveries, contaminated Effective revisions, and affected checks."""
-    from .minimal_effective import _deliveries, _flat, _history
+    from ._archive_readers import _deliveries, _flat, _history
 
     root = Path(work).resolve(strict=True)
     folder = library_folder(root, vendor, library)
@@ -976,3 +980,75 @@ def audit_library_partition(work, vendor: str, library: str) -> dict:
         'affected_checks': affected_checks,
         'has_issues': bool(misclassified_deliveries or contaminated_revisions),
     }
+
+
+def apply_manual_partition_override(
+    work,
+    vendor: str,
+    library: str,
+    *,
+    version: str,
+    business_ip: str,
+    actor: str = 'local',
+) -> dict:
+    """Manually assign a delivery `version` to a confirmed `business_ip` track (locked library -> root)."""
+    from ai_lib_qor.sources.timestamps import utc_text
+
+    root = Path(work)
+    folder = library_folder(root, vendor, library)
+    if not folder.is_dir():
+        raise ValueError(f'库目录不存在: {vendor}/{library}')
+    ver = str(version or '').strip()
+    ip = str(business_ip or '').strip()
+    if not ver or not ip:
+        raise ValueError('version 与 business_ip 均不能为空')
+
+    now_ts = utc_text()
+    path = partition_path(root, vendor, library)
+    with locked(folder):
+        with locked(root):
+            cfg = library_ip_config(root, vendor, library)
+            ip_list = list(cfg.get('ip_list') or [])
+            if ip not in ip_list:
+                raise ValueError(f'business_ip "{ip}" 不在该库 ip_list（{ip_list}）中')
+            existing = load_partition(root, vendor, library)
+            tracks = {k: list(v) for k, v in ((existing or {}).get('tracks') or {}).items()}
+            for tip in ip_list:
+                tracks.setdefault(tip, [])
+            # Remove from other single-track lists (preserve if explicit file-level selections exist)
+            selections = {k: dict(v) for k, v in ((existing or {}).get('selections') or {}).items()}
+            for other_ip, vlist in tracks.items():
+                if other_ip != ip and ver in vlist and ver not in (selections.get(other_ip) or {}):
+                    tracks[other_ip] = [x for x in vlist if x != ver]
+            if ver not in tracks[ip]:
+                tracks[ip].append(ver)
+            nr = dict((existing or {}).get('needs_review') or {})
+            conflicts = [c for c in (nr.get('conflicts') or []) if c.get('version') != ver]
+            unassigned = [u for u in (nr.get('unassigned') or []) if u.get('version') != ver]
+            auto_trace = dict((existing or {}).get('auto_trace') or {})
+            auto_trace[ver] = {
+                'ip': ip,
+                'stage': 'manual_override',
+                'matched_by': [f'manual:{actor}'],
+                'matched_at': now_ts,
+            }
+            payload = {
+                'schema_version': (existing or {}).get('schema_version') or 'ip_partition.v1',
+                'vendor': vendor,
+                'library': library,
+                'ip_type': cfg.get('ip_type'),
+                'ip_list': ip_list,
+                'tracks': tracks,
+                'needs_review': {'conflicts': conflicts, 'unassigned': unassigned},
+                'auto_trace': auto_trace,
+                'updated_at': now_ts,
+            }
+            for opt_k in ('selections', 'shared_files', 'multi_track_files', 'ignored_files'):
+                if existing and existing.get(opt_k):
+                    payload[opt_k] = existing[opt_k]
+            validate(payload, 'ip_partition')
+            write_atomic(path, payload)
+
+    from ._projection_events import notify_library_changed
+    notify_library_changed(root, vendor, library)
+    return {'vendor': vendor, 'library': library, 'version': ver, 'business_ip': ip, 'path': str(path)}

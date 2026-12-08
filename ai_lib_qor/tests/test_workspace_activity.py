@@ -2,6 +2,7 @@
 import json
 import os
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 import tempfile
 import unittest
@@ -129,7 +130,13 @@ class WorkspaceActivityReadinessTests(unittest.TestCase):
             app = create_path_app(work)
             self.addCleanup(app.extensions['jobs'].shutdown, wait=True)
             client = app.test_client()
-            with patch('os.walk', side_effect=AssertionError('打开页面不得扫描 RAW')):
+            with (
+                patch('os.walk', side_effect=AssertionError('打开页面不得扫描 RAW')),
+                patch(
+                    'ai_lib_qor.application.path_query.workspace_activity_and_readiness',
+                    partial(workspace_activity_and_readiness, now=now_dt),
+                ),
+            ):
                 r_page = client.get('/?days=30')
                 r_api = client.get('/api/v1/activity?days=30')
             self.assertEqual(r_page.status_code, 200)
@@ -296,7 +303,8 @@ class WorkspaceActivityReadinessTests(unittest.TestCase):
             r_arch = client.get('/?days=7&basis=archived')
             self.assertEqual(r_arch.status_code, 200)
             html_arch = r_arch.get_data(as_text=True)
-            self.assertIn('工作台新扫入库与交付', html_arch)
+            self.assertIn('按发现入库', html_arch)
+            self.assertIn('发现时间', html_arch)
             raw_tbl_arch = html_arch.split('id="recent-raw-table"', 1)[1].split('</table>', 1)[0]
             self.assertIn('20250620_v1', raw_tbl_arch)
 

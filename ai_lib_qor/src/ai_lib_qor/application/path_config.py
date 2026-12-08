@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 
-from ai_lib_qor.sources.config_reader import load_work_config, read_registration_times
+from ai_lib_qor.sources.config_reader import formal_exclusion_paths, load_work_config, read_registration_times
 from ai_lib_qor.versions.store import locked, validate, write_atomic
 
 DEFAULT_WORKBENCH_MAX_WORKERS = 2
@@ -40,7 +40,42 @@ def save_path_config(work, config: dict, *, already_locked: bool = False) -> Pat
             if cp.is_symlink():
                 raise ValueError('来源配置不能为软链接')
             write_atomic(cp, config)
+    from ._projection_events import notify_config_changed
+    notify_config_changed(root)
     return cp
+
+
+def _stable_policy_digest(payload) -> str | None:
+    if not payload:
+        return None
+    import hashlib
+    raw = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
+    return hashlib.sha256(raw.encode('utf-8')).hexdigest()[:16]
+
+
+def config_check_policy_digests(work, vendor: str, library: str, *, ip_type: str | None = None) -> dict[str, str | None]:
+    """Compute compact deterministic digests for check-affecting policies (params, corner table, PVT/RC rules)."""
+    p_params = effective_plugin_params(work, vendor, library, ip_type=ip_type)
+    corner_tbl = None
+    custom_table_file = (p_params.get('LIBERTY_CORNER_COVERAGE') or {}).get('table_file')
+    if custom_table_file and work is not None:
+        try:
+            work_root = Path(work).resolve()
+            cand = Path(str(custom_table_file))
+            cand = cand.resolve() if cand.is_absolute() else (work_root / cand).resolve()
+            if cand.is_relative_to(work_root) and cand.is_file() and not cand.is_symlink():
+                corner_tbl = json.loads(cand.read_text(encoding='utf-8'))
+        except (OSError, ValueError, TypeError):
+            corner_tbl = None
+    if corner_tbl is None:
+        corner_cfg = load_corner_table_config(work)
+        corner_tbl = corner_cfg.get('table') if isinstance(corner_cfg, dict) and corner_cfg.get('exists') else None
+    pvt_rules = effective_pvt_rc_custom_rules(work, vendor, library)
+    return {
+        'plugin_params_digest': _stable_policy_digest(p_params) or 'default',
+        'corner_acceptance_digest': _stable_policy_digest(corner_tbl),
+        'pvt_rc_rules_digest': _stable_policy_digest(pvt_rules),
+    }
 
 
 def _parse_int_range(raw, *, name: str, min_val: int, max_val: int) -> int:
@@ -286,12 +321,15 @@ def effective_plugin_params(
     return merged
 
 
-def update_options(config, **overrides):
+def update_options(config, *, has_nl_root=None, **overrides):
     result = {}
     for name in ('update_raw', 'update_formal', 'update_index', 'auto_effective'):
         value = overrides.get(name)
         if value is None:
-            value = config.get(name, True)
+            if name == 'update_formal' and 'update_formal' not in config:
+                value = bool(config.get('nl_root')) if has_nl_root is None else bool(has_nl_root)
+            else:
+                value = config.get(name, True)
         if not isinstance(value, bool):
             raise ValueError(name + ' 必须是布尔值')
         result[name] = value
@@ -443,6 +481,12 @@ def _normalize_view_list(raw, field_name: str) -> list[str]:
             seen.add(tok)
             out.append(tok)
     return sorted(out)
+
+
+def trust_raw_stat_for_formal(work) -> bool:
+    """Return True only when workspace explicitly opted into Layer-3 stat-trusted sha256 reuse for Formal checks."""
+    cfg = load_path_config(work)
+    return bool(cfg.get('trust_raw_stat_for_formal', False))
 
 
 def skip_parse_views(work, vendor=None, library=None) -> list[str]:
@@ -852,7 +896,7 @@ def excluded_versions(work, vendor, library):
 def set_version_excluded(work, vendor, library, version, excluded):
     from ai_lib_qor.sources.layout import library_folder
     from ai_lib_qor.versions.store import locked, write_atomic
-    from .minimal_effective import _deliveries, _flat, _history
+    from ._archive_readers import _deliveries, _flat, _history
     folder = library_folder(work, vendor, library)
     with locked(folder):
         if version not in _deliveries(folder, vendor, library):
@@ -1028,6 +1072,8 @@ def save_corner_table_config(work, table: dict) -> dict:
         if cp.is_symlink():
             raise ValueError('corner_acceptance.json 不能为软链接')
         write_atomic(cp, doc)
+    from ._projection_events import notify_config_changed
+    notify_config_changed(root)
     return load_corner_table_config(root)
 
 
@@ -1412,13 +1458,13 @@ def update_workspace_config(work, updates: dict) -> dict:
     if not isinstance(updates, dict):
         raise ValueError('配置更新内容必须是 JSON 对象')
     allowed_keys = {
-        'raw_root', 'raw_roots', 'nl_root', 'nl_version',
+        'raw_root', 'raw_roots', 'raw_link_roots', 'nl_root', 'nl_version',
         'update_raw', 'update_formal', 'update_index', 'auto_effective',
         'skip_parse_views', 'initial_delivery_tail', 'liberty_parse_filter',
         'plugin_modules', 'check_plugins', 'check_plugins_by_ip_type',
         'check_plugin_params', 'check_plugin_params_by_ip_type',
-        'pvt_rc_custom_rules',
-        'ignore_patterns', 'view_extensions', 'workbench',
+        'pvt_rc_custom_rules', 'path_normalization', 'trust_raw_stat_for_formal',
+        'ignore_patterns', 'formal_excluded_paths', 'view_extensions', 'workbench',
     }
     unknown = sorted(set(updates) - allowed_keys)
     if unknown:
@@ -1442,6 +1488,8 @@ def update_workspace_config(work, updates: dict) -> dict:
                     else:
                         merged_wb['diff_command'] = norm_dc
                 cfg['workbench'] = merged_wb
+            elif k == 'formal_excluded_paths':
+                cfg[k] = formal_exclusion_paths(v)
             elif k == 'skip_parse_views':
                 cfg['skip_parse_views'] = [] if v is None else _normalize_view_list(v, 'skip_parse_views')
             elif k == 'initial_delivery_tail':
@@ -1565,6 +1613,7 @@ def update_library_config(work, vendor: str, library: str, updates: dict) -> dic
         'check_plugin_params', 'inherit_check_plugin_params',
         'pvt_rc_custom_rules', 'inherit_pvt_rc_custom_rules',
         'accepted_findings', 'inherit_accepted_findings',
+        'path_normalization', 'inherit_path_normalization',
     }
     unknown = sorted(set(updates) - allowed_keys)
     if unknown:
@@ -1680,6 +1729,29 @@ def update_library_config(work, vendor: str, library: str, updates: dict) -> dic
                     lib_item['accepted_findings'] = _normalize_accepted_findings(
                         v, source_label=f'libraries.{vendor}.{library}.accepted_findings',
                     )
+
+            if updates.get('inherit_path_normalization'):
+                lib_item.pop('path_normalization', None)
+            elif 'path_normalization' in updates:
+                v = updates['path_normalization']
+                if v is None:
+                    lib_item.pop('path_normalization', None)
+                elif isinstance(v, dict):
+                    from .file_identity import normalize_path_policy
+                    pol = normalize_path_policy(v)
+                    stored_pn: dict = {}
+                    if 'enabled' in v:
+                        stored_pn['enabled'] = pol['enabled']
+                    if pol['strip_prefixes']:
+                        stored_pn['strip_prefixes'] = pol['strip_prefixes']
+                    if pol['strip_patterns']:
+                        stored_pn['strip_patterns'] = pol['strip_patterns']
+                    if stored_pn:
+                        lib_item['path_normalization'] = stored_pn
+                    else:
+                        lib_item.pop('path_normalization', None)
+                else:
+                    raise ValueError('path_normalization 必须是 JSON 对象或 null')
 
             save_path_config(root, cfg, already_locked=True)
     return get_library_config_view(root, vendor, library)

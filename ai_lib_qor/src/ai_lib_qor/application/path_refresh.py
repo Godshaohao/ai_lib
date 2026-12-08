@@ -9,6 +9,7 @@ from ai_lib_qor.sources.root_inventory import inventory_sources, update_pointer
 from ai_lib_qor.sources.timestamps import instant, utc_text
 from ai_lib_qor.versions.runtime import check_cancel, emit_progress
 from ai_lib_qor.versions.store import locked, write_atomic
+from ._archive_readers import _resolve_pointer_in_folder
 from .ip_partition import (
     active_tracks_for_library,
     is_member_allowed,
@@ -50,7 +51,7 @@ from .path_config import (
     registration_times,
     update_options,
 )
-from .path_query import unadopted_new_files
+from ._unadopted import unadopted_new_files
 
 
 def _build_auto_evolution_ops(
@@ -431,15 +432,15 @@ def _complete_legacy_build(
 def refresh_l1(work, raw_root=None, nl_root=None, *, nl_version=None, raw=None, formal=None, verify_raw=False, vendor=None, library=None, actor='local', progress_cb=None, cancel_event=None):
     """Layer 1: Scan and archive RAW deliveries and Formal NL snapshots only (incremental skip by default)."""
     config = load_path_config(work)
-    options = update_options(config, update_raw=raw, update_formal=formal)
+    from ai_lib_qor.sources.config_reader import raw_root_values
+    effective_raw = raw_root if raw_root is not None else raw_root_values(config)
+    effective_nl = nl_root if nl_root is not None else config.get('nl_root')
+    options = update_options(config, has_nl_root=bool(effective_nl), update_raw=raw, update_formal=formal)
     raw, formal = options['update_raw'], options['update_formal']
     if not (raw or formal):
         raise ValueError('L1 刷新至少需要启用 RAW 或 Formal 之一')
     check_cancel(cancel_event, 'L1 刷新已终止')
     emit_progress(progress_cb, 'L1', '准备 L1 来源盘点…')
-    from ai_lib_qor.sources.config_reader import raw_root_values
-    effective_raw = raw_root if raw_root is not None else raw_root_values(config)
-    effective_nl = nl_root if nl_root is not None else config.get('nl_root')
     effective_nl_ver = nl_version if nl_version is not None else (config.get('nl_version') or None)
 
     inv = inventory_sources(
@@ -489,6 +490,7 @@ def refresh_l1(work, raw_root=None, nl_root=None, *, nl_version=None, raw=None, 
         'raw_versions_walked': inv.get('raw_versions_walked', 0),
         'raw_versions_skipped': inv.get('raw_versions_skipped', 0),
         'formal_observation_status': inv.get('formal_observation_status'),
+        'formal_issue_counts': inv.get('formal_issue_counts', {}),
         'formal_independent_count': inv.get('formal_independent_count', 0),
         'source_verifications': inv['source_verifications'],
         'libraries_changed': libraries_changed,
@@ -1007,7 +1009,10 @@ def refresh_l3(work, *, force_verify=False, vendor=None, library=None, actor='lo
             res = refresh_index(work, v, lib, force_verify=force_verify)
             if res['state'] == 'UPDATED':
                 updated += 1
-                libraries_changed.append({'vendor': v, 'library': lib, 'state': 'UPDATED', 'refreshed_at': res.get('refreshed_at')})
+                changed = {'vendor': v, 'library': lib, 'state': 'UPDATED', 'refreshed_at': res.get('refreshed_at')}
+                if res.get('recovered_from'):
+                    changed['recovered_from'] = res['recovered_from']
+                libraries_changed.append(changed)
             else:
                 unchanged += 1
                 libraries_unchanged.append({'vendor': v, 'library': lib})
@@ -1044,7 +1049,8 @@ def refresh_l3(work, *, force_verify=False, vendor=None, library=None, actor='lo
 def refresh_all(work, raw_root=None, nl_root=None, *, nl_version=None, raw=None, formal=None, auto_effective=None, update_index=None, auto_init_from_formal=True, force_verify=False, verify_raw=False, vendor=None, library=None, business_ip=None, strict_partition=False, actor='local', progress_cb=None, cancel_event=None):
     """Run the enabled stages of the automated pipeline L1 -> (L3+partition for multi-track) -> L2 -> L3."""
     config = load_path_config(work)
-    options = update_options(config, update_raw=raw, update_formal=formal, auto_effective=auto_effective, update_index=update_index)
+    effective_nl = nl_root if nl_root is not None else config.get('nl_root')
+    options = update_options(config, has_nl_root=bool(effective_nl), update_raw=raw, update_formal=formal, auto_effective=auto_effective, update_index=update_index)
     if bool(vendor) != bool(library):
         raise ValueError('供应商和库必须同时指定')
     if vendor:
@@ -1092,78 +1098,7 @@ def refresh_all(work, raw_root=None, nl_root=None, *, nl_version=None, raw=None,
     }
 
 
-_HISTORY_CACHE: dict = {}
-
-
-def read_refresh_history(work, *, limit=10):
-    """Project recorded refreshes by layer, library and observed source (stat-verified cached)."""
-    log = Path(work) / 'refresh_history.jsonl'
-    cache_key = None
-    if log.is_file() and not log.is_symlink():
-        try:
-            st = log.stat()
-            cache_key = (str(log.resolve()), st.st_mtime_ns, st.st_size, st.st_ino, limit)
-            cached = _HISTORY_CACHE.get(cache_key)
-            if cached is not None:
-                return cached
-        except OSError:
-            cache_key = None
-
-    recent = []
-    last_by_layer = {'L1': None, 'L2': None, 'L3': None}
-    source_verifications = {}
-    index_attempts = {}
-    if log.is_file() and not log.is_symlink():
-        try:
-            with log.open(encoding='utf-8') as stream:
-                for line in stream:
-                    try:
-                        item = json.loads(line)
-                    except ValueError:
-                        continue
-                    if not isinstance(item, dict) or item.get('layer') not in last_by_layer:
-                        continue
-                    at = item.get('at')
-                    layer = item['layer']
-                    last_by_layer[layer] = item
-                    if limit > 0:
-                        recent.append(item)
-                        if len(recent) > limit:
-                            recent.pop(0)
-                    if layer == 'L1':
-                        for evidence in item.get('source_verifications', []):
-                            key = (evidence['vendor'], evidence['library'])
-                            record = {**evidence, 'at': evidence.get('at') or at}
-                            sources = source_verifications.setdefault(key, {})
-                            raw = evidence['source'] == 'RAW'
-                            source = sources if raw else sources.setdefault('FORMAL', {})
-                            name = 'RAW' if raw else evidence['nl_version']
-                            complete = (
-                                not (evidence['versions_incomplete'] or evidence['versions_reused'])
-                                if raw else evidence['status'] == 'COMPLETE'
-                            )
-                            previous = source.get(name, {})
-                            verified_at = previous.get('verified_at')
-                            if complete and record['at'] and (not verified_at or record['at'] > verified_at):
-                                verified_at = record['at']
-                            latest = record if (record['at'] or '') >= (previous.get('at') or '') else previous
-                            source[name] = {**latest, 'verified_at': verified_at}
-                    if layer in ('L2', 'L3'):
-                        for field, state in (
-                            ('libraries_changed' if layer == 'L3' else 'indexes_refreshed', 'UPDATED'),
-                            ('libraries_unchanged', 'UNCHANGED'),
-                            ('libraries_failed', 'FAILED'),
-                        ):
-                            for row in item.get(field, []):
-                                index_attempts[(row['vendor'], row['library'])] = {'status': state, **row, 'at': at}
-        except OSError:
-            pass
-    result = (list(reversed(recent)), last_by_layer, source_verifications, index_attempts)
-    if cache_key is not None:
-        if len(_HISTORY_CACHE) > 64:
-            _HISTORY_CACHE.clear()
-        _HISTORY_CACHE[cache_key] = result
-    return result
+from ._refresh_log import _HISTORY_CACHE, _HISTORY_CACHE_LOCK, read_refresh_history  # noqa: F401
 
 
 def refresh_status(work, *, limit=10):
@@ -1205,13 +1140,11 @@ def refresh_status(work, *, limit=10):
                 idx_state = 'UNVERIFIED' if manifest is None else 'STALE'
                 refreshed_at = manifest.get('refreshed_at') if manifest else None
                 stale_count += 1
-        def _rev_from_ptr(ptr_path: Path):
-            if not ptr_path.is_symlink():
+        def _rev_from_ptr(pointer_name: str):
+            tgt = _resolve_pointer_in_folder(folder, pointer_name)
+            if tgt is None:
                 return None
             try:
-                tgt = ptr_path.resolve(strict=True)
-                if not tgt.is_relative_to(folder.resolve()) or not tgt.is_file():
-                    return None
                 m_rev = re.fullmatch(rf'effective_{re.escape(lib)}_(\d+)\.json', tgt.name)
                 if m_rev:
                     return f'rev_{int(m_rev.group(1)):04d}'
@@ -1220,8 +1153,8 @@ def refresh_status(work, *, limit=10):
             except (OSError, ValueError, TypeError):
                 return None
 
-        latest_rev = _rev_from_ptr(folder / 'latest_effective.json')
-        accepted_rev = _rev_from_ptr(folder / 'accepted_effective.json')
+        latest_rev = _rev_from_ptr('latest_effective.json')
+        accepted_rev = _rev_from_ptr('accepted_effective.json')
         unadopted_count = None
         if idx_state == 'FRESH' and isinstance(manifest, dict) and 'unadopted_new_files_count' in manifest:
             _, cur_ign_sha = _ignored_unadopted_digest(work, v, lib)

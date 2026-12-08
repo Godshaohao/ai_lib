@@ -2,13 +2,23 @@
 import json
 import os
 from pathlib import Path
+import stat
 import uuid
 
 from ai_lib_qor.sources.layout import library_folder, storage_dir
 from ai_lib_qor.sources.root_inventory import update_pointer
 from ai_lib_qor.sources.timestamps import utc_text
-from ai_lib_qor.versions.store import locked
-from .minimal_effective import _history, _latest_effective_pointer, _norm_business_ip
+from ai_lib_qor.versions.store import locked, write_atomic, write_bytes_atomic
+from ._archive_readers import (
+    ACCEPTANCE_EVENTS_FILE,
+    ACCEPTANCE_PENDING_FILE,
+    _history,
+    _latest_effective_pointer,
+    _norm_business_ip,
+    _resolve_pointer_in_folder,
+    acceptance_event_committed,
+    read_pending_acceptance,
+)
 from .path_config import library_ip_config
 
 
@@ -41,26 +51,62 @@ def report_cache_is_current(folder, excel, business_ip=None, *, include_latest=F
             return False
     except FileNotFoundError:
         pass
+    # Also invalidate rendered .xlsx/.html when workspace path_sources.json (e.g. accepted_findings / PVT rules) changed
+    if folder.parent.parent.name == 'libraries':
+        cfg_file = folder.parent.parent.parent / 'path_sources.json'
+        try:
+            st = cfg_file.lstat()
+            if max(st.st_mtime_ns, st.st_ctime_ns) > rendered_at:
+                return False
+        except FileNotFoundError:
+            pass
     return True
 
 
 def _events_path(folder: Path) -> Path:
-    return storage_dir(folder, 'log') / 'acceptance_events.jsonl'
+    return storage_dir(folder, 'log') / ACCEPTANCE_EVENTS_FILE
 
 
 def _append_event(folder: Path, event: dict):
     path = _events_path(folder)
     if path.is_symlink():
         raise ValueError('采纳事件日志不能为软链接')
-    with path.open('a', encoding='utf-8') as stream:
-        stream.write(json.dumps(event, ensure_ascii=False) + '\n')
-        stream.flush()
-        os.fsync(stream.fileno())
+    with path.open('a+b') as stream:
+        mode = stat.S_IMODE(os.fstat(stream.fileno()).st_mode)
+        stream.seek(0)
+        previous = stream.read()
+    separator = b'\n' if previous and not previous.endswith(b'\n') else b''
+    line = (json.dumps(event, ensure_ascii=False) + '\n').encode('utf-8')
+    write_bytes_atomic(path, previous + separator + line, mode=mode)
+
+
+def _publish_acceptance_pointer(folder: Path, name: str, target: str | None):
+    pointer = folder / name
+    if target is None:
+        if pointer.is_symlink():
+            pointer.unlink()
+    elif not pointer.is_symlink() or os.readlink(pointer) != target:
+        update_pointer(folder, name, target)
+    directory = os.open(folder, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def _recover_pending_acceptance(folder: Path):
+    pending = read_pending_acceptance(folder)
+    if not pending:
+        return
+    committed = acceptance_event_committed(folder, pending['event_id'])
+    target = pending['target'] if committed else pending['previous_target']
+    _publish_acceptance_pointer(folder, pending['pointer'], target)
+    (folder / 'log' / ACCEPTANCE_PENDING_FILE).unlink()
 
 
 def _read_events(folder: Path, *, limit: int = 20, business_ip=None):
     ip = _norm_business_ip(business_ip)
-    path = folder / 'log' / 'acceptance_events.jsonl'
+    path = folder / 'log' / ACCEPTANCE_EVENTS_FILE
     if path.is_symlink() or not path.is_file():
         return []
     events = []
@@ -77,13 +123,10 @@ def _read_events(folder: Path, *, limit: int = 20, business_ip=None):
 
 def _resolve_accepted_pointer(folder: Path, library: str, *, business_ip=None):
     ip = _norm_business_ip(business_ip)
-    ptr = folder / _accepted_pointer_name(ip)
-    if not ptr.is_symlink():
+    target = _resolve_pointer_in_folder(folder, _accepted_pointer_name(ip))
+    if target is None:
         return None
     try:
-        target = ptr.resolve(strict=True)
-        if not target.is_relative_to(folder.resolve()) or not target.is_file():
-            return None
         row = json.loads(target.read_text(encoding='utf-8'))
         if row.get('library') != library or row.get('business_ip') != ip:
             return None
@@ -133,6 +176,7 @@ def _record_acceptance(work, vendor, library, revision, *, action: str, actor: s
         raise ValueError('库目录不存在')
     ip_cfg = library_ip_config(work, vendor, library)
     with locked(folder):
+        _recover_pending_acceptance(folder)
         history = _history(folder, library, business_ip=ip)
         match = next(((num, path, row) for num, path, row in history if row['revision'] == revision), None)
         if not match:
@@ -155,10 +199,33 @@ def _record_acceptance(work, vendor, library, revision, *, action: str, actor: s
             event['business_ip'] = ip
             event['ip_type'] = ip_cfg['ip_type']
             event['track_id'] = f'{vendor}/{library}::{ip}'
-        _append_event(folder, event)
-        update_pointer(folder, _accepted_pointer_name(ip), str(target_path.relative_to(folder)))
-    from .catalog_projection import sync_library_projection
-    sync_library_projection(work, vendor, library)
+        pointer = _accepted_pointer_name(ip)
+        prior_target = _resolve_pointer_in_folder(folder, pointer)
+        target = str(target_path.relative_to(folder))
+        pending_path = storage_dir(folder, 'log') / ACCEPTANCE_PENDING_FILE
+        write_atomic(pending_path, {
+            'event_id': event['event_id'],
+            'pointer': pointer,
+            'target': target,
+            'previous_target': str(prior_target.relative_to(folder)) if prior_target is not None else None,
+        })
+        try:
+            _publish_acceptance_pointer(folder, pointer, target)
+            _append_event(folder, event)
+        except (OSError, ValueError):
+            # A filesystem error raised after atomic log replacement may still have committed.
+            committed = acceptance_event_committed(folder, event['event_id'])
+            _recover_pending_acceptance(folder)
+            if not committed:
+                raise
+        else:
+            try:
+                pending_path.unlink()
+            except OSError:
+                # The committed event remains authoritative until the next write removes the journal.
+                pass
+    from ._projection_events import notify_library_changed
+    notify_library_changed(work, vendor, library)
     out = {
         'state': 'ACCEPTED' if action == 'ACCEPT' else 'ROLLED_BACK',
         'vendor': vendor,

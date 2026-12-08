@@ -12,32 +12,18 @@ from ai_lib_qor.sources.layout import SAFE, archive_files, ensure_csv_field_limi
 from ai_lib_qor.sources.root_inventory import update_pointer
 from ai_lib_qor.sources.timestamps import utc_text
 from ai_lib_qor.versions.store import locked, validate, write_atomic
+from ._archive_readers import (
+    _deliveries,
+    _effective_stem,
+    _flat,
+    _history,
+    _latest_effective_pointer,
+    _norm_business_ip,
+    _resolve_pointer_in_folder,
+)
 
 _WATERMARK_RE = re.compile(r'watermark=(\[[^\]]*\])')
 _UNSET = object()
-
-
-def _norm_business_ip(business_ip):
-    if business_ip is None:
-        return None
-    if not isinstance(business_ip, str):
-        raise ValueError('业务 IP 标识必须为字符串')
-    token = business_ip.strip()
-    if not token:
-        return None
-    if not SAFE.fullmatch(token) or token in ('.', '..') or '__' in token:
-        raise ValueError(f'业务 IP 标识不安全: {token}')
-    return token
-
-
-def _effective_stem(library: str, business_ip=None) -> str:
-    ip = _norm_business_ip(business_ip)
-    return f'effective_{library}__{ip}' if ip else f'effective_{library}'
-
-
-def _latest_effective_pointer(business_ip=None) -> str:
-    ip = _norm_business_ip(business_ip)
-    return f'latest_effective__{ip}.json' if ip else 'latest_effective.json'
 
 
 def _audit_filename(business_ip=None) -> str:
@@ -212,46 +198,6 @@ def _sync_watermark_cache(folder, watermark_versions, *, business_ip=None):
         save_auto_effective_state(folder, state['pending'], processed, business_ip=business_ip)
 
 
-def _deliveries(folder, vendor, library):
-    from ai_lib_qor.sources.minimal_delivery import is_delivery_minimal
-    from ai_lib_qor.versions.store import read_json_readonly
-    result = {}
-    for path in archive_files(folder, 'delivery', 'delivery_*.json'):
-        if path.is_symlink():
-            raise ValueError('交付文件不能是软链接')
-        item = read_json_readonly(path, 'delivery_minimal')
-        if not is_delivery_minimal(item) or (item['vendor'], item['library']) != (vendor, library):
-            raise ValueError('交付格式或来源范围不正确')
-        if item['version'] in result:
-            raise ValueError('来源版本不唯一')
-        result[item['version']] = item
-    return result
-
-
-def _history(folder, library, *, business_ip=None):
-    from ai_lib_qor.versions.store import read_json_readonly
-    ip = _norm_business_ip(business_ip)
-    stem = _effective_stem(library, ip)
-    regex = re.compile(r'^' + re.escape(stem) + r'_(\d+)\.json$')
-    rows = []
-    for path in archive_files(folder, 'effective', stem + '_*.json'):
-        match = regex.fullmatch(path.name)
-        if not match:
-            continue
-        if path.is_symlink():
-            raise ValueError('有效版本不能是软链接')
-        row = read_json_readonly(path, 'effective_path')
-        if row.get('revision') != f'rev_{int(match.group(1)):04d}':
-            raise ValueError('有效版本与文件名不一致')
-        if row.get('business_ip') != ip:
-            raise ValueError('有效版本与业务 IP 轨道不一致')
-        rows.append((int(match.group(1)), path, row))
-    rows.sort()
-    if [r[0] for r in rows] != list(range(1, len(rows) + 1)):
-        raise ValueError('有效版本序列不连续')
-    return rows
-
-
 def fast_library_track_revisions(folder, library: str) -> tuple[dict[str | None, list[str]], dict[str | None, str | None]]:
     """Single-pass os.scandir extraction of revisions & accepted_revision per track (zero JSON reads).
 
@@ -293,7 +239,6 @@ def fast_library_track_revisions(folder, library: str) -> tuple[dict[str | None,
 
     accepted_by_ip: dict[str | None, str | None] = {}
     acc_multi_re = re.compile(r'^accepted_effective__([A-Za-z0-9][A-Za-z0-9_.-]{0,127})\.json\Z')
-    folder_resolved = folder.resolve()
     try:
         with os.scandir(folder) as it:
             for entry in it:
@@ -310,9 +255,8 @@ def fast_library_track_revisions(folder, library: str) -> tuple[dict[str | None,
                         continue
                     acc_ip = m_acc.group(1)
                 try:
-                    ptr_path = Path(entry.path)
-                    target = ptr_path.resolve(strict=True)
-                    if not target.is_relative_to(folder_resolved) or not target.is_file():
+                    target = _resolve_pointer_in_folder(folder, name)
+                    if target is None:
                         continue
                     tname = target.name
                     m_tr = multi_re.fullmatch(tname)
@@ -775,10 +719,6 @@ def _candidate(
     return history, last, row
 
 
-def _flat(views):
-    return {(view, path): version for view, versions in views.items() for version, paths in versions.items() for path in paths}
-
-
 def preview_update(work, vendor, library, operations, *, business_ip=None):
     ip = _norm_business_ip(business_ip)
     folder = library_folder(work, vendor, library)
@@ -813,8 +753,8 @@ def apply_update(work, vendor, library, operations, *, expected_parent, actor='l
         watermark = _compute_manual_watermark(folder, work, vendor, library, business_ip=ip, allowed_versions=allowed)
         res = _save(folder, library, history[-1][0] + 1, row, work, actor=actor, action='UPDATE', watermark_versions=watermark, business_ip=ip)
         _sync_watermark_cache(folder, watermark, business_ip=ip)
-    from .catalog_projection import sync_library_projection
-    sync_library_projection(work, vendor, library)
+    from ._projection_events import notify_library_changed
+    notify_library_changed(work, vendor, library)
     return res
 
 
@@ -834,8 +774,8 @@ def update_effective(work, vendor, library, operations, *, actor='local', busine
         watermark = _compute_manual_watermark(folder, work, vendor, library, business_ip=ip, allowed_versions=allowed)
         res = _save(folder, library, history[-1][0] + 1, row, work, actor=actor, action='UPDATE', watermark_versions=watermark, business_ip=ip)
         _sync_watermark_cache(folder, watermark, business_ip=ip)
-    from .catalog_projection import sync_library_projection
-    sync_library_projection(work, vendor, library)
+    from ._projection_events import notify_library_changed
+    notify_library_changed(work, vendor, library)
     return res
 
 
@@ -971,6 +911,32 @@ def restore_revision(work, vendor, library, revision, *, expected_parent, actor=
         watermark = _compute_manual_watermark(folder, work, vendor, library, business_ip=ip, allowed_versions=allowed)
         res = _save(folder, library, history[-1][0] + 1, row, work, actor=actor, action='RESTORE:' + revision, watermark_versions=watermark, business_ip=ip)
         _sync_watermark_cache(folder, watermark, business_ip=ip)
-    from .catalog_projection import sync_library_projection
-    sync_library_projection(work, vendor, library)
+    from ._projection_events import notify_library_changed
+    notify_library_changed(work, vendor, library)
     return res
+
+
+def preview_restore(work, vendor: str, library: str, revision: str, *, business_ip=None) -> dict:
+    """Single canonical read-only preview for restoring an earlier effective revision (shared by Web & API)."""
+    ip = _norm_business_ip(business_ip)
+    folder = library_folder(work, vendor, library)
+    hist = _history(folder, library, business_ip=ip)
+    by_rev = {row['revision']: row for _, _, row in hist}
+    if not hist or revision not in by_rev:
+        raise ValueError('有效版本不存在')
+    parent_row = hist[-1][2]
+    target_row = by_rev[revision]
+    a = _flat(parent_row['views'])
+    b = _flat(target_row['views'])
+    changes = [
+        {'view': v, 'path': p, 'before': a.get((v, p)), 'after': b.get((v, p))}
+        for v, p in sorted(a.keys() | b.keys())
+        if a.get((v, p)) != b.get((v, p))
+    ]
+    issues = restore_issues(work, vendor, library, target_row['views'])
+    return {
+        'parent': parent_row['revision'],
+        'revision': revision,
+        'changes': changes,
+        'issues': issues,
+    }

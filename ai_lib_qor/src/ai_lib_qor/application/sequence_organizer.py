@@ -406,7 +406,9 @@ def _collect_track_artifact_files(folder: Path, library: str, business_ip=None) 
         _latest_effective_pointer(ip),
         f'latest_check__{ip}.json' if ip else 'latest_check.json',
         f'latest_check__{ip}.xlsx' if ip else 'latest_check.xlsx',
+        f'latest_check__{ip}.html' if ip else 'latest_check.html',
         f'latest_overall__{ip}.xlsx' if ip else 'latest_overall.xlsx',
+        f'latest_overall__{ip}.html' if ip else 'latest_overall.html',
     )
     for name in ptr_names:
         p = folder / name
@@ -752,6 +754,9 @@ def apply_sequence_plan(
         from .path_refresh import refresh_l2, refresh_l3
         l2_res = refresh_l2(root, vendor=vendor, library=library, actor=actor)
         l3_res = refresh_l3(root, vendor=vendor, library=library, actor=actor)
+    else:
+        from ._projection_events import notify_library_changed
+        notify_library_changed(root, vendor, library)
 
     return {
         'status': 'OK',

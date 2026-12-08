@@ -10,6 +10,7 @@ Design invariants:
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -24,100 +25,11 @@ from ai_lib_qor.sources.layout import SAFE, archive_files, library_folder
 from ai_lib_qor.sources.timestamps import instant, utc_text
 from ai_lib_qor.versions.store import locked, read_json_readonly
 
-PROJECTION_VERSION = '2.2'
+from ._refresh_log import load_delivery_discovery_times, resolve_archived_time, resolve_delivery_time
 
+PROJECTION_VERSION = '2.3'
+_LOG = logging.getLogger(__name__)
 
-def load_delivery_discovery_times(work) -> dict[tuple[str, str, str], float]:
-    """Read immutable L1 discovery timestamps from work/refresh_history.jsonl (migration-safe vs cp/st_mtime)."""
-    log = Path(work) / 'refresh_history.jsonl'
-    out: dict[tuple[str, str, str], float] = {}
-    if not log.is_file() or log.is_symlink():
-        return out
-    try:
-        with log.open('r', encoding='utf-8') as fh:
-            for line in fh:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    entry = json.loads(line)
-                except ValueError:
-                    continue
-                if not isinstance(entry, dict) or entry.get('layer') != 'L1':
-                    continue
-                at_raw = entry.get('at')
-                if not isinstance(at_raw, str) or not at_raw:
-                    continue
-                try:
-                    ts = instant(at_raw).timestamp()
-                except (ValueError, TypeError):
-                    continue
-                for ch in (entry.get('libraries_changed') or []):
-                    if not isinstance(ch, dict):
-                        continue
-                    v = ch.get('vendor')
-                    lib = ch.get('library')
-                    if not (isinstance(v, str) and isinstance(lib, str)):
-                        continue
-                    for ver in (ch.get('new_deliveries') or []):
-                        if isinstance(ver, str) and ver:
-                            k = (v, lib, ver)
-                            if k not in out or ts < out[k]:
-                                out[k] = ts
-    except OSError:
-        return {}
-    return out
-
-
-def resolve_archived_time(
-    vendor: str,
-    library: str,
-    version: str,
-    file_mtime_ts: float,
-    discovery_map: dict[tuple[str, str, str], float] | None = None,
-) -> float:
-    """Resolve migration-safe discovery timestamp: min(refresh_history L1 at, file st_mtime).
-
-    When work/ is copied across machines without preserving mtime (cp -r / zip), file st_mtime jumps
-    forward while refresh_history.jsonl keeps the original L1 discovery instant, so min() stays pinned
-    to the true discovery time. Legacy workspaces without history fall back cleanly to file st_mtime.
-    """
-    if discovery_map:
-        hist_ts = discovery_map.get((vendor, library, version))
-        if hist_ts is not None:
-            return min(float(hist_ts), float(file_mtime_ts))
-    return float(file_mtime_ts)
-
-
-def resolve_delivery_time(
-    version_date: str | None,
-    directory_mtime: str | None,
-    archived_ts: float,
-) -> tuple[float, str, str]:
-    """Return (epoch_ts, display_iso_or_date, source) for a RAW delivery's business delivery time.
-
-    Priority:
-    1. version_date (YYYY-MM-DD from RAW version directory name) -> end-of-day UTC so calendar-day
-       windows include the full boundary day; display text remains plain 'YYYY-MM-DD'.
-    2. directory_mtime / directory_created_at persisted inside delivery_*.json -> exact UTC ISO.
-    3. archived_ts fallback when both fields are absent.
-    """
-    if isinstance(version_date, str):
-        vd = version_date.strip()
-        if re.fullmatch(r'\d{4}-\d{2}-\d{2}', vd):
-            try:
-                dt = datetime.strptime(vd, '%Y-%m-%d').replace(hour=23, minute=59, second=59, tzinfo=timezone.utc)
-                return dt.timestamp(), vd, 'version_date'
-            except ValueError:
-                pass
-    if isinstance(directory_mtime, str) and directory_mtime.strip():
-        try:
-            dt = instant(directory_mtime.strip())
-            return dt.timestamp(), utc_text(dt), 'directory_mtime'
-        except (ValueError, TypeError):
-            pass
-    ts_val = float(archived_ts)
-    return ts_val, utc_text(datetime.fromtimestamp(ts_val, tz=timezone.utc)), 'archived'
 
 _FRESHNESS_LOCK = threading.Lock()
 _FRESHNESS_CACHE: dict[tuple[str, str], tuple[float, tuple]] = {}
@@ -338,6 +250,45 @@ CREATE TABLE IF NOT EXISTS effective_objects (
 
 CREATE INDEX IF NOT EXISTS idx_eff_objects_name ON effective_objects(object_name, object_type);
 CREATE INDEX IF NOT EXISTS idx_eff_objects_scope ON effective_objects(vendor, library, business_ip, is_latest, is_accepted);
+
+CREATE TABLE IF NOT EXISTS formal_snapshots (
+    vendor TEXT NOT NULL,
+    library TEXT NOT NULL,
+    nl_version TEXT NOT NULL,
+    snapshot_id TEXT NOT NULL,
+    observed_at TEXT NOT NULL DEFAULT '',
+    formal_root TEXT NOT NULL DEFAULT '',
+    file_count INTEGER NOT NULL DEFAULT 0,
+    view_counts_json TEXT NOT NULL DEFAULT '{}',
+    raw_versions_json TEXT NOT NULL DEFAULT '[]',
+    is_latest_in_stage INTEGER NOT NULL DEFAULT 0,
+    latest_check_name TEXT,
+    latest_check_quality TEXT,
+    updated_at TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (vendor, library, snapshot_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_formal_snaps_stage ON formal_snapshots(nl_version, is_latest_in_stage, vendor, library);
+
+CREATE TABLE IF NOT EXISTS formal_assets (
+    vendor TEXT NOT NULL,
+    library TEXT NOT NULL,
+    nl_version TEXT NOT NULL,
+    snapshot_id TEXT NOT NULL,
+    view TEXT NOT NULL,
+    link_path TEXT NOT NULL,
+    full_nl_path TEXT NOT NULL DEFAULT '',
+    filename TEXT NOT NULL DEFAULT '',
+    raw_version TEXT NOT NULL DEFAULT '',
+    resolved_path TEXT NOT NULL DEFAULT '',
+    corner_hint TEXT NOT NULL DEFAULT '',
+    macros_json TEXT NOT NULL DEFAULT '[]',
+    search_text TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (vendor, library, nl_version, link_path)
+);
+
+CREATE INDEX IF NOT EXISTS idx_formal_assets_stage ON formal_assets(nl_version, view, vendor, library);
+CREATE INDEX IF NOT EXISTS idx_formal_assets_search ON formal_assets(nl_version, filename);
 """
 
 
@@ -431,6 +382,7 @@ def _library_config_slice(work_cfg: dict, vendor: str, library: str) -> dict:
         'ignored_unadopted_files': lib_cfg.get('ignored_unadopted_files'),
         'excluded_versions': lib_cfg.get('excluded_versions'),
         'version_registration_times': lib_cfg.get('version_registration_times'),
+        'path_normalization': lib_cfg.get('path_normalization'),
     }
 
 
@@ -446,11 +398,13 @@ def _library_folder_sig(
     cfg = work_cfg if work_cfg is not None else _load_work_cfg_safe(work)
     parts = [
         _library_config_slice(cfg, vendor, library),
+        cfg.get('path_normalization') if isinstance(cfg, dict) else None,
         _safe_stat_token(work / f'ip_partition_{library}.json'),
         _safe_stat_token(folder),
         _safe_stat_token(folder / 'delivery'),
         _safe_stat_token(folder / 'formal'),
         _safe_stat_token(folder / 'effective'),
+        _safe_stat_token(folder / 'facts'),
         _safe_stat_token(folder / 'log'),
         _safe_stat_token(folder / 'ip_partition.json'),
         _safe_stat_token(folder / 'view_pairing.json'),
@@ -561,10 +515,11 @@ def _collect_library_rows(
     discovery_map: dict[tuple[str, str, str], float] | None = None,
 ) -> dict:
     """Extract all Layer-1 & Layer-2 derived rows for ONE library from authoritative/saved files."""
+    from ._archive_readers import _flat, _resolve_pointer_in_folder
+    from ._unadopted import unadopted_new_files
     from .ip_partition import active_tracks_for_library
-    from .minimal_effective import _flat, fast_library_track_revisions
+    from .minimal_effective import fast_library_track_revisions
     from .minimal_file_index import _ignored_unadopted_digest, index_manifest_matches
-    from .path_query import _resolve_pointer_in_folder, unadopted_new_files
 
     now_iso = utc_text()
     sig = _library_folder_sig(work, vendor, library, folder, work_cfg=work_cfg)
@@ -1127,6 +1082,82 @@ def _collect_library_rows(
                 is_lat, is_acc, int(vals[0]), vals[1], vals[2], vals[3], int(vals[4]),
             ))
 
+    # Formal (NL) rebuildable projection rows (snapshots + latest-stage assets)
+    formal_snapshot_rows = []
+    formal_asset_rows = []
+    if formal_files:
+        try:
+            from .formal_catalog import (
+                _enrich_formal_entry_specs,
+                _flatten_formal_doc_entries,
+                _load_cached_facts_lookup,
+                _load_library_formal_docs,
+            )
+            from .formal_checks import list_formal_checks
+
+            f_docs = _load_library_formal_docs(folder)
+            f_checks = list_formal_checks(work, vendor, library)
+            fc_by_snap: dict[str, dict] = {}
+            for fc in f_checks:
+                sid_fc = str(fc.get('snapshot_id') or '')
+                if sid_fc and sid_fc not in fc_by_snap:
+                    fc_by_snap[sid_fc] = fc
+
+            latest_by_stage: dict[str, str] = {}
+            for item in f_docs:
+                latest_by_stage[item['doc']['version']] = item['snapshot_id']
+
+            facts_lookup = _load_cached_facts_lookup(folder, max_reports=4) if latest_by_stage else {'by_ver': {}, 'by_abs': {}}
+
+            for item in f_docs:
+                sid = item['snapshot_id']
+                fdoc = item['doc']
+                nl_ver = str(fdoc.get('version') or '')
+                entries = _flatten_formal_doc_entries(fdoc)
+                vc = {}
+                rvers = set()
+                for e in entries:
+                    vc[e['view']] = vc.get(e['view'], 0) + 1
+                    if e.get('raw_version'):
+                        rvers.add(e['raw_version'])
+                is_lat_stage = 1 if latest_by_stage.get(nl_ver) == sid else 0
+                fc_hit = fc_by_snap.get(sid)
+                formal_snapshot_rows.append((
+                    vendor, library, nl_ver, sid,
+                    str(fdoc.get('observed_at') or ''),
+                    str(fdoc.get('root') or ''),
+                    len(entries),
+                    json.dumps(dict(sorted(vc.items())), ensure_ascii=False, sort_keys=True),
+                    json.dumps(sorted(rvers), ensure_ascii=False),
+                    is_lat_stage,
+                    fc_hit['check_name'] if fc_hit else None,
+                    fc_hit['quality_code'] if fc_hit else None,
+                    now_iso,
+                ))
+                if is_lat_stage:
+                    for e in entries:
+                        ef = _enrich_formal_entry_specs(e, facts_lookup)
+                        stxt = ' '.join([
+                            vendor, library, ef['view'], ef['filename'], ef['link_path'],
+                            ef['raw_version'], ef['corner'], ' '.join(ef['macros']),
+                        ]).lower()
+                        formal_asset_rows.append((
+                            vendor, library, nl_ver, sid, ef['view'], ef['link_path'],
+                            ef['full_nl_path'], ef['filename'], ef['raw_version'],
+                            ef['resolved'], ef['corner'],
+                            json.dumps(ef['macros'], ensure_ascii=False),
+                            stxt,
+                        ))
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            # Never silently wipe formal tables and commit a clean folder_sig; mark folder_sig dirty!
+            import logging
+            logging.getLogger(__name__).warning(
+                'Formal projection collection failed for %s/%s: %s', vendor, library, exc,
+            )
+            formal_snapshot_rows = []
+            formal_asset_rows = []
+            sig = f'dirty:{sig}'
+
     lib_row = (
         vendor, library, ip_type,
         1 if is_multi_track else 0,
@@ -1157,6 +1188,8 @@ def _collect_library_rows(
         'change_event_rows': change_event_rows,
         'effective_view_rows': effective_view_rows,
         'effective_object_rows': effective_object_rows,
+        'formal_snapshot_rows': formal_snapshot_rows,
+        'formal_asset_rows': formal_asset_rows,
     }
 
 
@@ -1166,6 +1199,7 @@ def _delete_library_rows_tx(conn: sqlite3.Connection, vendor: str, library: str,
     for table in (
         'deliveries', 'revisions', 'checks', 'artifacts',
         'check_items', 'object_change_events', 'effective_views', 'effective_objects',
+        'formal_snapshots', 'formal_assets',
     ):
         conn.execute(f'DELETE FROM {table} WHERE vendor = ? AND library = ?', (vendor, library))
 
@@ -1254,6 +1288,24 @@ def _upsert_library_tx(conn: sqlite3.Connection, vendor: str, library: str, bund
             ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             bundle['effective_object_rows'],
         )
+    if bundle.get('formal_snapshot_rows'):
+        conn.executemany(
+            """INSERT OR REPLACE INTO formal_snapshots (
+                vendor, library, nl_version, snapshot_id, observed_at, formal_root,
+                file_count, view_counts_json, raw_versions_json, is_latest_in_stage,
+                latest_check_name, latest_check_quality, updated_at
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            bundle['formal_snapshot_rows'],
+        )
+    if bundle.get('formal_asset_rows'):
+        conn.executemany(
+            """INSERT OR REPLACE INTO formal_assets (
+                vendor, library, nl_version, snapshot_id, view, link_path,
+                full_nl_path, filename, raw_version, resolved_path,
+                corner_hint, macros_json, search_text
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            bundle['formal_asset_rows'],
+        )
 
 
 def _upsert_workspace_artifacts_tx(conn: sqlite3.Connection, work: Path) -> None:
@@ -1292,6 +1344,8 @@ def rebuild_catalog(work, *, db_path: Path | None = None) -> dict:
         'object_change_events': 0,
         'effective_views': 0,
         'effective_objects': 0,
+        'formal_snapshots': 0,
+        'formal_assets': 0,
     }
     try:
         conn = _connect(tmp_db, readonly=False)
@@ -1314,6 +1368,8 @@ def rebuild_catalog(work, *, db_path: Path | None = None) -> dict:
                     totals['object_change_events'] += len(bundle['change_event_rows'])
                     totals['effective_views'] += len(bundle['effective_view_rows'])
                     totals['effective_objects'] += len(bundle['effective_object_rows'])
+                    totals['formal_snapshots'] += len(bundle.get('formal_snapshot_rows') or ())
+                    totals['formal_assets'] += len(bundle.get('formal_asset_rows') or ())
                 now_iso = utc_text()
                 meta_rows = [
                     ('projection_version', PROJECTION_VERSION),
@@ -1368,17 +1424,16 @@ def sync_libraries_projection(
             # Avoid silently creating a partial DB on write if a full projection hasn't been initialized yet;
             # explicit `catalog-rebuild` or `/api/v1/catalog/*` initializes the full projection cleanly.
             return None
-        work_cfg = _load_work_cfg_safe(root)
-        discovery_map = load_delivery_discovery_times(root)
-        prepared: list[tuple[str, str, dict | None]] = []
-        for vendor, library in unique_pairs:
-            folder = library_folder(root, vendor, library)
-            if not folder.is_dir() or folder.is_symlink():
-                prepared.append((vendor, library, None))
-            else:
-                prepared.append((vendor, library, _collect_library_rows(root, vendor, library, folder, work_cfg=work_cfg, discovery_map=discovery_map)))
-
         with locked(target.parent):
+            work_cfg = _load_work_cfg_safe(root)
+            discovery_map = load_delivery_discovery_times(root)
+            prepared: list[tuple[str, str, dict | None]] = []
+            for vendor, library in unique_pairs:
+                folder = library_folder(root, vendor, library)
+                if not folder.is_dir() or folder.is_symlink():
+                    prepared.append((vendor, library, None))
+                else:
+                    prepared.append((vendor, library, _collect_library_rows(root, vendor, library, folder, work_cfg=work_cfg, discovery_map=discovery_map)))
             conn = _connect(target, readonly=False)
             try:
                 meta = dict(conn.execute('SELECT key, value FROM catalog_meta').fetchall())
@@ -1399,8 +1454,9 @@ def sync_libraries_projection(
                 conn.close()
         invalidate_projection_freshness_cache(root)
         return {'synced': True, 'count': len(prepared), 'libraries': unique_pairs, 'db_path': str(target)}
-    except Exception:
+    except Exception as exc:  # noqa: BLE001
         if best_effort:
+            _LOG.warning('Catalog projection incremental sync skipped: %s', exc)
             return None
         raise
 
@@ -1436,6 +1492,7 @@ def is_projection_fresh_readonly(work, *, fresh_ttl_s: float = 0.0) -> bool:
                 meta.get('projection_version') != PROJECTION_VERSION
                 or meta.get('work_root') != str(root)
                 or meta.get('full_built') != '1'
+                or meta.get('config_sig') != _config_sig(root)
             ):
                 return False
             stored_sigs = {
@@ -1566,7 +1623,7 @@ def ensure_projection_fresh(work, *, check_sigs: bool = True, fresh_ttl_s: float
 
 def query_catalog_refresh_status(work, *, limit: int = 10, ensure_fresh: bool = True) -> dict | None:
     """Fast SQLite-backed implementation matching `path_refresh.refresh_status()` contract."""
-    from .path_refresh import read_refresh_history
+    from ._refresh_log import read_refresh_history
 
     db = ensure_projection_fresh(work) if ensure_fresh else (catalog_db_path(work) if catalog_enabled(work) else None)
     if db is None or not db.is_file():
@@ -1958,7 +2015,11 @@ def query_catalog_checks(
     limit = max(1, min(500, int(limit)))
     offset = max(0, int(offset))
 
-    conn = _connect(db, readonly=True)
+    try:
+        conn = _connect(db, readonly=True)
+    except (OSError, sqlite3.Error) as exc:
+        _LOG.warning('query_catalog_checks SQLite fallback: %s', exc)
+        return {'work': str(Path(work).resolve()), 'backend': 'disabled', 'total': 0, 'counts_by_quality': {}, 'items': []}
     try:
         counts_by_quality = dict(
             conn.execute(
@@ -1975,6 +2036,9 @@ def query_catalog_checks(
                 LIMIT ? OFFSET ?""",
             [*params, limit, offset],
         ).fetchall()
+    except (OSError, sqlite3.Error) as exc:
+        _LOG.warning('query_catalog_checks SQLite error: %s', exc)
+        return {'work': str(Path(work).resolve()), 'backend': 'disabled', 'total': 0, 'counts_by_quality': {}, 'items': []}
     finally:
         conn.close()
 
@@ -2016,7 +2080,11 @@ def query_catalog_summary(work, *, ensure_fresh: bool = True, fresh_ttl_s: float
     db = ensure_projection_fresh(work, fresh_ttl_s=fresh_ttl_s) if ensure_fresh else (catalog_db_path(work) if catalog_enabled(work) else None)
     if db is None or not db.is_file():
         return {'work': str(Path(work).resolve()), 'backend': 'disabled'}
-    conn = _connect(db, readonly=True)
+    try:
+        conn = _connect(db, readonly=True)
+    except (OSError, sqlite3.Error) as exc:
+        _LOG.warning('query_catalog_summary SQLite fallback: %s', exc)
+        return {'work': str(Path(work).resolve()), 'backend': 'disabled'}
     try:
         meta = dict(conn.execute('SELECT key, value FROM catalog_meta').fetchall())
         lib_tot = conn.execute(
@@ -2073,6 +2141,9 @@ def query_catalog_summary(work, *, ensure_fresh: bool = True, fresh_ttl_s: float
             'effective_views': int(conn.execute('SELECT COUNT(*) FROM effective_views').fetchone()[0]),
             'effective_objects': int(conn.execute('SELECT COUNT(*) FROM effective_objects').fetchone()[0]),
         }
+    except (OSError, sqlite3.Error) as exc:
+        _LOG.warning('query_catalog_summary SQLite error: %s', exc)
+        return {'work': str(Path(work).resolve()), 'backend': 'disabled'}
     finally:
         conn.close()
     return {
@@ -2136,7 +2207,11 @@ def query_catalog_check_items(
     limit = max(1, min(500, int(limit)))
     offset = max(0, int(offset))
 
-    conn = _connect(db, readonly=True)
+    try:
+        conn = _connect(db, readonly=True)
+    except (OSError, sqlite3.Error) as exc:
+        _LOG.warning('query_catalog_check_items SQLite fallback: %s', exc)
+        return {'work': str(Path(work).resolve()), 'backend': 'disabled', 'total': 0, 'by_check_id': [], 'items': []}
     try:
         scoreboard = [
             {
@@ -2171,6 +2246,9 @@ def query_catalog_check_items(
                 LIMIT ? OFFSET ?""",
             [*params, limit, offset],
         ).fetchall()
+    except (OSError, sqlite3.Error) as exc:
+        _LOG.warning('query_catalog_check_items SQLite error: %s', exc)
+        return {'work': str(Path(work).resolve()), 'backend': 'disabled', 'total': 0, 'by_check_id': [], 'items': []}
     finally:
         conn.close()
 
@@ -2254,7 +2332,11 @@ def query_catalog_object_changes(
     limit = max(1, min(500, int(limit)))
     offset = max(0, int(offset))
 
-    conn = _connect(db, readonly=True)
+    try:
+        conn = _connect(db, readonly=True)
+    except (OSError, sqlite3.Error) as exc:
+        _LOG.warning('query_catalog_object_changes SQLite fallback: %s', exc)
+        return {'work': str(Path(work).resolve()), 'backend': 'disabled', 'total': 0, 'counts_by_kind': {}, 'items': []}
     try:
         counts_by_kind = dict(
             conn.execute(
@@ -2272,6 +2354,9 @@ def query_catalog_object_changes(
                 LIMIT ? OFFSET ?""",
             [*params, limit, offset],
         ).fetchall()
+    except (OSError, sqlite3.Error) as exc:
+        _LOG.warning('query_catalog_object_changes SQLite error: %s', exc)
+        return {'work': str(Path(work).resolve()), 'backend': 'disabled', 'total': 0, 'counts_by_kind': {}, 'items': []}
     finally:
         conn.close()
 
@@ -2359,7 +2444,11 @@ def query_catalog_objects(
     limit = max(1, min(500, int(limit)))
     offset = max(0, int(offset))
 
-    conn = _connect(db, readonly=True)
+    try:
+        conn = _connect(db, readonly=True)
+    except (OSError, sqlite3.Error) as exc:
+        _LOG.warning('query_catalog_objects SQLite fallback: %s', exc)
+        return {'work': str(Path(work).resolve()), 'backend': 'disabled', 'total': 0, 'counts_by_type': {}, 'items': []}
     try:
         counts_by_type = dict(
             conn.execute(
@@ -2377,6 +2466,9 @@ def query_catalog_objects(
                 LIMIT ? OFFSET ?""",
             [*params, limit, offset],
         ).fetchall()
+    except (OSError, sqlite3.Error) as exc:
+        _LOG.warning('query_catalog_objects SQLite error: %s', exc)
+        return {'work': str(Path(work).resolve()), 'backend': 'disabled', 'total': 0, 'counts_by_type': {}, 'items': []}
     finally:
         conn.close()
 
@@ -2459,7 +2551,11 @@ def query_catalog_corners(
     limit = max(1, min(500, int(limit)))
     offset = max(0, int(offset))
 
-    conn = _connect(db, readonly=True)
+    try:
+        conn = _connect(db, readonly=True)
+    except (OSError, sqlite3.Error) as exc:
+        _LOG.warning('query_catalog_corners SQLite fallback: %s', exc)
+        return {'work': str(Path(work).resolve()), 'backend': 'disabled', 'total': 0, 'counts_by_view': {}, 'items': []}
     try:
         counts_by_view = dict(
             conn.execute(
@@ -2477,6 +2573,9 @@ def query_catalog_corners(
                 LIMIT ? OFFSET ?""",
             [*params, limit, offset],
         ).fetchall()
+    except (OSError, sqlite3.Error) as exc:
+        _LOG.warning('query_catalog_corners SQLite error: %s', exc)
+        return {'work': str(Path(work).resolve()), 'backend': 'disabled', 'total': 0, 'counts_by_view': {}, 'items': []}
     finally:
         conn.close()
 

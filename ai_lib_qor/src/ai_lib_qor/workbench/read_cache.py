@@ -24,7 +24,7 @@ def _safe_stat_sig(path: Path):
 def compute_sidebar_signature(work: Path) -> tuple:
     """Lightweight directory-only signature for the global library list (~O(V) stats instead of O(L*14))."""
     libs_root = work / 'libraries'
-    parts = [_safe_stat_sig(libs_root)]
+    parts = [_safe_stat_sig(work / 'path_sources.json'), _safe_stat_sig(libs_root)]
     if libs_root.is_dir():
         v_sigs = []
         try:
@@ -60,10 +60,11 @@ def compute_library_signature(work: Path, vendor: str, library: str) -> tuple:
         _safe_stat_sig(lp / 'view_pairing.json'),
         _safe_stat_sig(lp / 'file_index.json'),
         _safe_stat_sig(lp / '.file_index_manifest.json'),
-        _safe_stat_sig(lp / 'auto_effective_state.json'),
+        _safe_stat_sig(lp / '.auto_effective_state.json'),
         _safe_stat_sig(lp / 'log' / '.auto_effective_state.json'),
         _safe_stat_sig(lp / 'log' / 'runs.jsonl'),
         _safe_stat_sig(lp / 'log' / 'acceptance_events.jsonl'),
+        _safe_stat_sig(lp / 'log' / 'review_notes.jsonl'),
     )
 
 
@@ -123,9 +124,11 @@ def compute_work_signature(work: Path) -> tuple:
                                     _safe_stat_sig(lp / 'view_pairing.json'),
                                     _safe_stat_sig(lp / 'file_index.json'),
                                     _safe_stat_sig(lp / '.file_index_manifest.json'),
-                                    _safe_stat_sig(lp / 'auto_effective_state.json'),
+                                    _safe_stat_sig(lp / '.auto_effective_state.json'),
+                                    _safe_stat_sig(lp / 'log' / '.auto_effective_state.json'),
                                     _safe_stat_sig(lp / 'log' / 'runs.jsonl'),
                                     _safe_stat_sig(lp / 'log' / 'acceptance_events.jsonl'),
+                                    _safe_stat_sig(lp / 'log' / 'review_notes.jsonl'),
                                 ))
                     except OSError:
                         continue

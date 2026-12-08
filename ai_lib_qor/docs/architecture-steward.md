@@ -1,10 +1,12 @@
 # ai_lib_qor 项目架构与维护基线
 
-更新：2026-11-30。本文按当前本地源码和自动化测试结果整理；本工作区未识别为 Git 工作树，分支、HEAD 与未提交状态为**未知**。本文记录代码事实与工程边界，不是生产验收报告。
+更新：2026-12-07。本文按当前本地源码和自动化测试结果整理；本工作区未识别为 Git 工作树，分支、HEAD 与未提交状态为**未知**。本文记录代码事实与工程边界，不是生产验收报告。
+
+RAW 审查与 NL 正式使用的分工、L1–L3 职责和交互审查见 [项目第一性原理](architecture-first-principles.md)。
 
 ## 项目目标与核心数据链
 
-面向 Vendor、来源库与有效版本（含单物理库多业务 IP 分轨），自动或受控地推进三层数据链（L1 来源 → 业务 IP 分轨 → L2 有效版本 → L3 文件索引），按需解析可信 FileFacts，执行可插拔 QoR 检查，并为 CLI、Web 页面、只读 JSON API 与 Excel 报告提供一致的只读查询语义。系统为**文件权威驱动的模块化单体**，可选启用 Python 标准库 `sqlite3` 可重建查询投影层（见 [ADR-0002](decisions/ADR-0002-persistent-projection-choice.md)，无第三方 DB 依赖，可随时删除重建或降级回纯文件读取）。
+面向 Vendor、来源库与有效版本（含单物理库多业务 IP 分轨），自动或受控地推进三层数据链（L1 来源 → 业务 IP 分轨 → L2 有效版本 → L3 文件索引），按需解析可信 FileFacts，执行可插拔 QoR 检查，并为 CLI、Web 页面、只读 JSON API 与 Excel 报告提供一致的只读查询语义。系统为**文件权威驱动的模块化单体**，可选启用 Python 标准库 `sqlite3` 可重建查询投影层（见 [ADR-0002](decisions/ADR-0002-persistent-projection-choice.md)，无第三方 DB 依赖，可随时删除重建或降级回纯文件读取）。输入/输出契约、Python 3.11.10 红线与防漂移守卫详见 [io-and-architecture-contract.md](io-and-architecture-contract.md)。
 
 ```text
 L1 来源层（只读扫描外部目录，追加不可变归档；物理层零感知业务 IP）
@@ -35,11 +37,11 @@ QoR 检查与报告层（数据持久化与报表渲染解耦；严格限定在�
 
 | 分类 | 目录 / 文件 | 权威性 | 清理与重建策略 |
 |---|---|---|---|
-| **权威不可变历史** | `delivery/delivery_*.json`、`formal/formal_*.json`、`effective/effective_<lib>_NNN.json`、`effective/effective_<lib>__<ip>_NNN.json` | 权威业务记录 | 严禁覆写或自动删除 |
-| **业务分轨与决策配置** | `work/path_sources.json`、`work/libraries/<vendor>/<library>/ip_partition.json`（兼容旧 `work/ip_partition_<lib>.json`）、`work/libraries/<vendor>/<library>/view_pairing.json`、`work/agent_config.json`（0600、不入库） | 人工可编辑权威配置 | 增量匹配严格保留已确认 `tracks` 与 `manual`/`agent_confirmed` 配对；变更写 `log/decision_events.jsonl` 审计 |
-| **权威检查与审计** | `log/check_*_run_*.json`、`log/overall_*run_*.json`、`log/*.tsv`、`log/*.jsonl`（含 `decision_events.jsonl` 与永久 `review_notes.jsonl`）、`work/formal_observations.tsv` | 不可变结论与审计 | 严禁覆写或被缓存清理/会话淘汰删除 |
-| **状态指针** | `latest_delivery.json`、`latest_formal_*.json`、`latest_effective[__<ip>].json`、`accepted_effective[__<ip>].json`、`latest_check[__<ip>].{json,xlsx,html}`、`latest_overall[__<ip>].{xlsx,html}` | 指向权威文件与同名派生报告的相对软链接 | 计算最新与人工采纳按轨道严格分离；离线 `.html` 与 `.xlsx` 同名同目录并排落盘 |
-| **可重建派生缓存** | `file_index.json`、`.file_index_manifest.json`、`facts/fact_ca_*.json.gz`、`log/check_*_run_*.xlsx`、`log/.auto_effective_state[__<ip>].json`、`agent_sessions/*.jsonl`（默认每库保留 20 条，可配 `workbench.agent_session_retention`）、`work/.catalog/projection.sqlite`（可由 `AI_LIB_QOR_CATALOG_DB` 重定向至本地 SSD） | 派生投影/缓存/工作会话 | 可按保留策略滚动淘汰或通过 `storage-stats` / `cache-clean` 管理，不干扰业务读缓存与权威审查纪要 |
+| **权威不可变历史** | `delivery/delivery_*.json`、`formal/formal_*.json`、`effective/effective_<lib>_NNN.json`、`effective/effective_<lib>__<ip>_NNN.json`、`log/formal_check_*.json`、`work/archive/<ts>_轨道重建/`（Policy A 无损轨道重建归档） | 权威业务记录 | 严禁覆写或自动删除 |
+| **业务分轨与决策配置** | `work/path_sources.json`、`work/corner_acceptance.json`、`work/libraries/<vendor>/<library>/ip_partition.json`（兼容旧 `work/ip_partition_<lib>.json`）、`work/libraries/<vendor>/<library>/view_pairing.json`、`work/agent_config.json`（0600、不入库） | 人工可编辑权威配置 | 增量匹配严格保留已确认 `tracks` 与 `manual`/`agent_confirmed` 配对；变更写 `log/decision_events.jsonl` 审计并触发 `plugin_params_digest`/`corner_acceptance_digest`/`pvt_rc_rules_digest`/`view_pairing_digest` 失效 |
+| **权威检查与审计** | `log/check_*_<YYYYMMDD>.json`、`log/formal_check_*.json`、`log/overall_*.json`、`log/*.tsv`、`log/*.jsonl`（含 `decision_events.jsonl` 与永久 `review_notes.jsonl`）、`work/formal_observations.tsv`、`work/refresh_history.jsonl` | 不可变结论与审计 | 严禁覆写或被缓存清理/会话淘汰删除 |
+| **状态指针** | `latest_delivery.json`、`latest_formal_*.json`、`latest_effective[__<ip>].json`、`accepted_effective[__<ip>].json`、`latest_check[__<ip>].{json,xlsx,html}`、`latest_formal_check_[__<ip>__]<nl>.{json,xlsx,html}`、`latest_overall[__<ip>].{xlsx,html}` | 指向权威文件与同名派生报告的相对软链接 | 计算最新与人工采纳按轨道严格分离；离线 `.html` 与 `.xlsx` 同名同目录并排落盘 |
+| **可重建派生缓存** | `file_index.json`、`.file_index_manifest.json`、`facts/fact_ca_*.json.gz`、`log/*.{xlsx,html}`、`log/.auto_effective_state[__<ip>].json`、`log/.fingerprint_cache.json`、`work/.formal_link_cache_<nl>.json`、`work/.formal_observation_state.json`、`agent_sessions/*.jsonl`（默认每库保留 20 条，可配 `workbench.agent_session_retention`）、`work/.catalog/projection.sqlite`（v2.3 · 12 表，可由 `AI_LIB_QOR_CATALOG_DB` 重定向至本地 SSD）、`work/.jobs/` | 派生投影/缓存/工作会话 | 可按保留策略滚动淘汰或通过 `storage-stats` / `cache-clean` 管理；`clean_orphan_facts` 同时保护现役 `check_*.json`、`formal_check_*.json` 与 `work/archive/` 归档检查所引用的共享事实 |
 
 ## 模块与代码职责（路径式主线）
 

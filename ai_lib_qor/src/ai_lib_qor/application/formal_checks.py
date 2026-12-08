@@ -42,7 +42,7 @@ from .facts_pool import (
     stage_pool_blob as _stage_pool_blob,
     verify_pool_blob as _verify_pool_blob,
 )
-from .formal_health import _parse_formal_observations
+from .formal_health import _parse_formal_observations, library_formal_issues
 from .minimal_checks import _append_run, _next_dated_stem
 from .minimal_effective import _deliveries
 from .minimal_facts import _stat_key, build_facts
@@ -173,34 +173,15 @@ def _extract_snapshot_target(
 
 
 def _formal_check_semantic_signature(report: dict) -> dict:
+    from ._check_pipeline import canonical_fact_ref_key, normalize_facts_refs
     ev = report.get('facts_evidence') or {}
 
-    def _ref_key(ref):
-        if not ref:
-            return None
-        info = ev.get(str(ref))
-        if isinstance(info, dict):
-            src = info.get('source') or {}
-            return (
-                info.get('pool_file') or info.get('source_sha256') or str(ref),
-                info.get('view'),
-                src.get('version'),
-                src.get('relative_path'),
-            )
-        return str(ref)
-
-    def _norm(obj):
-        if isinstance(obj, dict):
-            return {
-                k: ([_ref_key(r) for r in v] if k == 'facts_refs' and isinstance(v, list) else _norm(v))
-                for k, v in obj.items()
-            }
-        if isinstance(obj, list):
-            return [_norm(item) for item in obj]
-        return obj
-
     files_sig = [
-        (f.get('view'), f.get('path'), f.get('version'), f.get('link_path'), f.get('status'), f.get('note'), _ref_key(f.get('facts')))
+        (
+            f.get('view'), f.get('path'), f.get('version'), f.get('link_path'),
+            f.get('status'), f.get('note'), canonical_fact_ref_key(f.get('facts'), ev),
+            f.get('not_checked_reason'),
+        )
         for f in (report.get('files') or [])
     ]
     return {
@@ -212,10 +193,10 @@ def _formal_check_semantic_signature(report: dict) -> dict:
         'baseline_snapshot_id': report.get('baseline_snapshot_id'),
         'state': report.get('state'),
         'files': files_sig,
-        'checks': _norm(report.get('checks') or []),
-        'comparisons': _norm(report.get('comparisons') or []),
-        'partial_comparisons': _norm(report.get('partial_comparisons') or []),
-        'changes': _norm(report.get('changes') or []),
+        'checks': normalize_facts_refs(report.get('checks') or [], ev),
+        'comparisons': normalize_facts_refs(report.get('comparisons') or [], ev),
+        'partial_comparisons': normalize_facts_refs(report.get('partial_comparisons') or [], ev),
+        'changes': normalize_facts_refs(report.get('changes') or [], ev),
         'summary': report.get('summary') or {},
         'formal_health': report.get('formal_health') or {},
         'tooling': report.get('tooling') or {},
@@ -230,6 +211,7 @@ def list_formal_checks(
     *,
     nl_version: str | None = None,
     business_ip: str | None = None,
+    include_tracks: bool = False,
 ) -> list[dict]:
     """List saved immutable `log/formal_check_*.json` reports for one library (newest first)."""
     from .minimal_effective import _norm_business_ip
@@ -253,9 +235,9 @@ def list_formal_checks(
             continue
         if ip is not None and doc.get('business_ip') != ip:
             continue
-        if ip is None and business_ip is None and doc.get('business_ip') is not None:
-            # Keep whole-library Formal check list cleanly separated from per-IP track runs unless requested
-            pass
+        if ip is None and business_ip is None and not include_tracks and doc.get('business_ip') is not None:
+            # Keep whole-library Formal check list strictly isolated from per-IP partial track runs
+            continue
         verdict = evaluate_check_verdict(doc)
         excel_path = p.with_suffix('.xlsx')
         rows.append({
@@ -408,12 +390,26 @@ def run_formal_check(
     baseline_snapshot_id: str | None = None,
     business_ip: str | None = None,
     plugins: list[str] | None = None,
+    reuse_raw: bool = True,
+    trust_raw_stat: bool | None = None,
     render: bool = True,
     single_renderer=None,
     progress_cb=None,
     cancel_event=None,
 ) -> dict:
-    """Run static (or optional cross-snapshot) QoR checks directly against a saved `formal/formal_*.json`."""
+    """Run static (or optional cross-snapshot) QoR checks directly against a saved `formal/formal_*.json`.
+
+    Supports 3-layer safe RAW reuse:
+    - Layer 1 (Exact-Set): inherits eligible static FACTS checks when Formal member set == RAW check set.
+    - Layer 2 (Granular): reuses single-file / pairwise checks matching exact input sha256 tuples.
+    - Layer 3 (Opt-in `trust_raw_stat`): reuses recorded sha256 when `(size, mtime_ns)` matches L1 observation
+      and cached pool blob exists (default OFF; honestly disclosed as `STAT_TRUSTED`).
+    """
+    from .formal_raw_reuse import (
+        annotate_granular_pairwise_reuse,
+        build_stat_trusted_sha256_index,
+        evaluate_raw_reuse_plan,
+    )
     from .minimal_effective import _norm_business_ip
     from .path_config import (
         effective_check_plugins,
@@ -423,8 +419,11 @@ def run_formal_check(
         library_ip_config,
         select_liberty_files,
         skip_parse_views,
+        trust_raw_stat_for_formal,
     )
     from .path_query import PathDataQuery, build_track_index_view, resolve_check_allowed_scope
+
+    eff_trust_stat = bool(trust_raw_stat_for_formal(work) if trust_raw_stat is None else trust_raw_stat)
 
     ip = _norm_business_ip(business_ip)
     check_cancel(cancel_event, f'Formal NL 检查 {vendor}/{library} 已终止')
@@ -437,7 +436,30 @@ def run_formal_check(
 
     base_doc = None
     eff_baseline_snap_id = None
-    if baseline_snapshot_id:
+    if baseline_snapshot_id in ('auto', '__prev_snapshot__'):
+        # Automatically pick the immediately preceding snapshot in the SAME NL stage (if any)
+        prev_snaps = []
+        for p in archive_files(folder, 'formal', f'formal_{eff_nl_version}_*.json'):
+            if p.is_symlink() or not p.is_file():
+                continue
+            try:
+                d = read_json_readonly(p, 'formal_path')
+            except (OSError, ValueError, TypeError):
+                continue
+            if d.get('version') != eff_nl_version:
+                continue
+            try:
+                obs_norm = utc_text(instant(d.get('observed_at', '')))
+            except (ValueError, TypeError):
+                obs_norm = str(d.get('observed_at', ''))
+            prev_snaps.append((obs_norm, p.name, p, d))
+        prev_snaps.sort(key=lambda x: (x[0], x[1]))
+        cur_idx = next((i for i, x in enumerate(prev_snaps) if x[1] == eff_snapshot_id), -1)
+        if cur_idx > 0:
+            _, prev_name, _, prev_d = prev_snaps[cur_idx - 1]
+            eff_baseline_snap_id = prev_name
+            base_doc = prev_d
+    elif baseline_snapshot_id:
         base_path, base_doc = resolve_formal_snapshot(
             folder, vendor, library, snapshot_id=baseline_snapshot_id,
         )
@@ -455,11 +477,22 @@ def run_formal_check(
 
     allowed_vers = None
     membership = None
-    if ip is not None and physical_index is not None:
-        index, track_ip_type, _ = build_track_index_view(folder, vendor, library, physical_index, ip)
-        if track_ip_type is not None:
-            eff_ip_type = track_ip_type
-        allowed_vers, membership = resolve_check_allowed_scope(work, vendor, library, index, business_ip=ip)
+    if ip is not None:
+        if physical_index is not None:
+            index, track_ip_type, _ = build_track_index_view(folder, vendor, library, physical_index, ip)
+            if track_ip_type is not None:
+                eff_ip_type = track_ip_type
+            allowed_vers, membership = resolve_check_allowed_scope(work, vendor, library, index, business_ip=ip)
+        else:
+            # Never silently fall back to whole-library scope when file_index.json is missing/stale!
+            from .ip_partition import resolve_track_membership
+            membership = resolve_track_membership(work, vendor, library, ip)
+            if membership is None:
+                raise ValueError(f'多轨业务 IP "{ip}" 缺少分轨配置 ip_partition.json，拒绝按全库文件执行分轨 Formal 检查')
+            allowed_vers = set(membership.get('versions') or membership.get('allowed_versions') or ())
+            if membership.get('ip_type') is not None:
+                eff_ip_type = membership['ip_type']
+            index = None
     else:
         index = physical_index
 
@@ -500,8 +533,9 @@ def run_formal_check(
     # Capture point-in-time L1 Formal observation health context (Boundary #3: NL_ONLY is noted, not guessed into library).
     obs_stages = _parse_formal_observations(Path(work))
     obs_stage = obs_stages.get(eff_nl_version)
-    obs_status = (obs_stage or {}).get('observation_status') or 'NO_OBSERVATION'
-    ws_unresolved_cnt = int((obs_stage or {}).get('unresolved_count', 0))
+    relevant_issues = library_formal_issues(obs_stage, vendor, library, formal_doc)
+    legacy_partial = obs_stage and obs_stage['observation_status'] == 'PARTIAL' and not obs_stage['unresolved']
+    obs_status = 'PARTIAL' if relevant_issues or legacy_partial else ('COMPLETE' if obs_stage else 'NO_OBSERVATION')
     ws_nl_only_cnt = int((obs_stage or {}).get('nl_only_count', 0))
     raw_vers_used = sorted({src['version'] for src in target.values()})
     health_notes = [f'快照包含 {len(target)} 个已归属 RAW 软链文件']
@@ -517,12 +551,12 @@ def run_formal_check(
             bits.append(f'重复别名链接 {dup_c} 处')
         health_notes.append(f'快照内部存在 {len(link_conflicts)} 处同逻辑路径多链接冲突（{"、".join(bits)}）')
     if obs_status == 'PARTIAL':
-        health_notes.append(f'最近一次 L1 盘点为 PARTIAL（全区 {ws_unresolved_cnt} 项断链或归属异常，当前快照可能滞后于现场）')
+        health_notes.append(f'L1 有 {len(relevant_issues)} 条本库相关或范围未知的待办，当前快照可能滞后于现场')
     if ws_nl_only_cnt > 0:
         health_notes.append(f'当前 NL 根目录另存在 {ws_nl_only_cnt} 项未归属 RAW 的 NL_ONLY 独立条目（未纳入本库规则检查）')
     formal_health_block = {
         'observation_status': obs_status,
-        'unresolved_count': ws_unresolved_cnt,
+        'unresolved_count': len(relevant_issues),
         'nl_only_count': ws_nl_only_cnt,
         'snapshot_file_count': len(target),
         'link_conflict_count': len(link_conflicts),
@@ -531,6 +565,8 @@ def run_formal_check(
 
     parseable = set(supported_views())
     raw_obs = read_raw_observations(folder)
+    stat_sha_index = build_stat_trusted_sha256_index(folder, vendor, library) if eff_trust_stat else {}
+    stat_trusted_files = 0
     pool_dir = storage_dir(folder, 'facts')
     pool_mem: OrderedDict = OrderedDict()
     _POOL_MEM_MAX = 16
@@ -572,13 +608,41 @@ def run_formal_check(
         d_rec = deliveries.get(source_version)
         if d_rec is None:
             raise ValueError(f'来源交付版本不存在: {source_version}')
+        nonlocal stat_trusted_files
         absolute = Path(source['path'])
-        real = observed_raw_file(d_rec['root'], path, absolute, raw_obs.get((source_version, path)))
+        obs_rec = raw_obs.get((source_version, path))
+        real = observed_raw_file(d_rec['root'], path, absolute, obs_rec)
         sig = parser_signature(view, allow_pg=True)
         before = _stat_key(real)
-        digest = _file_digest(real)
-        if _stat_key(real) != before:
-            raise ValueError('读取 RAW 文件时发生变化')
+        digest = None
+        if eff_trust_stat and obs_rec is not None:
+            obs_size, obs_mtime = obs_rec[0], obs_rec[1]
+            if (before[2], before[3]) == (obs_size, obs_mtime):
+                cand_sha = stat_sha_index.get((view, source_version, path, str(absolute)))
+                if cand_sha:
+                    c_digest = cand_sha['source_sha256']
+                    c_pool_hash = hashlib.sha256(f'{sig}|{c_digest}'.encode('utf-8')).hexdigest()[:16]
+                    c_pool_rel = f'facts/fact_ca_{view}_{c_pool_hash}.json.gz'
+                    c_pool_path = pool_dir / f'fact_ca_{view}_{c_pool_hash}.json.gz'
+                    if c_pool_path.is_file() and not c_pool_path.is_symlink():
+                        try:
+                            c_blob = _read_pool(folder, c_pool_rel)
+                            if (
+                                isinstance(c_blob, dict)
+                                and c_blob.get('source_sha256') == c_digest
+                                and c_blob.get('parser_sig') == sig
+                                and c_blob.get('view') == view
+                                and isinstance(c_blob.get('objects'), dict)
+                            ):
+                                digest = c_digest
+                                _remember_pool_mem(c_pool_rel, c_blob)
+                                stat_trusted_files += 1
+                        except (OSError, ValueError, TypeError):
+                            digest = None
+        if digest is None:
+            digest = _file_digest(real)
+            if _stat_key(real) != before:
+                raise ValueError('读取 RAW 文件时发生变化')
 
         pool_hash = hashlib.sha256(f'{sig}|{digest}'.encode('utf-8')).hexdigest()[:16]
         pool_filename = f'fact_ca_{view}_{pool_hash}.json.gz'
@@ -679,28 +743,14 @@ def run_formal_check(
         used_parser_sigs[view] = sig
         return p, data
 
-    skipped_views_list = skip_parse_views(work, vendor, library)
-    skipped_views = set(skipped_views_list)
+    from ._check_pipeline import prepare_check_file_selection
+    sel = prepare_check_file_selection(work, vendor, library, target)
+    skipped_views_list = sel['skipped_views_list']
+    skipped_views = sel['skipped_views']
     skipped_view_counts: dict[str, int] = {}
-    lib_policy = liberty_parse_filter(work, vendor, library)
-    lef_target_paths = [] if 'LEF' in skipped_views else [p for (v, p) in target if v == 'LEF']
-    lib_selection = select_liberty_files(
-        [] if 'LIBERTY' in skipped_views else [p for (v, p) in target if v == 'LIBERTY'],
-        lib_policy,
-        lef_paths=lef_target_paths,
-    )
-    selected_lib_paths = set(lib_selection['selected'])
-    lib_skip_note = None
-    if lib_selection['applied']:
-        kw_desc = f"，关键词: {', '.join(lib_selection['keywords'])}" if lib_selection['keywords'] else ''
-        lef_cov_desc = (
-            f"，覆盖 {lib_selection['lef_context_covered']}/{lib_selection['lef_context_total']} 个 LEF 目录"
-            if lib_selection.get('lef_context_total') else ''
-        )
-        lib_skip_note = (
-            f"按抽样策略跳过（liberty_parse_filter：LIBERTY 共 {lib_selection['total_liberty_files']} 份 > 阈值 "
-            f"{lib_selection['threshold']}，已抽样解析 {lib_selection['selected_count']} 份{lef_cov_desc}{kw_desc}；属预期配置）"
-        )
+    lib_selection = sel['lib_selection']
+    selected_lib_paths = sel['selected_lib_paths']
+    lib_skip_note = sel['lib_skip_note']
 
     rows = []
     target_items = sorted(target.items())
@@ -721,9 +771,11 @@ def run_formal_check(
             }
             if view in skipped_views:
                 row['note'] = f'已按 skip_parse_views 配置跳过解析（当前暂不处理 {view}）'
+                row['not_checked_reason'] = 'SKIPPED_VIEW'
                 skipped_view_counts[view] = skipped_view_counts.get(view, 0) + 1
             elif view == 'LIBERTY' and lib_selection['applied'] and path not in selected_lib_paths:
                 row['note'] = lib_skip_note
+                row['not_checked_reason'] = 'LIBERTY_SAMPLED_OUT'
             elif view in parseable:
                 try:
                     fp, fact = obtain(view, path, source)
@@ -735,6 +787,8 @@ def run_formal_check(
                     )
                 except (OSError, ValueError, KeyError, TypeError) as exc:
                     row.update(status='FAILED', note=f'{type(exc).__name__}: {exc}')
+            else:
+                row['not_checked_reason'] = 'NON_PARSEABLE'
             rows.append(row)
 
         configured_plugins = effective_check_plugins(
@@ -752,10 +806,43 @@ def run_formal_check(
         else:
             selected_plugins = all_candidates
 
+        from .path_config import config_check_policy_digests, effective_pvt_rc_custom_rules
         from .view_pairing import load_view_pairing, view_pairing_digest
         plugin_params = effective_plugin_params(work, vendor, library, ip_type=eff_ip_type)
+        policy_digests = config_check_policy_digests(work, vendor, library, ip_type=eff_ip_type)
+        pvt_rc_custom_rules = effective_pvt_rc_custom_rules(work, vendor, library)
         vp_doc = load_view_pairing(work, vendor, library)
         vp_digest = view_pairing_digest(vp_doc)
+        sampling_evidence = liberty_filter_evidence(lib_selection)
+
+        reuse_plan = (
+            evaluate_raw_reuse_plan(
+                folder,
+                vendor,
+                library,
+                business_ip=ip,
+                target=target,
+                link_conflicts=link_conflicts,
+                selected_plugins=selected_plugins,
+                skipped_views=skipped_views,
+                vp_digest=vp_digest,
+                sampling_evidence=sampling_evidence,
+                plugin_params=plugin_params,
+                evidence=evidence,
+                used_parser_sigs=used_parser_sigs,
+                plugin_params_digest=policy_digests['plugin_params_digest'],
+            )
+            if reuse_raw
+            else {
+                'mode': 'NONE',
+                'plugins_to_skip': set(),
+                'reused_checks': [],
+                'granular_index': {},
+                'source_checks': [],
+                'reused_plugins': [],
+            }
+        )
+        plugins_to_run = [p for p in selected_plugins if p not in reuse_plan['plugins_to_skip']]
         plugin_ctx = {
             'work': work,
             'vendor': vendor,
@@ -767,24 +854,59 @@ def run_formal_check(
             'baseline_revision': eff_baseline_snap_id,
             'target': target,
             'baseline': baseline_map,
+            'baseline_full': baseline_map if base_doc is not None else None,
+            'delta_info': None,
             'facts': facts,
             'obtain': obtain,
             'plugin_params': plugin_params,
+            'pvt_rc_custom_rules': pvt_rc_custom_rules,
             'view_pairing': vp_doc,
             'explicit_plugins': plugins is not None,
         }
-        out = run_path_plugins(plugin_ctx, plugins=selected_plugins)
+        out = run_path_plugins(plugin_ctx, plugins=plugins_to_run) if plugins_to_run else {
+            'checks': [],
+            'comparisons': [],
+            'partial_comparisons': [],
+            'changes': [],
+            'plugins_executed': [],
+            'plugin_versions': {},
+            'plugin_produced': {},
+        }
     except BaseException:
         _cleanup_staged()
         raise
 
-    checks = list(out['checks'])
+    checks = list(reuse_plan['reused_checks']) + list(out['checks'])
     comparisons = out['comparisons']
     partial_comparisons = out['partial_comparisons']
     changes = out['changes']
-    plugins_executed = out['plugins_executed']
-    executed_plugin_versions = out['plugin_versions']
-    plugin_produced = out.get('plugin_produced') or {}
+    plugins_executed = list(selected_plugins)
+    executed_plugin_versions = dict(out['plugin_versions'])
+    plugin_produced = dict(out.get('plugin_produced') or {})
+    for rp in reuse_plan['plugins_to_skip']:
+        executed_plugin_versions[rp] = str(PATH_CHECK_PLUGIN_META.get(rp, {}).get('version') or '1.0')
+        plugin_produced[rp] = True
+
+    raw_reuse_summary = (
+        annotate_granular_pairwise_reuse(
+            checks,
+            evidence,
+            reuse_plan['granular_index'],
+            already_reused_checks=reuse_plan['reused_checks'],
+            already_sources=reuse_plan['source_checks'],
+            already_plugins=reuse_plan['reused_plugins'],
+            initial_mode=reuse_plan['mode'],
+            used_parser_sigs=used_parser_sigs,
+        )
+        if reuse_raw
+        else {
+            'mode': 'NONE',
+            'source_checks': [],
+            'reused_check_count': 0,
+            'recomputed_check_count': len(checks),
+            'reused_plugins': [],
+        }
+    )
 
     # Surface intra-snapshot link conflicts explicitly as a MANIFEST FAIL check.
     if link_conflicts:
@@ -884,21 +1006,32 @@ def run_formal_check(
     if skipped_view_counts:
         skip_parts = '/'.join(f'{v}({c})' for v, c in sorted(skipped_view_counts.items()))
         dynamic_note = f'已按 skip_parse_views 跳过 {skip_parts} 解析（NOT_CHECKED）；{dynamic_note}'
+    if raw_reuse_summary['reused_check_count'] > 0:
+        src_txt = ', '.join(raw_reuse_summary['source_checks'][:3])
+        mode_zh = '全集等价复用' if raw_reuse_summary['mode'] == 'EXACT_SET' else '细粒度指纹复用'
+        dynamic_note += f'；RAW 结论{mode_zh} {raw_reuse_summary["reused_check_count"]} 条（源自 {src_txt}；清单类规则均按当前 NL 现算）'
+    if stat_trusted_files > 0:
+        dynamic_note += f'；已启用 trust_raw_stat_for_formal 快模式：{stat_trusted_files} 份文件按已归档 size+mtime 沿用内容指纹（未重读字节计算 sha256）'
 
     run_at = utc_text()
-    tooling_block = {
-        'parser_signatures': dict(sorted(used_parser_sigs.items())),
-        'plugins': plugins_executed,
-        'plugin_versions': dict(sorted(executed_plugin_versions.items())),
-        'plugin_coverage': plugin_coverage,
-    }
-    if skipped_views_list:
-        tooling_block['skipped_views'] = skipped_views_list
-    if vp_digest is not None:
-        tooling_block['view_pairing_digest'] = vp_digest
-    sampling_evidence = liberty_filter_evidence(lib_selection)
-    if sampling_evidence is not None:
-        tooling_block['liberty_filter'] = sampling_evidence
+    from ._check_pipeline import build_check_policy_tooling
+    tooling_block = build_check_policy_tooling(
+        work, vendor, library,
+        ip_type=eff_ip_type,
+        used_parser_sigs=used_parser_sigs,
+        plugins_executed=plugins_executed,
+        executed_plugin_versions=executed_plugin_versions,
+        plugin_coverage=plugin_coverage,
+        skipped_views_list=skipped_views_list,
+        vp_digest=vp_digest,
+        sampling_evidence=sampling_evidence,
+        policy_digests=policy_digests,
+        extra={
+            'sha256_mode': 'STAT_TRUSTED' if stat_trusted_files > 0 else 'STRICT_SHA256',
+            'stat_trusted_files': stat_trusted_files,
+            'raw_reuse': raw_reuse_summary,
+        },
+    )
 
     nl_snaps = index.get('nl_snapshots') or []
     formal_snap_ids = [s['snapshot_id'] for s in nl_snaps if s.get('snapshot_id')]
@@ -940,6 +1073,7 @@ def run_formal_check(
             'revisions': list(index.get('revisions') or []),
             'nl_observed_cutoff': formal_doc['observed_at'],
             'formal_snapshots': formal_snap_ids,
+            **({'partition_digest': membership['partition_digest']} if membership is not None and membership.get('partition_digest') else {}),
         },
         'note': dynamic_note,
     }
@@ -986,13 +1120,18 @@ def run_formal_check(
                 excel = check.with_suffix('.xlsx')
                 html = check.with_suffix('.html')
                 check_rel = str(check.relative_to(folder))
-                for _, (pool_path, staged_path) in sorted(used_pool_blobs.items()):
-                    _commit_staged_pool_blob(staged_path, pool_path)
+                from ._check_pipeline import commit_verified_pool_blobs
+                commit_verified_pool_blobs(used_pool_blobs, pool_mem)
                 update_pointer(folder, latest_json_name, check_rel)
-                if excel.is_file() and not excel.is_symlink():
+                from .path_acceptance import report_cache_is_current
+                if report_cache_is_current(folder, excel, business_ip=ip):
                     update_pointer(folder, latest_xlsx_name, str(excel.relative_to(folder)))
-                if html.is_file() and not html.is_symlink():
+                elif (folder / latest_xlsx_name).is_symlink():
+                    (folder / latest_xlsx_name).unlink()
+                if report_cache_is_current(folder, html, business_ip=ip):
                     update_pointer(folder, latest_html_name, str(html.relative_to(folder)))
+                elif (folder / latest_html_name).is_symlink():
+                    (folder / latest_html_name).unlink()
                 reused = True
             else:
                 stem, run_id = _next_dated_stem(log, base_prefix, date_str)
@@ -1002,8 +1141,8 @@ def run_formal_check(
                 excel = log / (stem + '.xlsx')
                 html = log / (stem + '.html')
                 check_rel = str(check.relative_to(folder))
-                for _, (pool_path, staged_path) in sorted(used_pool_blobs.items()):
-                    _commit_staged_pool_blob(staged_path, pool_path)
+                from ._check_pipeline import commit_verified_pool_blobs
+                commit_verified_pool_blobs(used_pool_blobs, pool_mem)
                 write_atomic(check, report, immutable=True)
                 update_pointer(folder, latest_json_name, check_rel)
                 for stale_ptr_name in (latest_xlsx_name, latest_html_name):
@@ -1030,8 +1169,12 @@ def run_formal_check(
     finally:
         _cleanup_staged()
 
+    from ._projection_events import notify_library_changed
+    notify_library_changed(work, vendor, library)
+
     if render:
-        if not (reused and excel.is_file() and not excel.is_symlink()):
+        from .path_acceptance import report_cache_is_current
+        if not (reused and report_cache_is_current(folder, excel, ip) and excel.stat().st_mtime_ns >= check.stat().st_mtime_ns):
             renderer = single_renderer or render_excel_from_formal_check
             renderer(work, vendor, library, check.name, excel)
             if excel.is_file():
@@ -1039,7 +1182,7 @@ def run_formal_check(
                     latest_json_ptr = folder / latest_json_name
                     if latest_json_ptr.is_symlink() and os.readlink(latest_json_ptr) == check_rel:
                         update_pointer(folder, latest_xlsx_name, str(excel.relative_to(folder)))
-        if not (reused and html.is_file() and not html.is_symlink()):
+        if not (reused and report_cache_is_current(folder, html, ip) and html.stat().st_mtime_ns >= check.stat().st_mtime_ns):
             render_html_from_formal_check(work, vendor, library, check.name, html)
             if html.is_file():
                 with locked(folder):
@@ -1061,9 +1204,366 @@ def run_formal_check(
         'excel': str(excel) if render else None,
         'html': str(html) if (render and html.is_file()) else None,
         'reused': reused,
+        'raw_reuse': raw_reuse_summary,
+        'sha256_mode': tooling_block['sha256_mode'],
+        'stat_trusted_files': stat_trusted_files,
         'formal_health': formal_health_block,
     }
     if ip is not None:
         ret['business_ip'] = ip
         ret['track_id'] = f'{vendor}/{library}::{ip}'
     return ret
+
+
+def _resolve_auto_baseline_snapshot(folder: Path, eff_nl_version: str, eff_snapshot_id: str) -> tuple[str | None, dict | None]:
+    """Return `(prev_snapshot_id, prev_doc)` in the same NL stage immediately preceding `eff_snapshot_id`."""
+    prev_snaps = []
+    for p in archive_files(folder, 'formal', f'formal_{eff_nl_version}_*.json'):
+        if p.is_symlink() or not p.is_file():
+            continue
+        try:
+            d = read_json_readonly(p, 'formal_path')
+        except (OSError, ValueError, TypeError):
+            continue
+        if d.get('version') != eff_nl_version:
+            continue
+        try:
+            obs_norm = utc_text(instant(d.get('observed_at', '')))
+        except (ValueError, TypeError):
+            obs_norm = str(d.get('observed_at', ''))
+        prev_snaps.append((obs_norm, p.name, d))
+    prev_snaps.sort(key=lambda x: (x[0], x[1]))
+    cur_idx = next((i for i, x in enumerate(prev_snaps) if x[1] == eff_snapshot_id), -1)
+    if cur_idx > 0:
+        return prev_snaps[cur_idx - 1][1], prev_snaps[cur_idx - 1][2]
+    return None, None
+
+
+def is_formal_snapshot_check_fresh(
+    work,
+    vendor: str,
+    library: str,
+    *,
+    nl_version: str | None = None,
+    snapshot_id: str | None = None,
+    baseline_mode: str = 'auto',
+    business_ip: str | None = None,
+    plugins: list[str] | None = None,
+    trust_raw_stat: bool | None = None,
+) -> tuple[bool, dict | None, str]:
+    """Zero-I/O freshness check: decide whether a library's latest Formal snapshot already has an up-to-date check.
+
+    Reads ONLY archived JSON metadata (`formal_*.json`, `log/formal_check_*.json`, config) —
+    performs ZERO RAW/NL file reads, ZERO sha256 hashing, and ZERO parsing.
+    """
+    from .minimal_effective import _norm_business_ip
+    from .path_config import (
+        config_check_policy_digests,
+        effective_check_plugins,
+        liberty_filter_evidence,
+        liberty_parse_filter,
+        library_ip_config,
+        select_liberty_files,
+        skip_parse_views,
+        trust_raw_stat_for_formal,
+    )
+    from .view_pairing import load_view_pairing, view_pairing_digest
+
+    work_path = Path(work)
+    ip = _norm_business_ip(business_ip)
+    folder = library_folder(work_path, vendor, library)
+    snap_path, formal_doc = resolve_formal_snapshot(
+        folder, vendor, library, nl_version=nl_version, snapshot_id=snapshot_id,
+    )
+    eff_nl_version = formal_doc['version']
+    eff_snapshot_id = snap_path.name
+
+    eff_baseline_snap_id = None
+    if baseline_mode in ('auto', '__prev_snapshot__'):
+        eff_baseline_snap_id, _ = _resolve_auto_baseline_snapshot(folder, eff_nl_version, eff_snapshot_id)
+    elif baseline_mode and baseline_mode != 'none':
+        eff_baseline_snap_id = baseline_mode
+
+    ip_cfg = library_ip_config(work_path, vendor, library)
+    eff_ip_type = ip_cfg.get('ip_type')
+    configured_plugins = effective_check_plugins(
+        work_path, vendor, library, ip_type=eff_ip_type, explicit_plugins=plugins,
+    )
+    all_candidates = [name for name, _ in resolve_path_plugins(configured_plugins)]
+    if plugins is None and eff_baseline_snap_id is None:
+        selected_plugins = [
+            name for name in all_candidates
+            if not PATH_CHECK_PLUGIN_META.get(name, {}).get('requires_baseline', False)
+        ] or all_candidates
+    else:
+        selected_plugins = all_candidates
+
+    existing = find_latest_formal_check(
+        work_path,
+        vendor,
+        library,
+        nl_version=eff_nl_version,
+        snapshot_id=eff_snapshot_id,
+        baseline_snapshot_id=eff_baseline_snap_id,
+        business_ip=ip,
+        plugins=selected_plugins,
+    )
+    if existing is None:
+        any_stage_chk = list_formal_checks(work_path, vendor, library, nl_version=eff_nl_version, business_ip=ip)
+        return False, None, ('NEW_SNAPSHOT_OR_BASELINE' if any_stage_chk else 'UNCHECKED')
+
+    chk_path = Path(existing['check_path'])
+    try:
+        doc = read_json_readonly(chk_path, 'formal_check_result_path')
+    except (OSError, ValueError, TypeError):
+        return False, None, 'CORRUPT_CHECK'
+
+    tooling = doc.get('tooling') or {}
+    expected_pvers = {
+        name: str(PATH_CHECK_PLUGIN_META.get(name, {}).get('version') or '1.0')
+        for name in selected_plugins
+    }
+    if (tooling.get('plugin_versions') or {}) != expected_pvers:
+        return False, None, 'PLUGIN_VERSION_CHANGED'
+
+    # Parser signature upgrade detection (fixes stale PASS after parser bugfix)
+    saved_psigs = tooling.get('parser_signatures') or {}
+    cur_supported = supported_views()
+    for view_k, saved_sig in saved_psigs.items():
+        if view_k in cur_supported:
+            cur_sig = parser_signature(view_k, allow_pg=True)
+            if saved_sig != cur_sig:
+                return False, None, 'PARSER_SIGNATURE_CHANGED'
+
+    expected_skip = sorted(skip_parse_views(work_path, vendor, library))
+    if sorted(tooling.get('skipped_views') or ()) != expected_skip:
+        return False, None, 'SKIP_VIEWS_CHANGED'
+
+    vp_digest = view_pairing_digest(load_view_pairing(work_path, vendor, library))
+    if tooling.get('view_pairing_digest') != vp_digest:
+        return False, None, 'VIEW_PAIRING_CHANGED'
+
+    # Check policy digests (plugin_params, corner_acceptance, pvt_rc_custom_rules)
+    policy_digests = config_check_policy_digests(work_path, vendor, library, ip_type=eff_ip_type)
+    if tooling.get('plugin_params_digest') != policy_digests['plugin_params_digest']:
+        return False, None, 'PLUGIN_PARAMS_CHANGED'
+    if tooling.get('corner_acceptance_digest') != policy_digests['corner_acceptance_digest']:
+        return False, None, 'CORNER_ACCEPTANCE_CHANGED'
+    if tooling.get('pvt_rc_rules_digest') != policy_digests['pvt_rc_rules_digest']:
+        return False, None, 'PVT_RC_RULES_CHANGED'
+
+    # Liberty sampling policy change detection (e.g., disabling sampling before tapeout!)
+    doc_files = doc.get('files') or []
+    skipped_set = set(expected_skip)
+    lef_paths = [] if 'LEF' in skipped_set else [f['path'] for f in doc_files if f.get('view') == 'LEF']
+    lib_paths = [] if 'LIBERTY' in skipped_set else [f['path'] for f in doc_files if f.get('view') == 'LIBERTY']
+    cur_lf = liberty_filter_evidence(
+        select_liberty_files(lib_paths, liberty_parse_filter(work_path, vendor, library), lef_paths=lef_paths)
+    )
+    saved_lf = tooling.get('liberty_filter')
+    if bool((cur_lf or {}).get('applied')) != bool((saved_lf or {}).get('applied')):
+        return False, None, 'LIBERTY_FILTER_CHANGED'
+    if (cur_lf or {}).get('applied') and cur_lf != saved_lf:
+        return False, None, 'LIBERTY_FILTER_CHANGED'
+
+    eff_trust_stat = trust_raw_stat_for_formal(work_path) if trust_raw_stat is None else bool(trust_raw_stat)
+    if not eff_trust_stat and tooling.get('sha256_mode') == 'STAT_TRUSTED':
+        return False, None, 'SHA256_MODE_UPGRADED_TO_STRICT'
+
+    return True, existing, 'FRESH'
+
+
+def run_formal_stage_checks(
+    work,
+    *,
+    nl_version: str | None = None,
+    baseline_mode: str = 'auto',
+    only_pending: bool = True,
+    plugins: list[str] | None = None,
+    reuse_raw: bool = True,
+    trust_raw_stat: bool | None = None,
+    render: bool = False,
+    single_renderer=None,
+    progress_cb=None,
+    cancel_event=None,
+) -> dict:
+    """Batch-run Formal NL checks across libraries in a Formal NL stage.
+
+    - `only_pending=True` (default): Zero-I/O pre-check skips libraries whose latest NL snapshot
+      already has a fresh Formal check matching current baseline/plugins/policy (0 sha256, 0 parsing!).
+    - `only_pending=False`: Forces full re-verification across every library in the stage.
+    - `baseline_mode='auto'`: compares each library's latest stage snapshot against its immediately
+      preceding snapshot in the same stage (or static check on first snapshot).
+    """
+    from ai_lib_qor.sources.source_discovery import natural_version_key
+    from .formal_health import list_library_formal_snapshots as _list_lib_snaps
+
+    work_path = Path(work)
+    libs_root = work_path / 'libraries'
+    all_stage_vers: set[str] = set(_parse_formal_observations(work_path).keys())
+    snaps_by_lib: dict[tuple[str, str], list[dict]] = {}
+    if libs_root.is_dir() and not libs_root.is_symlink():
+        for vdir in sorted(libs_root.iterdir()):
+            if not vdir.is_dir() or vdir.is_symlink():
+                continue
+            for ldir in sorted(vdir.iterdir()):
+                if not ldir.is_dir() or ldir.is_symlink():
+                    continue
+                snaps = _list_lib_snaps(work_path, vdir.name, ldir.name)
+                if snaps:
+                    snaps_by_lib[(vdir.name, ldir.name)] = snaps
+                    for s in snaps:
+                        if s.get('nl_version'):
+                            all_stage_vers.add(s['nl_version'])
+    stage_vers = sorted(all_stage_vers, key=natural_version_key)
+    if nl_version and nl_version not in stage_vers:
+        raise ValueError(f'未找到 NL 阶段 {nl_version} 的 Formal 快照')
+    if not stage_vers:
+        return {
+            'nl_version': nl_version,
+            'baseline_mode': baseline_mode,
+            'only_pending': bool(only_pending),
+            'total_libraries': 0,
+            'checked': 0,
+            'skipped_fresh': 0,
+            'succeeded': 0,
+            'failed': 0,
+            'errors': 0,
+            'results': [],
+        }
+    target_ver = nl_version or stage_vers[-1]
+
+    targets: list[tuple[str, str]] = [
+        (vname, lname)
+        for (vname, lname), snaps in sorted(snaps_by_lib.items())
+        if any(s.get('nl_version') == target_ver for s in snaps)
+    ]
+
+    results: list[dict] = []
+    pass_cnt = fail_cnt = err_cnt = skipped_fresh_cnt = checked_cnt = 0
+    eff_base = 'auto' if str(baseline_mode or 'auto').lower() in ('auto', '__prev_snapshot__') else None
+
+    pending_targets: list[tuple[str, str, str]] = []
+    for vname, lname in targets:
+        check_cancel(cancel_event, f'Formal 阶段批量体检 {target_ver} 已终止')
+        if only_pending:
+            fresh, existing, reason = is_formal_snapshot_check_fresh(
+                work_path, vname, lname,
+                nl_version=target_ver,
+                baseline_mode=baseline_mode,
+                plugins=plugins,
+                trust_raw_stat=trust_raw_stat,
+            )
+            if fresh and existing is not None:
+                skipped_fresh_cnt += 1
+                qcode = existing.get('quality_code') or ''
+                if qcode == 'FAIL':
+                    fail_cnt += 1
+                else:
+                    pass_cnt += 1
+                results.append({
+                    'vendor': vname,
+                    'library': lname,
+                    'status': 'SKIPPED_FRESH',
+                    'quality_code': qcode,
+                    'quality_text': existing.get('quality_text', ''),
+                    'snapshot_id': existing.get('snapshot_id'),
+                    'baseline_snapshot_id': existing.get('baseline_snapshot_id'),
+                    'check_name': existing.get('check_name', ''),
+                    'reused': True,
+                })
+                continue
+            pending_targets.append((vname, lname, reason))
+        else:
+            pending_targets.append((vname, lname, 'FORCED'))
+
+    total_to_run = len(pending_targets)
+    if total_to_run == 0:
+        emit_progress(
+            progress_cb,
+            'CHECK',
+            f'Formal {target_ver} 全部 {len(targets)} 个库均为最新已检快照，零 I/O 跳过',
+            completed=len(targets),
+            total=max(1, len(targets)),
+        )
+        return {
+            'nl_version': target_ver,
+            'baseline_mode': baseline_mode,
+            'only_pending': bool(only_pending),
+            'total_libraries': len(targets),
+            'checked': 0,
+            'skipped_fresh': skipped_fresh_cnt,
+            'succeeded': pass_cnt,
+            'failed': fail_cnt,
+            'errors': 0,
+            'results': results,
+        }
+
+    for idx_i, (vname, lname, _reason) in enumerate(pending_targets, 1):
+        check_cancel(cancel_event, f'Formal 阶段批量体检 {target_ver} 已终止')
+        emit_progress(
+            progress_cb,
+            'CHECK',
+            f'Formal {target_ver} {"增量" if only_pending else "全量"}体检 {vname}/{lname} ({idx_i}/{total_to_run}，已跳过 {skipped_fresh_cnt} 个未变库)',
+            completed=idx_i - 1,
+            total=total_to_run,
+        )
+        try:
+            res = run_formal_check(
+                work_path,
+                vname,
+                lname,
+                nl_version=target_ver,
+                baseline_snapshot_id=eff_base,
+                plugins=plugins,
+                reuse_raw=reuse_raw,
+                trust_raw_stat=trust_raw_stat,
+                render=render,
+                single_renderer=single_renderer,
+                cancel_event=cancel_event,
+            )
+            checked_cnt += 1
+            qcode = res.get('quality_code') or ''
+            if qcode == 'FAIL':
+                fail_cnt += 1
+            else:
+                pass_cnt += 1
+            results.append({
+                'vendor': vname,
+                'library': lname,
+                'status': 'OK',
+                'quality_code': qcode,
+                'quality_text': res.get('quality_text', ''),
+                'snapshot_id': res.get('snapshot_id'),
+                'baseline_snapshot_id': res.get('baseline_snapshot_id'),
+                'check_name': Path(res['check']).name if res.get('check') else '',
+                'reused': bool(res.get('reused')),
+            })
+        except Exception as exc:
+            err_cnt += 1
+            results.append({
+                'vendor': vname,
+                'library': lname,
+                'status': 'ERROR',
+                'error': f'{type(exc).__name__}: {exc}',
+            })
+
+    emit_progress(
+        progress_cb,
+        'CHECK',
+        f'Formal {target_ver} 体检完成：实检 {checked_cnt} · 跳过未变 {skipped_fresh_cnt} · 失败 {fail_cnt}',
+        completed=total_to_run,
+        total=total_to_run,
+    )
+    return {
+        'nl_version': target_ver,
+        'baseline_mode': baseline_mode,
+        'only_pending': bool(only_pending),
+        'total_libraries': len(targets),
+        'checked': checked_cnt,
+        'skipped_fresh': skipped_fresh_cnt,
+        'succeeded': pass_cnt,
+        'failed': fail_cnt,
+        'errors': err_cnt,
+        'results': results,
+    }

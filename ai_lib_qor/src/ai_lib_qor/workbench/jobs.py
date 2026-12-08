@@ -375,6 +375,26 @@ class JobManager:
                 self._active_procs.add(proc)
             try:
                 assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+                stderr_chunks: list[str] = []
+                stderr_limit = 65536
+                stderr_kept = 0
+
+                def _drain_stderr():
+                    nonlocal stderr_kept
+                    try:
+                        while True:
+                            chunk = proc.stderr.read(4096)
+                            if not chunk:
+                                break
+                            if stderr_kept < stderr_limit:
+                                take = chunk[: stderr_limit - stderr_kept]
+                                stderr_chunks.append(take)
+                                stderr_kept += len(take)
+                    except OSError:
+                        pass
+
+                stderr_thread = threading.Thread(target=_drain_stderr, name='ai-lib-job-stderr', daemon=True)
+                stderr_thread.start()
                 proc.stdin.write(json.dumps(payload, ensure_ascii=False, default=str))
                 proc.stdin.close()
                 result_data = None
@@ -402,7 +422,8 @@ class JobManager:
                         cancelled_msg = msg.get('error') or '任务已终止'
                     elif ev_type == 'error':
                         err_msg = msg.get('error') or '子进程执行失败'
-                stderr_txt = proc.stderr.read().strip()
+                stderr_thread.join(timeout=5.0)
+                stderr_txt = ''.join(stderr_chunks).strip()
                 rc = proc.wait()
                 if cancelled_msg is not None or cancel_event.is_set():
                     raise JobCancelledError(cancelled_msg or '任务已由用户终止')
@@ -490,7 +511,6 @@ class JobManager:
 
         def report_progress(stage: str, message: str, *, completed=None, total=None):
             stamp = _utc_now()[11:19]
-            should_persist = False
             with self._lock:
                 if record['status'] in _TERMINAL_STATES:
                     return
@@ -509,9 +529,7 @@ class JobManager:
                 now_mono = time.monotonic()
                 if now_mono - record['_last_persist'] >= 0.25:
                     record['_last_persist'] = now_mono
-                    should_persist = True
-            if should_persist:
-                self._persist_record(record)
+                    self._persist_record(record)
 
         def _runner():
             t_start = time.monotonic()
@@ -589,7 +607,21 @@ class JobManager:
                     cancel_path.unlink(missing_ok=True)
                 self._prune_disk_history()
 
-        self._get_executor().submit(_runner)
+        try:
+            self._get_executor().submit(_runner)
+        except Exception as exc:  # noqa: BLE001
+            with self._lock:
+                record['status'] = 'FAILED'
+                record['stage'] = 'FAILED'
+                record['message'] = f'任务提交失败：{exc}'
+                record['error'] = f'{type(exc).__name__}: {exc}'
+                record['finished_at'] = _utc_now()
+                record['events'].append(f"[{_utc_now()[11:19]}] 提交失败：{record['error']}")
+                self._persist_record(record)
+            self._release_scope_lease(scope_key, job_id)
+            if cancel_path is not None:
+                cancel_path.unlink(missing_ok=True)
+            raise
         return self._public(record)
 
     def cancel(self, job_id: str):

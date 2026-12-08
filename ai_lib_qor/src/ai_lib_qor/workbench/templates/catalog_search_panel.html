@@ -6,95 +6,17 @@
          data-api-corners="{{ url_for('api_catalog_corners') }}"
          data-api-rebuild="{{ url_for('api_catalog_rebuild') }}"
          data-library-url="{{ url_for('library_page') }}"
+         data-index-url="{{ url_for('index_page') }}"
          data-check-view-url="{{ url_for('check_view_page') }}"
          data-csrf="{{ csrf }}"
          {% if cur_domain != 'catalog' %}hidden{% endif %}>
-  <div class="card-head catalog-card-head catalog-top-bar">
-    <div class="catalog-card-title">
-      <p id="catalog-meta-line" class="catalog-meta-line">只读查询已保存的规则风险、Macro / Cell 跨版本变更、去重对象目录与 Corner 清单；不扫描 RAW。</p>
+  <!-- 第 1 层：搜索前置主轴 + 供应商范围 + 最新版口径 -->
+  <div class="catalog-hero-bar">
+    <div class="search-wrap catalog-search-primary">
+      <svg class="ico ico-sm search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+      <input type="search" id="cat-q" class="search-input" aria-label="跨库关键词搜索" placeholder="搜索规则 ID、库名、Macro / Cell 或 Corner（如 slow+125c）…" autocomplete="off" spellcheck="false" oninput="scheduleCatalogQuery()">
     </div>
-    <div class="toolbar-group catalog-card-actions">
-      <span id="catalog-timing-badge" class="catalog-timing-meta mono num" title="最近一次只读查询耗时" aria-live="polite">就绪</span>
-      <button type="button" id="catalog-rebuild-btn" class="secondary btn-xs" onclick="rebuildCatalogProjection(this)">
-        <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
-        重建检索索引
-      </button>
-    </div>
-  </div>
-
-  <!-- 4 个中粒度表快捷统计与切换 -->
-  <div class="catalog-kpi-bar" role="tablist" aria-label="跨库检索维度切换">
-    <button type="button" class="catalog-kpi-btn active" data-cat-tab="check-items" role="tab" aria-selected="true" onclick="switchCatalogTab('check-items', this)">
-      <span class="catalog-kpi-label">规则检查结果</span>
-      <strong class="catalog-kpi-num num" id="cat-count-check-items">—</strong>
-      <span class="catalog-kpi-sub" id="cat-sub-check-items">按检查规则汇总最新结果</span>
-    </button>
-    <button type="button" class="catalog-kpi-btn" data-cat-tab="changes" role="tab" aria-selected="false" tabindex="-1" onclick="switchCatalogTab('changes', this)">
-      <span class="catalog-kpi-label">Macro / Cell 跨版本变更</span>
-      <strong class="catalog-kpi-num num" id="cat-count-changes">—</strong>
-      <span class="catalog-kpi-sub">跨版本尺寸 / Pin / 模块变化</span>
-    </button>
-    <button type="button" class="catalog-kpi-btn" data-cat-tab="objects" role="tab" aria-selected="false" tabindex="-1" onclick="switchCatalogTab('objects', this)">
-      <span class="catalog-kpi-label">Cell / Macro 目录</span>
-      <strong class="catalog-kpi-num num" id="cat-count-objects">—</strong>
-      <span class="catalog-kpi-sub">最新 / 已签核有效版去重对象</span>
-    </button>
-    <button type="button" class="catalog-kpi-btn" data-cat-tab="corners" role="tab" aria-selected="false" tabindex="-1" onclick="switchCatalogTab('corners', this)">
-      <span class="catalog-kpi-label">Corner / View 清单</span>
-      <strong class="catalog-kpi-num num" id="cat-count-corners">—</strong>
-      <span class="catalog-kpi-sub">支持 slow+125c 组合词</span>
-    </button>
-  </div>
-
-  <!-- 禁用/状态提示条 -->
-  <div id="catalog-notice" class="alert-strip alert-strip-warn" role="status" hidden></div>
-
-  <!-- 维度动态摘要卡片 / 快捷筛选芯片 -->
-  <div id="catalog-summary-strip" class="catalog-summary-strip" aria-label="当前维度聚合摘要"></div>
-
-  <!-- 统一筛选工具条 -->
-  <div class="toolbar catalog-filter-bar">
-    <div class="toolbar-group catalog-filter-inputs">
-      <!-- 规则风险专属过滤：结论分段切换 + 规则 ID 下拉 -->
-      <input type="hidden" id="cat-result" value="">
-      <div class="seg" id="cat-result-seg" data-cat-filter="check-items" role="group" aria-label="按规则结论切换">
-        <button type="button" class="active" aria-pressed="true" data-val="" onclick="setCatalogSegFilter('result','',this)">全部</button>
-        <button type="button" aria-pressed="false" data-val="FAIL" onclick="setCatalogSegFilter('result','FAIL',this)">失败</button>
-        <button type="button" aria-pressed="false" data-val="INCONCLUSIVE" onclick="setCatalogSegFilter('result','INCONCLUSIVE',this)">无法判定</button>
-        <button type="button" aria-pressed="false" data-val="PASS" onclick="setCatalogSegFilter('result','PASS',this)">通过</button>
-      </div>
-      <select id="cat-check-id" class="ctrl-sm" data-cat-filter="check-items" aria-label="按检查规则筛选" onchange="runCatalogQuery(0)">
-        <option value="">全部检查规则</option>
-      </select>
-
-      <!-- 对象目录专属对象类型：4 项固定枚举改为分段切换 -->
-      <input type="hidden" id="cat-object-type" value="">
-      <div class="seg" id="cat-object-type-seg" data-cat-filter="objects" role="group" aria-label="按对象类型切换" hidden>
-        <button type="button" class="active" aria-pressed="true" data-val="" onclick="setCatalogSegFilter('object-type','',this)">全部类型</button>
-        <button type="button" aria-pressed="false" data-val="MACRO" onclick="setCatalogSegFilter('object-type','MACRO',this)">MACRO</button>
-        <button type="button" aria-pressed="false" data-val="CELL" onclick="setCatalogSegFilter('object-type','CELL',this)">CELL</button>
-        <button type="button" aria-pressed="false" data-val="MODULE" onclick="setCatalogSegFilter('object-type','MODULE',this)">MODULE</button>
-        <button type="button" aria-pressed="false" data-val="SUBCKT" onclick="setCatalogSegFilter('object-type','SUBCKT',this)">SUBCKT</button>
-      </div>
-
-      <!-- 变更专属类型：改为由 counts_by_kind 动态填充的枚举下拉（上方 summary-strip 同步支持卡片直点） -->
-      <select id="cat-change-kind" class="ctrl-sm" data-cat-filter="changes" aria-label="按变更类型筛选" onchange="runCatalogQuery(0)" hidden>
-        <option value="">全部变更类型</option>
-      </select>
-
-      <!-- 对象变更 / 对象目录 / Corner 共用 View 过滤 -->
-      <select id="cat-view" class="ctrl-sm" data-cat-filter="changes,objects,corners" aria-label="按 View 筛选" onchange="runCatalogQuery(0)" hidden>
-        <option value="">全部 View</option>
-        <option value="LIBERTY">LIBERTY</option>
-        <option value="LEF">LEF</option>
-        <option value="DB">DB</option>
-        <option value="VERILOG">VERILOG</option>
-        <option value="CDL">CDL</option>
-        <option value="SPICE">SPICE</option>
-        <option value="GDS">GDS</option>
-      </select>
-
-      <!-- 通用供应商筛选：<=4 个供应商显示紧凑切换芯片，>4 个使用下拉框 -->
+    <div class="toolbar-group catalog-hero-controls">
       {% if vendor_summary|length <= 4 and vendor_summary|length > 1 %}
       <input type="hidden" id="cat-vendor" value="">
       <div class="filter-chip-group" id="cat-vendor-chips" role="group" aria-label="按供应商切换">
@@ -111,26 +33,90 @@
         {% endfor %}
       </select>
       {% endif %}
-
-      <div class="search-wrap">
-        <svg class="ico ico-sm search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-        <input type="search" id="cat-q" class="search-input" placeholder="输入关键词搜索…" autocomplete="off" spellcheck="false" oninput="scheduleCatalogQuery()">
-      </div>
-
       <label class="catalog-latest-toggle">
         <input type="checkbox" id="cat-latest-only" checked onchange="runCatalogQuery(0)">
         <span>仅最新有效版</span>
       </label>
-    </div>
-    <div class="toolbar-group filter-feedback">
-      <span id="catalog-match-count" class="muted text-xs num" aria-live="polite">等待加载…</span>
+      <span id="catalog-match-count" class="muted text-xs num" aria-live="polite">加载中…</span>
       <button type="button" id="cat-reset-btn" class="ghost btn-xs" hidden onclick="resetCatalogFilters()">重置</button>
     </div>
   </div>
 
+  <!-- 4 个业务检索维度切换 -->
+  <div class="catalog-kpi-bar" role="tablist" aria-label="跨库检索维度切换">
+    <button type="button" class="catalog-kpi-btn active" data-cat-tab="check-items" role="tab" aria-selected="true" onclick="switchCatalogTab('check-items', this)">
+      <span class="catalog-kpi-label">规则检查结果</span>
+      <strong class="catalog-kpi-num num" id="cat-count-check-items">—</strong>
+      <span class="catalog-kpi-sub" id="cat-sub-check-items">跨库排查失败与风险规则</span>
+    </button>
+    <button type="button" class="catalog-kpi-btn" data-cat-tab="changes" role="tab" aria-selected="false" tabindex="-1" onclick="switchCatalogTab('changes', this)">
+      <span class="catalog-kpi-label">Macro / Cell 跨版本变更</span>
+      <strong class="catalog-kpi-num num" id="cat-count-changes">—</strong>
+      <span class="catalog-kpi-sub">跨版本尺寸 / Pin / 模块变化</span>
+    </button>
+    <button type="button" class="catalog-kpi-btn" data-cat-tab="objects" role="tab" aria-selected="false" tabindex="-1" onclick="switchCatalogTab('objects', this)">
+      <span class="catalog-kpi-label">Cell / Macro 目录</span>
+      <strong class="catalog-kpi-num num" id="cat-count-objects">—</strong>
+      <span class="catalog-kpi-sub">按对象名跨库定位归属</span>
+    </button>
+    <button type="button" class="catalog-kpi-btn" data-cat-tab="corners" role="tab" aria-selected="false" tabindex="-1" onclick="switchCatalogTab('corners', this)">
+      <span class="catalog-kpi-label">Corner / View 清单</span>
+      <strong class="catalog-kpi-num num" id="cat-count-corners">—</strong>
+      <span class="catalog-kpi-sub">RAW 有效版文件 · 支持 slow+125c</span>
+    </button>
+  </div>
+
+  <!-- 禁用/状态提示条 -->
+  <div id="catalog-notice" class="alert-strip alert-strip-warn" role="status" hidden></div>
+
+  <!-- 第 2 层：当前维度单一精筛条（无重复下拉与重复芯片） -->
+  <div class="catalog-subfilter-bar">
+    <div class="toolbar-group catalog-subfilter-controls">
+      <!-- 规则风险：结论分段切换（规则 ID 由右侧快捷风险芯片承载，不重复下拉） -->
+      <input type="hidden" id="cat-result" value="">
+      <input type="hidden" id="cat-check-id" value="">
+      <div class="seg" id="cat-result-seg" data-cat-filter="check-items" role="group" aria-label="按规则结论切换">
+        <button type="button" class="active" aria-pressed="true" data-val="" onclick="setCatalogSegFilter('result','',this)">全部</button>
+        <button type="button" aria-pressed="false" data-val="FAIL" onclick="setCatalogSegFilter('result','FAIL',this)">失败</button>
+        <button type="button" aria-pressed="false" data-val="INCONCLUSIVE" onclick="setCatalogSegFilter('result','INCONCLUSIVE',this)">无法判定</button>
+        <button type="button" aria-pressed="false" data-val="PASS" onclick="setCatalogSegFilter('result','PASS',this)">通过</button>
+      </div>
+
+      <!-- 对象目录：4 项固定枚举分段切换（带实时计数，不再重复渲染下方芯片） -->
+      <input type="hidden" id="cat-object-type" value="">
+      <div class="seg" id="cat-object-type-seg" data-cat-filter="objects" role="group" aria-label="按对象类型切换" hidden>
+        <button type="button" class="active" aria-pressed="true" data-val="" onclick="setCatalogSegFilter('object-type','',this)">全部类型</button>
+        <button type="button" aria-pressed="false" data-val="MACRO" onclick="setCatalogSegFilter('object-type','MACRO',this)">MACRO</button>
+        <button type="button" aria-pressed="false" data-val="CELL" onclick="setCatalogSegFilter('object-type','CELL',this)">CELL</button>
+        <button type="button" aria-pressed="false" data-val="MODULE" onclick="setCatalogSegFilter('object-type','MODULE',this)">MODULE</button>
+        <button type="button" aria-pressed="false" data-val="SUBCKT" onclick="setCatalogSegFilter('object-type','SUBCKT',this)">SUBCKT</button>
+      </div>
+
+      <!-- 变更专属类型下拉（单一入口，不重复渲染芯片） -->
+      <select id="cat-change-kind" class="ctrl-sm" data-cat-filter="changes" aria-label="按变更类型筛选" onchange="runCatalogQuery(0)" hidden>
+        <option value="">全部变更类型</option>
+      </select>
+
+      <!-- 对象变更 / 对象目录共用 View 下拉（Corner 页由右侧 View 快捷芯片承载） -->
+      <select id="cat-view" class="ctrl-sm" data-cat-filter="changes,objects" aria-label="按 View 筛选" onchange="runCatalogQuery(0)" hidden>
+        <option value="">全部 View</option>
+        <option value="LIBERTY">LIBERTY</option>
+        <option value="LEF">LEF</option>
+        <option value="DB">DB</option>
+        <option value="VERILOG">VERILOG</option>
+        <option value="CDL">CDL</option>
+        <option value="SPICE">SPICE</option>
+        <option value="GDS">GDS</option>
+      </select>
+    </div>
+
+    <!-- 动态快捷芯片：仅在 check-items（规则风险）与 corners（View 分布）展示，零重复 -->
+    <div id="catalog-summary-strip" class="catalog-summary-strip" aria-label="当前维度快捷筛选"></div>
+  </div>
+
   <!-- 结果表格 -->
   <div class="table-wrap catalog-table-wrap">
-    <table class="data-table catalog-table" id="catalog-result-table">
+    <table class="data-table table-dense catalog-table" id="catalog-result-table">
       <thead id="catalog-thead"></thead>
       <tbody id="catalog-tbody">
         <tr><td class="muted">正在加载跨库检索数据…</td></tr>

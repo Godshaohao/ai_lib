@@ -47,7 +47,41 @@ def _wire_default_hooks() -> None:
             ip_type=ip_type,
         )
 
+    def _catalog_sync_library(work, vendor, library, *, best_effort=True):
+        from ai_lib_qor.application.catalog_projection import sync_library_projection
+        return sync_library_projection(work, vendor, library, best_effort=best_effort)
+
+    def _catalog_invalidate_freshness(work):
+        from ai_lib_qor.application.catalog_projection import invalidate_projection_freshness_cache
+        return invalidate_projection_freshness_cache(work)
+
+    def _read_projected_activity(work, **kwargs):
+        from ai_lib_qor.application.catalog_projection import is_projection_fresh_readonly, query_catalog_activity_deliveries
+        if is_projection_fresh_readonly(work):
+            return query_catalog_activity_deliveries(work, ensure_fresh=False, **kwargs)
+        return None
+
+    def _read_projected_inventory(work, **kwargs):
+        from ai_lib_qor.application.catalog_projection import is_projection_fresh_readonly, query_catalog_json_inventory
+        if is_projection_fresh_readonly(work):
+            return query_catalog_json_inventory(work, ensure_fresh=False, **kwargs)
+        return None
+
+    def _query_refresh_status(work, *, limit):
+        from ai_lib_qor.application.path_refresh import refresh_status
+        return refresh_status(work, limit=limit)
+
+    def _query_file(work, vendor, library, view, path, *, revision=None, version=None):
+        from ai_lib_qor.application.path_query import PathDataQuery
+        return PathDataQuery(work).file(vendor, library, view, path, revision=revision, version=version)
+
     register_hook('sources.post_inventory', _legacy_post_inventory)
+    register_hook('catalog.sync_library', _catalog_sync_library)
+    register_hook('catalog.invalidate_freshness', _catalog_invalidate_freshness)
+    register_hook('catalog.read_activity', _read_projected_activity)
+    register_hook('catalog.read_inventory', _read_projected_inventory)
+    register_hook('query.refresh_status', _query_refresh_status)
+    register_hook('query.file', _query_file)
     register_hook('reporting.render_excel_from_check', _render_excel_from_check)
     register_hook('reporting.render_html_from_check', _render_html_from_check)
     register_hook('reporting.render_excel_from_formal_check', _render_excel_from_formal_check)

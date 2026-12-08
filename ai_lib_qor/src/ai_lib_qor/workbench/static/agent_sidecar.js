@@ -14,6 +14,7 @@
   };
 
   function getCsrf() {
+    if (window.AiLib && window.AiLib.csrfToken) return window.AiLib.csrfToken();
     var m = document.querySelector('meta[name="csrf-token"]');
     return m ? m.getAttribute('content') || '' : '';
   }
@@ -27,11 +28,13 @@
   }
 
   function escHtml(str) {
+    if (window.AiLib && window.AiLib.escHtml) return window.AiLib.escHtml(str);
     return String(str == null ? '' : str)
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
-      .replace(/"/g, '&quot;');
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
   }
 
   function ensureSidecarDom() {
@@ -462,17 +465,24 @@
     }
   }
 
+  function _syncSidecarExpanded(isOpen) {
+    var btn = el('agent-sidecar-toggle-btn');
+    if (btn) btn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+  }
+
   window.toggleAgentSidecar = function () {
     var panel = el('agent-sidecar');
     if (!panel) return;
     if (panel.hidden) {
       ensureSidecarDom();
       panel.hidden = false;
+      _syncSidecarExpanded(true);
       renderContextBanner();
       loadAgentStatus();
       loadSessionsList(true);
     } else {
       panel.hidden = true;
+      _syncSidecarExpanded(false);
     }
   };
 
@@ -481,6 +491,7 @@
     if (!panel) return;
     ensureSidecarDom();
     panel.hidden = false;
+    _syncSidecarExpanded(true);
     renderContextBanner();
     loadAgentStatus();
     loadSessionsList(false);
@@ -490,6 +501,7 @@
   window.closeAgentSidecar = function () {
     var panel = el('agent-sidecar');
     if (panel) panel.hidden = true;
+    _syncSidecarExpanded(false);
   };
 
   window.switchAgentTab = function (tabName) {

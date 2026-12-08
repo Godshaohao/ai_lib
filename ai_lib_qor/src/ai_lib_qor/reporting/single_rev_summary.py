@@ -143,12 +143,13 @@ def _read_effective_origin_map(work, vendor: str, library: str, business_ip: str
         with tsv.open('r', encoding='utf-8', newline='') as fh:
             reader = csv.DictReader(fh, delimiter='\t')
             for row in reader:
-                if (row.get('result') or '').upper() not in ('APPLIED', 'INITIALIZED', 'SUCCEEDED', 'OK'):
+                st_val = str(row.get('status') or row.get('result') or '').strip().upper()
+                if st_val not in ('PUBLISHED', 'PUBLISHED_INDEX_STALE', 'RECOVERED', 'APPLIED', 'INITIALIZED', 'SUCCEEDED', 'OK'):
                     continue
-                after_rev = str(row.get('after_revision') or '').strip()
+                after_rev = str(row.get('revision') or row.get('after_revision') or '').strip()
                 if not after_rev:
                     continue
-                note = str(row.get('note') or '')
+                note = str(row.get('detail') or row.get('note') or '')
                 wm: list[str] = []
                 m = _WM_RE.search(note)
                 if m:
@@ -159,8 +160,8 @@ def _read_effective_origin_map(work, vendor: str, library: str, business_ip: str
                     except ValueError:
                         pass
                 out[after_rev] = {
-                    'action': str(row.get('action') or '').upper(),
-                    'before': str(row.get('before_revision') or '').strip(),
+                    'action': str(row.get('action') or '').strip().upper(),
+                    'before': str(row.get('parent') or row.get('before_revision') or '').strip(),
                     'watermark': wm,
                     'note': note,
                 }

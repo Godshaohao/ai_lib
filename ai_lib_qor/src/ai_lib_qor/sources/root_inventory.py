@@ -1,5 +1,5 @@
 """Pure L1 inventory for RAW and Formal roots (with backward-compatible build_from_roots facade)."""
-from collections import defaultdict
+from collections import Counter, defaultdict
 import csv
 import fnmatch
 import hashlib
@@ -7,11 +7,12 @@ import json
 import os
 from pathlib import Path
 import re
+import stat as stat_mod
 import uuid
 
 from ai_lib_qor.versions.runtime import check_cancel, emit_progress
 from ai_lib_qor.versions.store import locked, read_json_readonly, write_atomic
-from .config_reader import load_work_config, raw_root_values, read_registration_times
+from .config_reader import formal_exclusion_paths, load_work_config, raw_root_values, read_registration_times
 from .layout import SAFE, archive_files, library_folder, log_file, next_filename, storage_dir
 from .minimal_delivery import directory_mtime, is_delivery_minimal, order_deliveries, version_date
 from .raw_paths import read_raw_observations, resolve_source, source_directories
@@ -240,7 +241,7 @@ def _walk_raw_version(version, roots, ignored, errors, cancel_event):
                 if real is not None and real in ancestors[here]:
                     raise ValueError(f'RAW 目录链接循环: {child}')
             except (OSError, ValueError) as exc:
-                errors.append(str(exc))
+                errors.append(f'{child}: {exc}')
                 continue
             ancestors[child] = ancestors[here] | {real if real is not None else child.resolve()}
             available.append(name)
@@ -257,13 +258,13 @@ def _walk_raw_version(version, roots, ignored, errors, cancel_event):
                 stat = real.stat()
                 yield rel, stat.st_size, stat.st_mtime_ns, str(real) if real != path else None
             except (OSError, ValueError) as exc:
-                errors.append(str(exc))
+                errors.append(f'{path}: {exc}')
 
 
 def _inventory_raw(
     raw_roots, warnings, observations, *, output, link_roots=(), scope_vendor=None, scope_library=None,
     archived, reusable, update_raw=True, ignore_patterns=None, extra_extensions=None,
-    stats=None, progress_cb=None, cancel_event=None,
+    library_settings=None, stats=None, progress_cb=None, cancel_event=None,
 ):
     records = []
     lookup = defaultdict(set)
@@ -280,6 +281,12 @@ def _inventory_raw(
     for idx, ((vendor, lib), paths) in enumerate(targets.items(), 1):
         check_cancel(cancel_event, 'L1 RAW 盘点已由用户终止')
         emit_progress(progress_cb, 'L1', f'L1 盘点 RAW {vendor}/{lib} ({idx}/{total_libs})', completed=idx - 1, total=total_libs)
+        vendor_cfg = (library_settings or {}).get(vendor, {})
+        cfg = vendor_cfg.get(lib, {}) if isinstance(vendor_cfg, dict) else {}
+        local_patterns = cfg.get('raw_ignore_patterns', []) if isinstance(cfg, dict) else []
+        if not isinstance(local_patterns, list) or any(not isinstance(pattern, str) or not pattern.strip() for pattern in local_patterns):
+            raise ValueError(f'{vendor}/{lib}: raw_ignore_patterns 必须是非空模式字符串数组')
+        ignored_files = [*(ignore_patterns or ()), *local_patterns]
         versions = defaultdict(list)
         for library in paths:
             for path in _raw_directories(sorted(library.iterdir()), allowed, warnings, ignore_patterns):
@@ -294,7 +301,9 @@ def _inventory_raw(
             check_cancel(cancel_event, 'L1 RAW 盘点已由用户终止')
             candidates = versions[name]
             if len({path.resolve() for path in candidates}) > 1:
-                warnings.append(f'{vendor}/{lib}/{name}: 多个 RAW 根存在同名版本，未登记: ' + ', '.join(map(str, candidates)))
+                detail = '多个 RAW 根存在同名版本，未登记: ' + ', '.join(map(str, candidates))
+                warnings.append(f'{vendor}/{lib}/{name}: {detail}')
+                stats.setdefault('version_failures', {})[(vendor, lib, name)] = detail
                 incomplete += 1
                 continue
             key = (vendor, lib, name)
@@ -311,14 +320,15 @@ def _inventory_raw(
             walked += 1
             errors = []
             try:
-                scanned = list(_walk_raw_version(version, allowed, ignore_patterns, errors, cancel_event))
+                scanned = list(_walk_raw_version(version, allowed, ignored_files, errors, cancel_event))
             except (OSError, ValueError) as exc:
                 errors.append(str(exc))
                 scanned = []
             if errors:
                 incomplete += 1
-                warnings.extend(errors)
-                warnings.append(f'{version}: 盘点不完整，不发布')
+                detail = errors[0] + (f'（共 {len(errors)} 个读取错误）' if len(errors) > 1 else '')
+                stats.setdefault('version_failures', {})[key] = detail
+                warnings.append(f'{version}: 盘点不完整，不发布：{detail}')
                 continue
             if not scanned:
                 continue
@@ -360,90 +370,17 @@ def _inventory_raw(
     return records, lookup
 
 
-def _inventory_formal(root, lookup, nl_version, warnings, unresolved, independent, *, raw_roots=(), scope_vendor=None, scope_library=None):
-    groups = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
-    scope_dirs = [(raw / scope_vendor / scope_library).resolve() for raw in raw_roots] if scope_library else []
-
-    def onerror(exc):
-        warnings.append('NL 目录不可读取: ' + str(exc))
-        unresolved.append({'path': str(getattr(exc, 'filename', '') or ''), 'target': None, 'resolved': None, 'reason': 'DIRECTORY_ERROR'})
-
-    for current, dirs, names in os.walk(root, followlinks=False, onerror=onerror):
-        dirs.sort()
-        names.sort()
-        for name in list(dirs):
-            p = Path(current) / name
-            if p.is_symlink():
-                rel = p.relative_to(root).as_posix()
-                dirs.remove(name)
-                target = os.readlink(p)
-                try:
-                    resolved = p.resolve(strict=True)
-                except (OSError, RuntimeError):
-                    resolved = None
-                if resolved is not None and not any(resolved.is_relative_to(raw) for raw in raw_roots):
-                    independent.append((rel, target, str(resolved), 'NL_ONLY:DIRECTORY_LINK'))
-                else:
-                    warnings.append('NL 目录链接未展开: ' + rel)
-                    unresolved.append({'path': rel, 'target': target, 'resolved': str(resolved) if resolved else None, 'reason': 'DIRECTORY_SYMLINK'})
-        for name in names:
-            path = Path(current) / name
-            rel = path.relative_to(root).as_posix()
-            if not path.is_symlink():
-                if path.is_file():
-                    independent.append((rel, '', str(path), 'NL_ONLY:FILE'))
-                continue
-            try:
-                target = os.readlink(path)
-            except OSError as exc:
-                warnings.append(f'NL 链接不可读取: {rel}: {exc}')
-                unresolved.append({'path': rel, 'target': None, 'resolved': None, 'reason': 'READLINK_ERROR'})
-                continue
-            try:
-                resolved = path.resolve(strict=True)
-                if not resolved.is_file():
-                    raise OSError('目标不是普通文件')
-            except (OSError, RuntimeError) as exc:
-                warnings.append(f'NL 链接失效: {rel}: {exc}')
-                unresolved.append({'path': rel, 'target': target, 'resolved': None, 'reason': 'UNRESOLVED'})
-                continue
-            textual = Path(os.path.normpath(path.parent / target))
-            # Direct references identify the RAW path even when multiple aliases share its target.
-            direct = {item for item in lookup.get(str(textual), ()) if item[-2] == str(textual)}
-            matches = {item for item in direct if item[-1] == str(resolved)} if direct else lookup.get(str(resolved), ())
-            if direct and not matches:
-                warnings.append(f'NL 链接指向已变化的 RAW 链接: {rel} → {resolved}')
-                unresolved.append({'path': rel, 'target': target, 'resolved': str(resolved), 'reason': 'RAW_TARGET_CHANGED'})
-                continue
-            if not direct and scope_dirs and any(textual.is_relative_to(raw) for raw in raw_roots) and not any(
-                textual.is_relative_to(raw / scope_vendor / scope_library) or textual.is_relative_to(scope)
-                for raw, scope in zip(raw_roots, scope_dirs)
-            ):
-                continue
-            if not matches and not any(resolved.is_relative_to(raw) or textual.is_relative_to(raw) for raw in raw_roots):
-                independent.append((rel, target, str(resolved), 'NL_ONLY:LINK'))
-                continue
-            if len(matches) != 1:
-                warnings.append(f'NL 来源无法唯一归属: {rel} → {resolved}')
-                unresolved.append({'path': rel, 'target': target, 'resolved': str(resolved), 'reason': 'UNMATCHED' if not matches else 'AMBIGUOUS'})
-                continue
-            (vendor, library, version, view, raw_path, _), = matches
-            link = {'path': rel, 'target': target, 'resolved': str(resolved)}
-            if raw_path != str(resolved):
-                link['raw_path'] = raw_path
-            groups[(vendor, library)][view][version].append(link)
-    at = utc_text()
-    return [
-        {
-            'version': nl_version,
-            'vendor': vendor,
-            'library': library,
-            'root': str(root),
-            'observed_at': at,
-            'views': {v: dict(sorted(versions.items())) for v, versions in sorted(views.items())},
-        }
-        for (vendor, library), views in sorted(groups.items())
-    ]
+from .formal_inventory import (  # noqa: E402, F401
+    _formal_issue_scopes,
+    _formal_link_cache_path,
+    _formal_snapshot_touches_issue,
+    _inventory_formal,
+    _load_formal_link_cache,
+    _raw_issue_sources,
+    _raw_library_scopes,
+    _unmatched_formal_reason,
+    _walk_formal_files,
+)
 
 
 def update_pointer(folder, name, target):
@@ -536,6 +473,7 @@ def inventory_sources(
     version = (nl_version or infer_nl_version(nl)) if update_formal else None
     if version and (not SAFE.fullmatch(version) or version in ('.', '..')):
         raise ValueError('NL 版本名称不安全')
+    excluded = set(formal_exclusion_paths(config.get('formal_excluded_paths', []))) if update_formal else set()
 
     cfg_ignore, cfg_ext = _load_work_inventory_options(out)
     if ignore_patterns is None:
@@ -561,6 +499,7 @@ def inventory_sources(
             update_raw=update_raw,
             ignore_patterns=ignore_patterns,
             extra_extensions=merged_ext,
+            library_settings=config.get('libraries'),
             stats=raw_stats,
             progress_cb=progress_cb,
             cancel_event=cancel_event,
@@ -571,19 +510,32 @@ def inventory_sources(
     check_cancel(cancel_event, 'L1 扫描已由用户终止')
     unresolved = []
     independent = []
+    formal_stats = {}
+    link_cache = {}
+    next_link_cache = {}
     if update_formal:
         emit_progress(progress_cb, 'L1', f'L1 盘点 Formal NL ({version})…')
+        if not verify_raw:
+            link_cache = _load_formal_link_cache(out, version, str(nl))
     formals = (
         _inventory_formal(
             nl,
             lookup,
             version,
-            warnings,
             unresolved,
             independent,
             raw_roots=raw_roots,
+            link_roots=link_roots,
+            excluded=excluded,
+            version_failures=raw_stats.get('version_failures'),
+            registered_versions=archived.keys() | {(x['vendor'], x['library'], x['version']) for x in deliveries},
             scope_vendor=vendor,
             scope_library=library,
+            link_cache=link_cache,
+            next_link_cache=next_link_cache if not (vendor and library) else None,
+            formal_stats=formal_stats,
+            cancel_event=cancel_event,
+            now_fn=utc_text,
         )
         if update_formal
         else []
@@ -598,6 +550,8 @@ def inventory_sources(
         'formal_unchanged': 0,
         'raw_versions_walked': raw_stats.get('raw_versions_walked', 0),
         'raw_versions_skipped': raw_stats.get('raw_versions_skipped', 0),
+        'formal_links_fast_verified': formal_stats.get('formal_links_fast_verified', 0),
+        'formal_links_full_resolved': formal_stats.get('formal_links_full_resolved', 0),
         'new_deliveries_by_lib': {},
         'new_formals_by_lib': {},
         'touched_libraries': [],
@@ -606,24 +560,27 @@ def inventory_sources(
     }
     if update_formal:
         status = 'PARTIAL' if unresolved else 'COMPLETE'
+        blocked_libraries, stage_blocked, problem_paths = _formal_issue_scopes(nl, unresolved, raw_roots, lookup)
+        reason_counts = dict(sorted(Counter(issue['reason'] for issue in unresolved).items()))
+        if unresolved:
+            scope_text = '归属范围未明，暂停本阶段发布' if stage_blocked else f'涉及 {len(blocked_libraries)} 个来源库'
+            warnings.append(f"Formal {version} 有 {len(unresolved)} 条待处理记录，{scope_text}。"
+                            f"例如 {unresolved[0]['path']}，详情见 Formal 来源治理或观察 TSV")
         result.update(formal_observation_status=status, formal_unresolved=unresolved,
-                      formal_independent_count=len(independent), formal_independent=independent)
-        result['source_verifications'].extend({
-            'vendor': row['vendor'],
-            'library': row['library'],
-            'source': 'FORMAL',
-            'nl_version': row['version'],
-            'status': status,
-            'at': row['observed_at'],
-        } for row in formals)
-        if vendor and not formals:
+                      formal_independent_count=len(independent), formal_independent=independent,
+                      formal_issue_counts=reason_counts)
+        without_matches = set()
+        if vendor:
+            without_matches = {(vendor, library)} if not formals else set()
+        elif blocked_libraries:
+            tracked = {key[:2] for key in archived} | {(row['vendor'], row['library']) for row in deliveries}
+            candidate_libraries = {(row['vendor'], row['library']) for row in formals}
+            without_matches = (blocked_libraries & tracked) - candidate_libraries
+        for missing_vendor, missing_library in sorted(without_matches):
+            blocked = stage_blocked or (missing_vendor, missing_library) in blocked_libraries
             result['source_verifications'].append({
-                'vendor': vendor,
-                'library': library,
-                'source': 'FORMAL',
-                'nl_version': version,
-                'status': 'PARTIAL' if unresolved else 'NO_MATCH',
-                'at': utc_text(),
+                'vendor': missing_vendor, 'library': missing_library, 'source': 'FORMAL',
+                'nl_version': version, 'status': 'PARTIAL' if blocked else 'NO_MATCH', 'at': utc_text(),
             })
         log = out / 'formal_observations.tsv'
         state_file = out / '.formal_observation_state.json'
@@ -639,6 +596,14 @@ def inventory_sources(
             json.dumps({'nl_root': str(nl), 'nl_version': version, 'matched': observed_rows}, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode('utf-8')
         ).hexdigest()
         with locked(out):
+            if not scoped_formal and not unresolved:
+                try:
+                    write_atomic(
+                        _formal_link_cache_path(out, version),
+                        {'version': '1', 'nl_root': str(nl), 'links': next_link_cache},
+                    )
+                except OSError:
+                    pass
             if log.is_symlink():
                 raise ValueError('正式来源观察日志不能为软链接')
             if state_file.is_symlink():
@@ -664,7 +629,9 @@ def inventory_sources(
                     for m_path, m_target, m_resolved, m_tag in observed_rows:
                         writer.writerow([stamp, str(nl), version, status, m_path, m_target, m_resolved, m_tag, run])
                     for item in unresolved:
-                        writer.writerow([stamp, str(nl), version, status, item['path'], item['target'] or '', item['resolved'] or '', item['reason'], run])
+                        evidence = {key: item[key] for key in ('sources', 'detail')}
+                        writer.writerow([stamp, str(nl), version, status, item['path'], item['target'] or '', item['resolved'] or '', item['reason'], run,
+                                         json.dumps(evidence, ensure_ascii=False, separators=(',', ':'))])
                 stream.flush()
                 os.fsync(stream.fileno())
             if not scoped_formal and not deduplicated:
@@ -781,8 +748,14 @@ def inventory_sources(
                     previous.append((instant(value['observed_at']), p, value))
                 previous.sort(key=lambda x: (utc_text(x[0]), x[1].name))
                 for formal in rows['formals']:
-                    if unresolved:
-                        warnings.append(f'{v}/{lib}: 正式来源观察不完整，暂不发布快照')
+                    blocked = stage_blocked or (v, lib) in blocked_libraries or (
+                        bool(problem_paths) and bool(previous) and _formal_snapshot_touches_issue(previous[-1][2], problem_paths)
+                    )
+                    result['source_verifications'].append({
+                        'vendor': v, 'library': lib, 'source': 'FORMAL', 'nl_version': version,
+                        'status': 'PARTIAL' if blocked else 'COMPLETE', 'at': formal['observed_at'],
+                    })
+                    if blocked:
                         continue
                     compare = lambda x: {k: v for k, v in x.items() if k != 'observed_at'}
                     if previous and compare(previous[-1][2]) == compare(formal):

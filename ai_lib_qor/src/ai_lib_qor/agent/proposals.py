@@ -18,7 +18,8 @@ from pathlib import Path
 import re
 from typing import Any
 
-from jinja2 import Environment, StrictUndefined, TemplateSyntaxError
+from jinja2 import StrictUndefined, TemplateSyntaxError, nodes as jinja_nodes
+from jinja2.sandbox import SandboxedEnvironment
 
 from ai_lib_qor.application.path_config import (
     get_library_config_view,
@@ -33,7 +34,7 @@ from ai_lib_qor.application.view_pairing import (
 )
 from ai_lib_qor.sources.layout import library_folder, storage_dir
 from ai_lib_qor.sources.timestamps import utc_text
-from ai_lib_qor.versions.store import validate
+from ai_lib_qor.versions.store import locked, validate
 
 ALLOWED_LIBRARY_CONFIG_KEYS = frozenset({
     'check_plugins',
@@ -45,7 +46,7 @@ ALLOWED_LIBRARY_CONFIG_KEYS = frozenset({
 
 _SAFE_SKILL_ID_RE = re.compile(r'^[a-z0-9][a-z0-9_-]{1,48}\Z')
 _SAFE_TEMPLATE_NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z')
-_WORKSPACE_SCOPED_KINDS = frozenset({'workspace_skill', 'script_template'})
+_WORKSPACE_SCOPED_KINDS = frozenset({'workspace_skill', 'script_template', 'corner_acceptance'})
 
 
 class ProposalConflictError(ValueError):
@@ -119,7 +120,13 @@ def _target_fingerprint(
         return view_pairing_fingerprint(work, vendor, library)
     if target_kind == 'library_config':
         cfg_view = get_library_config_view(work, vendor, library)
-        subset = {k: cfg_view.get(k) for k in sorted(ALLOWED_LIBRARY_CONFIG_KEYS)}
+        eff_map = cfg_view.get('effective') if isinstance(cfg_view.get('effective'), dict) else {}
+        ov_map = cfg_view.get('overrides') if isinstance(cfg_view.get('overrides'), dict) else {}
+        subset = {
+            'ip_type': cfg_view.get('ip_type'),
+            'effective': {k: eff_map.get(k) for k in sorted(ALLOWED_LIBRARY_CONFIG_KEYS) if k != 'ip_type'},
+            'overrides': {k: ov_map.get(k) for k in sorted(ALLOWED_LIBRARY_CONFIG_KEYS) if k != 'ip_type'},
+        }
         return _stable_hash(subset)
     if target_kind == 'corner_acceptance':
         return _stable_hash(load_corner_table_config(work))
@@ -141,12 +148,6 @@ def _target_fingerprint(
 
 def _audit_log_file(work: Path, target_kind: str, vendor: str, library: str) -> Path:
     if target_kind in _WORKSPACE_SCOPED_KINDS:
-        try:
-            folder = library_folder(work, vendor, library)
-            if folder.is_dir():
-                return storage_dir(folder, 'log') / 'decision_events.jsonl'
-        except ValueError:
-            pass
         return work / 'decision_events.jsonl'
     folder = library_folder(work, vendor, library)
     return storage_dir(folder, 'log') / 'decision_events.jsonl'
@@ -176,14 +177,24 @@ def _append_proposal_event(log_file: Path, event: dict[str, Any]) -> None:
 
 
 def _write_text_atomic(path: Path, content: str) -> None:
+    import tempfile
     if path.is_symlink():
         raise ValueError(f'目标文件不能为符号链接: {path.name}')
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + '.tmp')
-    if tmp.is_symlink():
-        raise ValueError('临时文件路径不能为符号链接')
-    tmp.write_text(content, encoding='utf-8')
-    os.replace(tmp, path)
+    fd, tmp_name = tempfile.mkstemp(prefix=f'.{path.name}.', suffix='.tmp', dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as fh:
+            fh.write(content)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_path, path)
+    except BaseException:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 def _validate_operations(work: Path, proposal: dict[str, Any]) -> list[dict[str, Any]]:
@@ -279,7 +290,7 @@ def _validate_operations(work: Path, proposal: dict[str, Any]) -> list[dict[str,
         return diffs
 
     if target_kind == 'script_template':
-        env = Environment(undefined=StrictUndefined)
+        env = SandboxedEnvironment(undefined=StrictUndefined)
         for idx, op in enumerate(ops):
             act = str(op.get('op') or '').strip().lower()
             if act != 'upsert_template':
@@ -289,9 +300,14 @@ def _validate_operations(work: Path, proposal: dict[str, Any]) -> list[dict[str,
             if not content.strip():
                 raise ValueError(f'operations[{idx}] content 不能为空')
             try:
-                env.parse(content)
+                parsed = env.parse(content)
             except TemplateSyntaxError as exc:
                 raise ValueError(f'operations[{idx}] Jinja2 模板语法错误（第 {exc.lineno} 行）: {exc.message}') from exc
+            for node in parsed.find_all((jinja_nodes.Include, jinja_nodes.Extends, jinja_nodes.Import, jinja_nodes.FromImport)):
+                raise ValueError(f'operations[{idx}] 安全限制：EDA 脚本模板禁止使用 {type(node).__name__} 外部引用指令')
+            for attr_node in parsed.find_all(jinja_nodes.Getattr):
+                if str(getattr(attr_node, 'attr', '') or '').startswith('_'):
+                    raise ValueError(f'operations[{idx}] 安全限制：EDA 脚本模板禁止访问私有/魔术属性 {attr_node.attr}')
             target_path = _workspace_template_path(work, tname)
             old_text = target_path.read_text(encoding='utf-8') if target_path.is_file() else ''
             diffs.append({
@@ -362,7 +378,21 @@ def apply_proposal(
     if not confirmed:
         raise ValueError('L2 安全护栏拦截：必须经人工确认（confirmed=True）后才可落盘执行提案')
 
-    preview = preview_proposal(work, proposal_doc)
+    work_path = Path(work).resolve()
+    # Lock order invariant: '.agent_proposals' < '.catalog' < 'libraries' < parent(work_path)
+    lock_dir = work_path / '.agent_proposals'
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    with locked(lock_dir):
+        return _apply_proposal_locked(work_path, proposal_doc, actor=actor)
+
+
+def _apply_proposal_locked(
+    work_path: Path,
+    proposal_doc: dict[str, Any],
+    *,
+    actor: str = 'web_user',
+) -> dict[str, Any]:
+    preview = preview_proposal(work_path, proposal_doc)
     if preview['already_applied']:
         return {
             'status': 'ALREADY_APPLIED',
@@ -376,7 +406,6 @@ def apply_proposal(
             f'目标配置指纹已变化（期望 {preview["expected_fingerprint"]}，当前 {preview["live_fingerprint"]}），请刷新后再试'
         )
 
-    work_path = Path(work)
     vendor = proposal_doc['vendor']
     library = proposal_doc['library']
     target_kind = proposal_doc['target_kind']
@@ -413,7 +442,15 @@ def apply_proposal(
         update_library_config(work_path, vendor, library, updates)
         applied_results.append({'updated_keys': sorted(updates.keys())})
     elif target_kind == 'corner_acceptance':
-        table = load_corner_table_config(work_path)
+        from copy import deepcopy
+        cfg_wrap = load_corner_table_config(work_path)
+        raw_table = cfg_wrap.get('table') if isinstance(cfg_wrap, dict) and isinstance(cfg_wrap.get('table'), dict) else None
+        table = deepcopy(raw_table) if raw_table is not None else {
+            'schema_version': 'corner_acceptance.v1',
+            'groups': {},
+            'ip_groups': {},
+        }
+        table.setdefault('schema_version', 'corner_acceptance.v1')
         for op in proposal_doc['operations']:
             if op['op'] == 'upsert_group':
                 gname = str(op.get('key') or op.get('group') or '').strip()

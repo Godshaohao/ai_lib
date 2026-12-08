@@ -69,7 +69,11 @@ _CR_SUM_KEYS = frozenset({
 })
 _CR_PCOMP_REQ = frozenset({'view', 'path', 'baseline_version', 'version', 'coverage', 'differences', 'facts_refs', 'note'})
 _CR_PCOMP_ALL = _CR_PCOMP_REQ | frozenset({'baseline_path'})
-_CR_TOOLING_ALL = frozenset({'parser_signatures', 'plugins', 'plugin_versions', 'plugin_coverage', 'liberty_filter', 'skipped_views', 'view_pairing_digest'})
+_CR_TOOLING_ALL = frozenset({
+    'parser_signatures', 'plugins', 'plugin_versions', 'plugin_coverage',
+    'liberty_filter', 'skipped_views', 'view_pairing_digest',
+    'plugin_params_digest', 'corner_acceptance_digest', 'pvt_rc_rules_digest',
+})
 _CR_PCOV = frozenset({'EXECUTED', 'NOT_EXECUTED', 'NOT_APPLICABLE'})
 _CR_LF_REQ = frozenset({'applied', 'total_liberty_files', 'selected_count', 'skipped_count'})
 _CR_LF_ALL = _CR_LF_REQ | frozenset({'threshold', 'keywords', 'exclude_keywords', 'max_selected', 'fallback', 'fallback_used', 'lef_context_covered', 'lef_context_total'})
@@ -395,6 +399,12 @@ def fast_validate_check_result_path(data) -> bool:
         if 'skipped_views' in tl and not _list_of_ne_str(tl['skipped_views']):
             return False
         if 'view_pairing_digest' in tl and not _opt_str(tl['view_pairing_digest']):
+            return False
+        if 'plugin_params_digest' in tl and not _opt_str(tl['plugin_params_digest']):
+            return False
+        if 'corner_acceptance_digest' in tl and not _opt_str(tl['corner_acceptance_digest']):
+            return False
+        if 'pvt_rc_rules_digest' in tl and not _opt_str(tl['pvt_rc_rules_digest']):
             return False
         if 'liberty_filter' in tl:
             lf = tl['liberty_filter']

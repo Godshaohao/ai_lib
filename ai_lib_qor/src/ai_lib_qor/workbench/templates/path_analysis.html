@@ -9,6 +9,13 @@
 {% set return_tab = 'formal' if (mode == 'formal_check' or (check_name and check_name.startswith('formal_check_'))) else ('checks-overall' if mode == 'overall' else ('checks' if return_revision else none)) %}
 {% set report_return_url = url_for('library_page',vendor=vendor,library=library,ip=report_ip,revision=return_revision,baseline=return_baseline,_anchor=return_tab) %}
 {% block breadcrumbs %}
+  {% if mode == 'formal_check' %}
+  <a href="{{ url_for('formal_portal_page', nl_version=data.nl_version) }}">正式库 (NL) 门户</a>
+  <span class="crumb-sep" aria-hidden="true">/</span>
+  <a href="{{ url_for('formal_library_page', vendor=vendor, library=library, nl_version=data.nl_version, snapshot=data.snapshot_id) }}" translate="no">{{ vendor }} · {{ library }}</a>
+  <span class="crumb-sep" aria-hidden="true">/</span>
+  <span class="crumb-curr"><span translate="no">{{ data.nl_version }}</span> Formal (NL) 检查</span>
+  {% else %}
   <a href="{{ url_for('overview') }}">工作台总览</a>
   <span class="crumb-sep" aria-hidden="true">/</span>
   <a href="{{ report_return_url }}" translate="no">{{ vendor }} · {{ library }}{% if report_ip %} / {{ report_ip }}{% endif %}</a>
@@ -17,7 +24,8 @@
   <a href="{{ url_for('formal_check_view_page',vendor=vendor,library=library,name=check_name,_anchor='formal-check-rules') if check_name.startswith('formal_check_') else url_for('check_view_page',vendor=vendor,library=library,name=check_name,_anchor='check-rules') }}">{{ 'Formal (NL) 检查' if check_name.startswith('formal_check_') else '检查报告' }}</a>
   {% endif %}
   <span class="crumb-sep" aria-hidden="true">/</span>
-  <span class="crumb-curr">{% if mode=='check' %}<span translate="no">{{ data.source_version or data.report.revision }}</span> 检查报告{% elif mode=='formal_check' %}<span translate="no">{{ data.nl_version }}</span> Formal (NL) 检查{% elif mode=='overall' %}多版本质量汇总{% elif mode=='facts' %}解析明细{% else %}双版本差异{% endif %}</span>
+  <span class="crumb-curr">{% if mode=='check' %}<span translate="no">{{ data.source_version or data.report.revision }}</span> 检查报告{% elif mode=='overall' %}多版本质量汇总{% elif mode=='facts' %}解析明细{% else %}双版本差异{% endif %}</span>
+  {% endif %}
 {% endblock %}
 {% block content %}
 {% if mode == 'check' %}
@@ -697,7 +705,7 @@
 {% elif mode == 'formal_check' %}
   {% set _fh = data.formal_health %}
   {% set _fca = data.formal_alignment %}
-  {% set _obs_labels = {'COMPLETE': '扫描完整（无断链）', 'PARTIAL': '部分断链', 'NO_OBSERVATION': '暂无观察'} %}
+  {% set _obs_labels = {'COMPLETE': '观察完整', 'PARTIAL': '有来源待办', 'NO_OBSERVATION': '暂无观察'} %}
   {% set _fh_clean = (_fh.observation_status == 'COMPLETE' and not _fh.unresolved_count|default(0) and not _fh.nl_only_count|default(0) and not _fh.link_conflict_count|default(0)) %}
   <div class="page-head page-head-compact page-head-tight">
     <div class="page-title-group">
@@ -710,17 +718,18 @@
         <span class="tag {{ data.quality.cls }}"><span class="dot" aria-hidden="true"></span>{{ data.quality.text|web_quality_label }}</span>
       </div>
       <div class="header-meta-strip">
-        <span class="policy-meta-text" title="独立静态检查，不参与版本签核 · UTC: {{ data.report.run_at }}">快照 <span class="mono" translate="no">{{ data.snapshot_id }}</span> · <span class="num js-local-ts" data-utc-iso="{{ data.report.run_at }}" data-fmt="short" translate="no">{{ data.report.run_at[:16].replace('T',' ') }}</span></span>
+        <span class="policy-meta-text" title="独立正式库体检，不参与 RAW 版本签核 · UTC: {{ data.report.run_at }}"><strong translate="no">{{ vendor }} / {{ library }}</strong> · 快照 <span class="mono" translate="no">{{ data.snapshot_id }}</span> · <span class="num js-local-ts" data-utc-iso="{{ data.report.run_at }}" data-fmt="short" translate="no">{{ data.report.run_at[:16].replace('T',' ') }}</span></span>
         {% if _fca and _fca.status not in ('NO_FORMAL', 'NO_EFFECTIVE') %}
         <a class="chip" href="#formal-check-alignment" title="{{ _fca.status_text }}">{{ '有效版已对齐 ↓' if _fca.status == 'ALIGNED' else '有效版有差异 ↓' }}</a>
         {% endif %}
       </div>
     </div>
     <div class="toolbar-group">
-      <a class="btn secondary btn-sm" href="{{ report_return_url }}">
+      <a class="btn secondary btn-sm" href="{{ url_for('formal_library_page', vendor=vendor, library=library, nl_version=data.nl_version, snapshot=data.snapshot_id) }}">
         <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
-        返回 Formal (NL) 对账
+        返回正式库 (NL) 管理
       </a>
+      <a class="btn ghost btn-sm" href="{{ report_return_url }}" title="返回该库 RAW 审查页的 Formal 对账标签">RAW 对账</a>
       <details class="action-menu">
         <summary class="btn secondary btn-sm">导出报告 ▾</summary>
         <div class="action-menu-pop">
@@ -732,20 +741,37 @@
     </div>
   </div>
 
+  {% if data.formal_narrative_zh %}
+  {% set _fn_tone = 'fail' if data.quality.code == 'FAIL' else ('ok' if data.quality.code == 'SCOPE_PASS' else 'warn') %}
+  <div class="formal-narrative-box tone-{{ _fn_tone }}" id="sec-formal-narrative">
+    <div style="flex:1;min-width:0">
+      <p class="formal-narrative-text">{{ data.formal_narrative_zh }}</p>
+    </div>
+    <button type="button" class="btn secondary btn-xs"
+            data-brief="{{ data.copyable_brief|e }}"
+            onclick="window.aiLibCopy(this.getAttribute('data-brief'), this, '已复制正式库体检简报')">复制简报</button>
+  </div>
+  {% endif %}
+
   <!-- Formal NL 吸顶章节快捷目录条 -->
   {% set _fc_has_macro = (data.macro_hint and (data.macro_hint.lef_parsed or data.macro_hint.lib_parsed)) %}
   <nav class="sec-jump-bar" aria-label="Formal 报告章节快捷跳转" data-sec-jump-bar>
     <a class="sec-jump-link is-active" href="#sec-formal-overview"><span class="sec-jump-num">01</span>概览与健康</a>
-    <a class="sec-jump-link" href="#formal-check-rules"><span class="sec-jump-num">02</span>静态规则{% if data.report.summary.failed_checks %}<span class="sec-jump-badge is-bad">{{ data.report.summary.failed_checks }}</span>{% endif %}</a>
+    {% if data.baseline_snapshot_id %}<a class="sec-jump-link" href="#sec-formal-diff"><span class="sec-jump-num">01B</span>跨快照变更<span class="sec-jump-badge">{{ data.changes|length }}</span></a>{% endif %}
+    <a class="sec-jump-link" href="#formal-check-rules"><span class="sec-jump-num">02</span>规则检查{% if data.report.summary.failed_checks %}<span class="sec-jump-badge is-bad">{{ data.report.summary.failed_checks }}</span>{% endif %}</a>
     {% if _fc_has_macro %}<a class="sec-jump-link" href="#sec-formal-macros"><span class="sec-jump-num">03</span>Macro 速览</a>{% endif %}
     <a class="sec-jump-link" href="#sec-formal-files"><span class="sec-jump-num">04</span>快照成员<span class="sec-jump-badge">{{ data.file_rows|length }}</span></a>
-    {% if _fca and _fca.status not in ('NO_FORMAL', 'NO_EFFECTIVE') %}<a class="sec-jump-link" href="#formal-check-alignment"><span class="sec-jump-num">05</span>有效版对齐</a>{% endif %}
+    {% if _fca and _fca.status not in ('NO_FORMAL', 'NO_EFFECTIVE') %}<a class="sec-jump-link" href="#formal-check-alignment"><span class="sec-jump-num">05</span>合成有效版对齐</a>{% endif %}
   </nav>
 
   <!-- 第 1 层：Formal (NL) 结论 KPI -->
+  {% set _fpc = data.parse_coverage or {} %}
+  {% set _f_act = _fpc.active_parseable if _fpc.active_parseable is defined else (data.file_rows|length) %}
+  {% set _f_par = _fpc.parsed if _fpc.parsed is defined else data.parse_counts.get('PARSED',0) %}
+  {% set _f_excl = _fpc.excluded_total if _fpc.excluded_total is defined else data.parse_counts.get('NOT_CHECKED',0) %}
   <div id="sec-formal-overview" class="kpi-strip kpi-strip-compact scroll-anchor {{ 'kpi-strip-2' if _fh_clean else '' }}" aria-label="Formal (NL) 检查摘要指标">
     <div class="kpi-cell {{ 'fail' if data.report.summary.failed_checks > 0 else ('warn' if data.report.summary.inconclusive_checks > 0 else ('ok' if data.quality.code == 'SCOPE_PASS' else '')) }}">
-      <div class="kpi-head"><span class="kpi-label">静态规则统计</span></div>
+      <div class="kpi-head"><span class="kpi-label">{{ '规则检查统计（含跨快照 Diff）' if data.baseline_snapshot_id else '静态规则统计' }}</span></div>
       <div class="kpi-val">
         {{ data.report.summary.failed_checks }}<span class="kpi-denom">失败</span>
         <span class="kpi-denom">·</span>
@@ -753,16 +779,16 @@
       </div>
       <div class="kpi-sub">共 {{ data.checks|length }} 条{% if _fh_clean %} · 软链观察完整、0 链冲突{% endif %}</div>
     </div>
-    <div class="kpi-cell {{ 'fail' if data.parse_counts.get('FAILED',0) > 0 else ('warn' if data.parse_counts.get('NOT_CHECKED',0) > 0 else '') }}">
-      <div class="kpi-head"><span class="kpi-label">快照文件解析覆盖</span></div>
-      <div class="kpi-val">{{ data.parse_counts.get('PARSED',0) }}<span class="kpi-denom">/ {{ data.file_rows|length }}</span></div>
-      <div class="kpi-sub">{% if data.parse_counts.get('NOT_CHECKED',0) or data.parse_counts.get('FAILED',0) %}未解析 {{ data.parse_counts.get('NOT_CHECKED',0) }} · 失败 {{ data.parse_counts.get('FAILED',0) }}{% else %}全部已解析{% endif %}</div>
+    <div class="kpi-cell {{ 'fail' if data.parse_counts.get('FAILED',0) > 0 else ('ok' if _f_act > 0 and _f_par == _f_act else '') }}">
+      <div class="kpi-head"><span class="kpi-label">应解析视图覆盖</span></div>
+      <div class="kpi-val">{{ _f_par }}<span class="kpi-denom">/ {{ _f_act }}</span></div>
+      <div class="kpi-sub">失败 {{ data.parse_counts.get('FAILED',0) }} · {{ _f_excl }} 份非解析/跳过（总 {{ data.file_rows|length }} 份）</div>
     </div>
     {% if not _fh_clean %}
     <div class="kpi-cell {{ 'fail' if _fh.observation_status == 'PARTIAL' else '' }}">
       <div class="kpi-head"><span class="kpi-label">软链观察完整度</span></div>
       <div class="kpi-val" title="{{ _fh.observation_status or 'NO_OBSERVATION' }}">{{ _obs_labels.get(_fh.observation_status or 'NO_OBSERVATION', _fh.observation_status or '暂无观察') }}</div>
-      <div class="kpi-sub">断链异常 {{ _fh.unresolved_count|default(0) }} · 仅 Formal 存在 {{ _fh.nl_only_count|default(0) }}</div>
+      <div class="kpi-sub">来源待办 {{ _fh.unresolved_count|default(0) }} · 外部/独立 {{ _fh.nl_only_count|default(0) }}</div>
     </div>
     <div class="kpi-cell {{ 'fail' if _fh.link_conflict_count|default(0) > 0 else '' }}">
       <div class="kpi-head"><span class="kpi-label">快照内多链冲突</span></div>
@@ -771,6 +797,61 @@
     </div>
     {% endif %}
   </div>
+
+  {% if data.baseline_snapshot_id %}
+  {% set _sd = data.snapshot_delta %}
+  <section class="card scroll-anchor" id="sec-formal-diff" style="margin-bottom:14px" aria-label="Formal NL 跨快照变更明细">
+    <div class="card-head">
+      <div>
+        <h2><span class="sec-idx">01B</span>跨快照增量变更（对比 <span class="mono" translate="no">{{ data.baseline_snapshot_id }}</span>）</h2>
+        {% if _sd and _sd.counts %}
+        <p class="muted text-xs" style="margin:2px 0 0">文件级变化：新合入 <strong>{{ _sd.counts.added }}</strong> · 版本更新 <strong>{{ _sd.counts.updated }}</strong> · 移除 <strong>{{ _sd.counts.removed }}</strong> · 沿用 {{ _sd.counts.unchanged }} ｜ 对象级变更 <strong>{{ data.changes|length }}</strong> 项</p>
+        {% endif %}
+      </div>
+    </div>
+    {% if data.changes %}
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead><tr><th style="width:90px">View</th><th>对象 / 文件</th><th style="width:140px">变更属性</th><th>旧值 → 新值</th></tr></thead>
+        <tbody>
+          {% for ch in data.changes[:60] %}
+          <tr>
+            <td><span class="chip chip-xs">{{ ch.view }}</span></td>
+            <td class="mono text-xs" translate="no"><strong>{{ ch.object_name or ch.path }}</strong><div class="muted">{{ ch.path }}</div></td>
+            <td class="text-xs">{{ ch.attribute }}</td>
+            <td class="mono text-xs" translate="no">{{ ch.old_value if ch.old_value is not none else '—' }} → {{ ch.new_value if ch.new_value is not none else '—' }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="card-body muted text-xs">较基线快照未检出已解析视图的对象级实质变更。</div>
+    {% endif %}
+  </section>
+  {% endif %}
+
+  {% set _ftool = data.report.tooling or {} %}
+  {% set _frr = _ftool.raw_reuse if _ftool.raw_reuse is defined else none %}
+  {% set _fsha_fast = (_ftool.sha256_mode == 'STAT_TRUSTED') %}
+  {% if (_frr and _frr.reused_check_count|default(0) > 0) or _fsha_fast %}
+  <div class="boundary-strip" role="status">
+    <div>
+      {% if _frr and _frr.reused_check_count|default(0) > 0 %}
+      <strong>RAW 检查复用溯源（{{ '全集等价直出' if _frr.mode == 'EXACT_SET' else '细粒度指纹复用' }}）：</strong>
+      <span>已复用 {{ _frr.reused_check_count }} 条规则结论（另现算 {{ _frr.recomputed_check_count }} 条，清单类规则始终按当前 NL 现算），来源：
+        {% for sc in _frr.source_checks %}
+        <a class="mono" href="{{ url_for('check_view_page', vendor=vendor, library=library, name=sc) }}" translate="no">{{ sc }}</a>{% if not loop.last %}、{% endif %}
+        {% endfor %}
+      </span>
+      {% endif %}
+      {% if _fsha_fast %}
+      {% if _frr and _frr.reused_check_count|default(0) > 0 %} · {% endif %}
+      <strong>指纹核验模式：</strong><span>STAT_TRUSTED（{{ _ftool.stat_trusted_files|default(0) }} 份文件按已归档 size+mtime 沿用内容指纹，未重读字节计算 sha256）</span>
+      {% endif %}
+    </div>
+  </div>
+  {% endif %}
 
   {% if _fh.observation_status == 'PARTIAL' or _fh.nl_only_count|default(0) > 0 %}
   <div class="boundary-strip" role="status">

@@ -15,17 +15,18 @@ from typing import Any
 from ai_lib_qor.sources.layout import library_folder, storage_dir
 from ai_lib_qor.sources.timestamps import utc_text
 from ai_lib_qor.versions.store import locked, read_json_readonly, validate, write_atomic
+from ._archive_readers import (
+    VIEW_PAIRING_SCHEMA_VERSION,
+    load_view_pairing,
+    view_pairing_digest,
+    view_pairing_path,
+)
 
-VIEW_PAIRING_SCHEMA_VERSION = 'view_pairing.v1'
 _PROTECTED_SOURCES = frozenset({'manual', 'agent_confirmed'})
 
 
 class ViewPairingConflictError(ValueError):
     """Raised when optimistic-lock `expected_fingerprint` does not match current `view_pairing.json`."""
-
-
-def view_pairing_path(work: str | Path, vendor: str, library: str) -> Path:
-    return library_folder(Path(work), vendor, library) / 'view_pairing.json'
 
 
 def empty_view_pairing(vendor: str, library: str) -> dict[str, Any]:
@@ -69,59 +70,6 @@ def _validate_logical_rules(doc: dict[str, Any]) -> None:
         _check_selector_no_abs_path(row['lef'], f'ignored_pairs[{pid}].lef')
 
 
-def load_view_pairing(work: str | Path, vendor: str, library: str) -> dict[str, Any] | None:
-    """Load and validate `work/libraries/<vendor>/<library>/view_pairing.json`, or return None if absent."""
-    p = view_pairing_path(work, vendor, library)
-    if p.is_symlink():
-        raise ValueError('view_pairing.json 不能为符号链接')
-    if not p.is_file():
-        return None
-    doc = read_json_readonly(p, 'view_pairing')
-    if (doc.get('vendor'), doc.get('library')) != (vendor, library):
-        raise ValueError('view_pairing.json 归属库与目录不匹配')
-    return deepcopy(doc)
-
-
-def view_pairing_digest(doc: dict[str, Any] | None) -> str | None:
-    """Deterministic SHA-256[:16] over authoritative pairing rules ONLY (excludes `needs_review` & timestamps).
-
-    Returns `None` when no confirmed or ignored rules exist so unconfigured libraries stay 100% unchanged.
-    """
-    if not isinstance(doc, dict):
-        return None
-    confirmed = doc.get('confirmed_pairs') or []
-    ignored = doc.get('ignored_pairs') or []
-    if not confirmed and not ignored:
-        return None
-
-    def _norm_confirmed(row: dict[str, Any]) -> dict[str, Any]:
-        return {
-            'pair_id': row.get('pair_id'),
-            'pair_type': row.get('pair_type'),
-            'business_ip': row.get('business_ip'),
-            'liberty': row.get('liberty'),
-            'lef': row.get('lef'),
-            'expected_macros': sorted(row.get('expected_macros') or ()),
-        }
-
-    def _norm_ignored(row: dict[str, Any]) -> dict[str, Any]:
-        return {
-            'pair_id': row.get('pair_id'),
-            'pair_type': row.get('pair_type'),
-            'business_ip': row.get('business_ip'),
-            'liberty': row.get('liberty'),
-            'lef': row.get('lef'),
-        }
-
-    payload = {
-        'schema_version': VIEW_PAIRING_SCHEMA_VERSION,
-        'confirmed_pairs': sorted((_norm_confirmed(r) for r in confirmed), key=lambda x: str(x.get('pair_id') or '')),
-        'ignored_pairs': sorted((_norm_ignored(r) for r in ignored), key=lambda x: str(x.get('pair_id') or '')),
-    }
-    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode('utf-8')
-    return hashlib.sha256(raw).hexdigest()[:16]
-
-
 def view_pairing_fingerprint(work: str | Path, vendor: str, library: str) -> str:
     """CAS fingerprint of current `view_pairing.json` (returns `'absent'` if file does not exist)."""
     doc = load_view_pairing(work, vendor, library)
@@ -152,14 +100,17 @@ def save_view_pairing(
     actor: str = 'user',
     proposal_id: str | None = None,
     summary: str = 'update_view_pairing',
+    _already_locked: bool = False,
 ) -> dict[str, Any]:
     """Atomically validate and persist `view_pairing.json` with optional CAS and manual-entry protection."""
+    from contextlib import nullcontext
     work_path = Path(work)
     folder = library_folder(work_path, vendor, library)
     if not folder.is_dir():
         raise ValueError(f'库目录不存在: {vendor}/{library}')
 
-    with locked(folder):
+    lock_ctx = nullcontext() if _already_locked else locked(folder)
+    with lock_ctx:
         existing = load_view_pairing(work_path, vendor, library)
         current_fp = 'absent' if existing is None else hashlib.sha256(
             json.dumps(existing, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode('utf-8')
@@ -218,12 +169,15 @@ def save_view_pairing(
             'ignored_count': len(candidate['ignored_pairs']),
             'needs_review_count': len(candidate['needs_review']),
         })
-        return {
+        result = {
             'path': str(target_path),
             'document': candidate,
             'fingerprint': new_fp,
             'view_pairing_digest': view_pairing_digest(candidate),
         }
+    from ._projection_events import notify_config_changed
+    notify_config_changed(work_path)
+    return result
 
 
 def make_pair_id(pair_type: str, liberty_sel: dict[str, Any], lef_sel: dict[str, Any], business_ip: str | None = None) -> str:
@@ -256,72 +210,80 @@ def upsert_view_pairing_rule(
     act = str(action or '').strip().lower()
     if act not in ('confirm', 'ignore', 'remove'):
         raise ValueError(f'不支持的配对动作: {action}')
-    existing = load_view_pairing(work, vendor, library) or empty_view_pairing(vendor, library)
-    doc = deepcopy(existing)
-    now = utc_text()
+    folder = library_folder(Path(work), vendor, library)
+    if not folder.is_dir():
+        raise ValueError(f'库目录不存在: {vendor}/{library}')
+    with locked(folder):
+        existing = load_view_pairing(work, vendor, library) or empty_view_pairing(vendor, library)
+        doc = deepcopy(existing)
+        now = utc_text()
 
-    if act == 'remove':
-        if not pair_id:
-            raise ValueError('删除配对规则必须提供 pair_id')
-        doc['confirmed_pairs'] = [r for r in doc['confirmed_pairs'] if r.get('pair_id') != pair_id]
-        doc['ignored_pairs'] = [r for r in doc['ignored_pairs'] if r.get('pair_id') != pair_id]
-        return save_view_pairing(
-            work, vendor, library, doc,
-            expected_fingerprint=expected_fingerprint,
-            preserve_manual=False,
-            actor=actor,
-            proposal_id=proposal_id,
-            summary=f'remove_pair:{pair_id}',
-        )
+        if act == 'remove':
+            if not pair_id:
+                raise ValueError('删除配对规则必须提供 pair_id')
+            doc['confirmed_pairs'] = [r for r in doc['confirmed_pairs'] if r.get('pair_id') != pair_id]
+            doc['ignored_pairs'] = [r for r in doc['ignored_pairs'] if r.get('pair_id') != pair_id]
+            res = save_view_pairing(
+                work, vendor, library, doc,
+                expected_fingerprint=expected_fingerprint,
+                preserve_manual=False,
+                actor=actor,
+                proposal_id=proposal_id,
+                summary=f'remove_pair:{pair_id}',
+                _already_locked=True,
+            )
+        else:
+            if not isinstance(liberty_selector, dict) or not isinstance(lef_selector, dict):
+                raise ValueError('confirm / ignore 必须同时提供 liberty 与 lef 选择器')
+            pid = pair_id or make_pair_id(pair_type, liberty_selector, lef_selector, business_ip)
 
-    if not isinstance(liberty_selector, dict) or not isinstance(lef_selector, dict):
-        raise ValueError('confirm / ignore 必须同时提供 liberty 与 lef 选择器')
-    pid = pair_id or make_pair_id(pair_type, liberty_selector, lef_selector, business_ip)
+            if act == 'confirm':
+                entry: dict[str, Any] = {
+                    'pair_id': pid,
+                    'pair_type': pair_type,
+                    'business_ip': business_ip,
+                    'liberty': {'match_by': str(liberty_selector.get('match_by') or 'exact'), 'value': str(liberty_selector.get('value') or '')},
+                    'lef': {'match_by': str(lef_selector.get('match_by') or 'exact'), 'value': str(lef_selector.get('value') or '')},
+                    'source': source if source in ('auto', 'manual', 'agent_confirmed') else 'manual',
+                    'confirmed_by': actor or 'user',
+                    'confirmed_at': now,
+                    'reason': str(reason or ''),
+                }
+                if expected_macros:
+                    entry['expected_macros'] = sorted({str(m).strip() for m in expected_macros if str(m).strip()})
+                doc['confirmed_pairs'] = [r for r in doc['confirmed_pairs'] if r.get('pair_id') != pid] + [entry]
+                doc['ignored_pairs'] = [r for r in doc['ignored_pairs'] if r.get('pair_id') != pid]
+                lib_val = entry['liberty']['value']
+                doc['needs_review'] = [
+                    item for item in doc.get('needs_review') or ()
+                    if not (item.get('liberty_path') == lib_val and item.get('business_ip') == business_ip)
+                ]
+            else:
+                entry = {
+                    'pair_id': pid,
+                    'pair_type': pair_type,
+                    'business_ip': business_ip,
+                    'liberty': {'match_by': str(liberty_selector.get('match_by') or 'exact'), 'value': str(liberty_selector.get('value') or '')},
+                    'lef': {'match_by': str(lef_selector.get('match_by') or 'exact'), 'value': str(lef_selector.get('value') or '')},
+                    'confirmed_by': actor or 'user',
+                    'confirmed_at': now,
+                    'reason': str(reason or ''),
+                }
+                doc['ignored_pairs'] = [r for r in doc['ignored_pairs'] if r.get('pair_id') != pid] + [entry]
+                doc['confirmed_pairs'] = [r for r in doc['confirmed_pairs'] if r.get('pair_id') != pid]
 
-    if act == 'confirm':
-        entry: dict[str, Any] = {
-            'pair_id': pid,
-            'pair_type': pair_type,
-            'business_ip': business_ip,
-            'liberty': {'match_by': str(liberty_selector.get('match_by') or 'exact'), 'value': str(liberty_selector.get('value') or '')},
-            'lef': {'match_by': str(lef_selector.get('match_by') or 'exact'), 'value': str(lef_selector.get('value') or '')},
-            'source': source if source in ('auto', 'manual', 'agent_confirmed') else 'manual',
-            'confirmed_by': actor or 'user',
-            'confirmed_at': now,
-            'reason': str(reason or ''),
-        }
-        if expected_macros:
-            entry['expected_macros'] = sorted({str(m).strip() for m in expected_macros if str(m).strip()})
-        doc['confirmed_pairs'] = [r for r in doc['confirmed_pairs'] if r.get('pair_id') != pid] + [entry]
-        doc['ignored_pairs'] = [r for r in doc['ignored_pairs'] if r.get('pair_id') != pid]
-        # Clean matching needs_review entry if resolved by exact path
-        lib_val = entry['liberty']['value']
-        doc['needs_review'] = [
-            item for item in doc.get('needs_review') or ()
-            if not (item.get('liberty_path') == lib_val and item.get('business_ip') == business_ip)
-        ]
-    else:
-        entry = {
-            'pair_id': pid,
-            'pair_type': pair_type,
-            'business_ip': business_ip,
-            'liberty': {'match_by': str(liberty_selector.get('match_by') or 'exact'), 'value': str(liberty_selector.get('value') or '')},
-            'lef': {'match_by': str(lef_selector.get('match_by') or 'exact'), 'value': str(lef_selector.get('value') or '')},
-            'confirmed_by': actor or 'user',
-            'confirmed_at': now,
-            'reason': str(reason or ''),
-        }
-        doc['ignored_pairs'] = [r for r in doc['ignored_pairs'] if r.get('pair_id') != pid] + [entry]
-        doc['confirmed_pairs'] = [r for r in doc['confirmed_pairs'] if r.get('pair_id') != pid]
-
-    return save_view_pairing(
-        work, vendor, library, doc,
-        expected_fingerprint=expected_fingerprint,
-        preserve_manual=False if act in ('confirm', 'ignore') and source != 'auto' else True,
-        actor=actor,
-        proposal_id=proposal_id,
-        summary=f'{act}_pair:{pid}',
-    )
+            res = save_view_pairing(
+                work, vendor, library, doc,
+                expected_fingerprint=expected_fingerprint,
+                preserve_manual=False if act in ('confirm', 'ignore') and source != 'auto' else True,
+                actor=actor,
+                proposal_id=proposal_id,
+                summary=f'{act}_pair:{pid}',
+                _already_locked=True,
+            )
+    from ._projection_events import notify_config_changed
+    notify_config_changed(work)
+    return res
 
 
 def analyze_view_pairing(

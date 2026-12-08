@@ -23,6 +23,21 @@ def raw_root_values(config):
     return config.get('raw_roots', config.get('raw_root'))
 
 
+def formal_exclusion_paths(values):
+    """Normalize exact stage-relative Formal paths allowed as exclusions."""
+    if not isinstance(values, list):
+        raise ValueError('formal_excluded_paths 必须是 NL 相对路径数组')
+    result = set()
+    for entry in values:
+        if not isinstance(entry, str) or not entry.strip():
+            raise ValueError('formal_excluded_paths 需要非空路径')
+        path = Path(entry)
+        if path.is_absolute() or '..' in path.parts or '\\' in entry or path in (Path('.'), Path('IP')):
+            raise ValueError(f'无效的 Formal 排除路径: {entry}')
+        result.add(path.as_posix())
+    return sorted(result)
+
+
 def read_registration_times(work, vendor: str, library: str) -> dict:
     """Single source of truth for per-library registration timestamps (path_sources.json with scan_sources.json fallback)."""
     config = load_work_config(work)

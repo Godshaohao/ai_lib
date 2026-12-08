@@ -73,7 +73,7 @@
         </select>
         {% endif %}
       </div>
-      <span class="muted num text-xs">匹配 {{ total }} 个文件路径 · 切换条件自动生效</span>
+      <span class="muted num text-xs">匹配 {{ total }} 个文件路径</span>
     </div>
     <!-- 行筛选条：高频采用状态分段 + 交付下拉 + 搜索 + 重置 -->
     {% set fc = facet_counts or {'views': {}, 'adoption': {'all': total, 'adopted': 0, 'unadopted': 0}, 'nl_rel': {}} %}
@@ -88,7 +88,7 @@
     <input type="hidden" name="adoption" value="{{ adoption }}">
     {% if use_view_chips %}<input type="hidden" name="view" value="{{ view }}">{% endif %}
     {% if use_nl_chips %}<input type="hidden" name="nl_rel" value="{{ nl_rel }}">{% endif %}
-    <div class="toolbar">
+    <div class="toolbar toolbar-compact">
       <div class="toolbar-group">
         <div class="seg" role="group" aria-label="按有效版纳入状态筛选">
           <a class="{{ 'active' if not adoption else '' }}" href="{{ url_for('index_page',vendor=vendor,library=library,ip=business_ip,revision=revision,nl_version=nl_version,view=view,delivery=delivery,adoption='',nl_rel=nl_rel,q=q) }}">全部 <span class="seg-cnt num">{{ fc_adopt.all }}</span></a>
@@ -165,8 +165,12 @@
         <tr>
           <td class="mono text-xs muted nowrap" translate="no">{{ row.view }}</td>
           <td>
+            {% set _pp = row.path.rsplit('/', 1) %}
             <div class="path-cell">
-              <strong class="mono path-main" title="{{ row.path }}" translate="no">{{ row.path }}</strong>
+              <div class="path-stack" title="{{ row.path }}" translate="no">
+                <span class="path-file">{{ _pp[-1] }}</span>
+                {% if _pp|length > 1 %}<span class="path-dir">{{ _pp[0] }}/</span>{% endif %}
+              </div>
               <button type="button" class="copy-icon-btn" aria-label="复制路径 {{ row.path }}" title="复制路径" onclick="copyPath(this,'{{ row.path }}')">
                 <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
               </button>
@@ -254,7 +258,7 @@
                     <div class="mono muted tl-path" translate="no">{{ x.path }}</div>
                   </div>
                   {% else %}<p class="muted text-xs">尚未纳入合成有效版本</p>{% endfor %}
-                  {% if row.view in ['LEF','LIBERTY','VERILOG','CDL','SPICE'] and row.raw %}
+                  {% if row.view in parseable_views and row.raw %}
                   <form class="mt-sm" method="post" action="{{ url_for('facts') }}">
                     <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="vendor" value="{{ vendor }}"><input type="hidden" name="library" value="{{ library }}"><input type="hidden" name="view" value="{{ row.view }}"><input type="hidden" name="path" value="{{ row.path }}"><input type="hidden" name="version" value="{{ row.raw[-1].version }}">
                     <button type="submit" class="secondary btn-xs" title="立即解析最新交付 {{ row.raw[-1].version }} 的 Macro / Cell / Pin 结构明细">立即解析最新文件</button>

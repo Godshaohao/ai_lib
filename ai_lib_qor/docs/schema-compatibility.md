@@ -1,6 +1,8 @@
 # Schema 演进与兼容策略
 
-本文档定义 `schemas/*.schema.json` 的版本控制与读写兼容规则，适用于路径式主线全部权威与派生契约（`delivery_minimal`、`formal_path`、`effective_path`、`file_index_path`、`file_facts_path`、`check_result_path`）。
+本文档定义 `schemas/*.schema.json` 的版本控制与读写兼容规则，适用于路径式主线全部 12 份权威与派生契约：
+- **核心归档与索引（6 份）**：`delivery_minimal`、`formal_path`、`effective_path`、`file_index_path`、`file_facts_path`、`check_result_path`；
+- **Formal 体检与配置/决策槽（6 份）**：`formal_check_result_path`、`path_sources`、`ip_partition`、`view_pairing`、`corner_acceptance`、`decision_proposal`。
 
 ## 1. 同主版本（`*.v1`）只增不删原则
 

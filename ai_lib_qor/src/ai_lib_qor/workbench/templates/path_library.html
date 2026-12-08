@@ -13,8 +13,8 @@
   <div class="page-title-group">
     <h1 translate="no">
       {{ library }}
-      {% if business_ip %}<span class="muted" style="font-weight:400">/</span> <span class="chip chip-accent" style="vertical-align:middle;font-size:13px;padding:2px 9px">{{ business_ip }}</span>{% endif %}
-      {% if track_info and track_info.ip_type %}<span class="muted text-xs" style="font-weight:400;margin-left:6px">{{ track_info.ip_type }}</span>{% endif %}
+      {% if business_ip %}<span class="h1-sep">/</span> <span class="chip chip-accent h1-ip-chip">{{ business_ip }}</span>{% endif %}
+      {% if track_info and track_info.ip_type %}<span class="h1-type-meta">{{ track_info.ip_type }}</span>{% endif %}
     </h1>
     <p class="title-meta">
       {% if index %}
@@ -358,7 +358,7 @@
             <td class="nowrap">{% if m.diff_status == 'NEW' %}<span class="tag tag-new tag-sm"><span class="dot" aria-hidden="true"></span>新增</span>{% elif m.diff_status == 'UPDATED' %}<span class="tag tag-updated tag-sm"><span class="dot" aria-hidden="true"></span>更新</span>{% else %}<span class="state-quiet">继承</span>{% endif %}</td>
             {%- endif -%}
             <td class="nowrap mono text-xs muted" translate="no">{{ m.view }}</td>
-            <td><div class="path-cell"><strong class="mono path-main" title="{{ m.path }}" translate="no">{{ m.relative_path }}</strong><button type="button" class="copy-icon-btn" aria-label="复制物理路径" title="复制物理路径" onclick="copyPath(this,{{ m.path|tojson|forceescape }})"><svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div></td>
+            <td>{% set _mp = m.relative_path.rsplit('/', 1) %}<div class="path-cell"><div class="path-stack" title="{{ m.path }}" translate="no"><span class="path-file">{{ _mp[-1] }}</span>{% if _mp|length > 1 %}<span class="path-dir">{{ _mp[0] }}/</span>{% endif %}</div><button type="button" class="copy-icon-btn" aria-label="复制物理路径" title="复制物理路径" onclick="copyPath(this,{{ m.path|tojson|forceescape }})"><svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div></td>
             <td class="mono text-xs muted nowrap" translate="no">{{ m.version }}</td>
             <td class="nowrap"><span class="inline-cell-row">
                 {%- if m.content_status == 'CURRENT_CONTENT_DIFF' -%}<span class="tag tag-partial tag-sm"><span class="dot" aria-hidden="true"></span>有变</span>
@@ -386,7 +386,8 @@
             {% if baseline_rev %}<td><span class="tag tag-failed tag-sm"><span class="dot" aria-hidden="true"></span>已移除</span></td>{% endif %}
             <td class="mono text-xs muted" translate="no">{{ m.view }}</td>
             <td>
-              <div class="path-cell"><span class="mono path-main" title="基线 {{ baseline_rev }} 中存在，当前 {{ revision }} 已移除" translate="no">{{ m.relative_path }}</span></div>
+              {% set _rmp = m.relative_path.rsplit('/', 1) %}
+              <div class="path-cell"><div class="path-stack" title="基线 {{ baseline_rev }} 中存在，当前 {{ revision }} 已移除" translate="no"><span class="path-file path-main">{{ _rmp[-1] }}</span>{% if _rmp|length > 1 %}<span class="path-dir">{{ _rmp[0] }}/</span>{% endif %}</div></div>
             </td>
             <td class="mono text-xs muted" translate="no">{{ m.version }}</td>
             <td><span class="muted text-xs">—</span></td>
@@ -433,34 +434,31 @@
      data-single-check="{{ active_check_view.check_name if active_check_view else '' }}"
      data-formal-check="{{ active_formal_check_view.check_name if active_formal_check_view else '' }}"
      hidden>
-  {% if liberty_preview %}{% include "check_scope.html" %}{% endif %}
-
   {% set _cur_rm_chk = (rev_meta or {}).get(revision) %}
   {% set _fh_snap_cnt = (formal_health.snapshots|length) if (formal_health and formal_health.snapshots) else 0 %}
-  <!-- 三联检查模式切换器（单版核查 / 跨版演进 / Formal NL 正式库） -->
+  <!-- 三联检查模式切换器（位于顶部，切换 02/03 时不发生纵向跳动） -->
   <div class="check-subtabs check-mode-seg" role="tablist" aria-label="三大质量检查模式切换">
-    <button type="button" class="check-subtab check-mode-btn active" id="check-subtab-single" role="tab" aria-selected="true" aria-controls="check-pane-single" data-check-subtab="single" onclick="switchCheckSubTab('single')">
+    <button type="button" class="check-subtab check-mode-btn active" id="check-subtab-single" role="tab" aria-selected="true" aria-controls="check-pane-single" data-check-subtab="single" title="单版自检或按文件上一交付增量对比 · Macro 与规则结论" onclick="switchCheckSubTab('single')">
       <span class="check-mode-top">
         <span class="check-mode-title"><span class="sec-idx">01</span>单版 / 交付核查</span>
         <span class="check-mode-meta mono" translate="no">{% if _cur_rm_chk and _cur_rm_chk.source_version %}{{ _cur_rm_chk.source_version }} · {{ revision }}{% else %}{{ revision or '未选版' }}{% endif %}</span>
       </span>
-      <span class="check-mode-sub">单版自检或按文件上一交付增量对比 · Macro 与规则结论</span>
     </button>
-    <button type="button" class="check-subtab check-mode-btn" id="check-subtab-overall" role="tab" aria-selected="false" aria-controls="check-pane-overall" tabindex="-1" data-check-subtab="overall" onclick="switchCheckSubTab('overall')">
+    <button type="button" class="check-subtab check-mode-btn" id="check-subtab-overall" role="tab" aria-selected="false" aria-controls="check-pane-overall" tabindex="-1" data-check-subtab="overall" title="文件类型数量折线变化（时间 × 版本）与多版演进矩阵" onclick="switchCheckSubTab('overall')">
       <span class="check-mode-top">
         <span class="check-mode-title"><span class="sec-idx">02</span>{{ 'IP 跨版演进与趋势' if business_ip else '跨版演进与趋势' }}</span>
         <span class="check-mode-meta mono">{% if timeline_model %}{{ timeline_model.columns|length }} 版{% elif active_overall_view %}{{ active_overall_view.totals.revisions }} 版{% else %}未生成{% endif %}</span>
       </span>
-      <span class="check-mode-sub">文件类型数量折线变化（时间 × 版本）与多版演进矩阵</span>
     </button>
-    <button type="button" class="check-subtab check-mode-btn" id="check-subtab-formal" role="tab" aria-selected="false" aria-controls="check-pane-formal" tabindex="-1" data-check-subtab="formal" onclick="switchCheckSubTab('formal')">
+    <button type="button" class="check-subtab check-mode-btn" id="check-subtab-formal" role="tab" aria-selected="false" aria-controls="check-pane-formal" tabindex="-1" data-check-subtab="formal" title="正式库软链快照静态体检与有效版对账（独立于签核）" onclick="switchCheckSubTab('formal')">
       <span class="check-mode-top">
         <span class="check-mode-title"><span class="sec-idx">03</span>Formal (NL) 正式库检查</span>
         <span class="check-mode-meta mono" translate="no">{% if active_formal_check_view %}{{ active_formal_check_view.nl_version }}{% elif _fh_snap_cnt %}{{ _fh_snap_cnt }} 快照{% else %}未配置{% endif %}</span>
       </span>
-      <span class="check-mode-sub">正式库软链快照静态体检与有效版对账（独立于签核）</span>
     </button>
   </div>
+
+  {% if liberty_preview %}{% include "check_scope.html" %}{% endif %}
 
   <!-- 子视图 1：单版 / 当前交付核查报告与 Macro 速览 -->
   <div id="check-pane-single" class="check-subpane active" role="tabpanel" aria-labelledby="check-subtab-single">
@@ -1017,7 +1015,7 @@
   {% set fh = formal_health %}
   {% set fa = fh.alignment %}
   {% set fobs = fh.observation %}
-  {% set _fobs_labels = {'COMPLETE': '扫描完整（无断链）', 'PARTIAL': '部分断链', 'NO_OBSERVATION': '暂无观察'} %}
+  {% set _fobs_labels = {'COMPLETE': '扫描完整（无断链）', 'PARTIAL': '有来源待办', 'NO_OBSERVATION': '暂无观察'} %}
   {% if not fh.snapshots and fobs.status == 'NO_OBSERVATION' %}
   <section class="card" aria-label="尚无 Formal (NL) 数据">
     <div class="empty-state">
@@ -1202,83 +1200,22 @@
   </section>
   {% endif %}
 
-  <!-- C: Formal (NL) 链接健康检查（无异常时折叠为静默单行，有断链/仅 Formal 存在才展开） -->
-  {% if not fobs.likely_unresolved and not fobs.likely_nl_only and fobs.status == 'COMPLETE' %}
-  <details class="card panel" aria-label="Formal (NL) 链接健康检查">
-    <summary>
-      <span class="inline-cell-row">
-        <span class="state-ok-quiet"><span class="dot" aria-hidden="true"></span>Formal (NL) 链接观察完整</span>
-        <span class="muted text-xs num">· 全区已匹配 {{ fobs.workspace_matched_count }}{% if fobs.workspace_unresolved_count %} · 全区断链 {{ fobs.workspace_unresolved_count }}{% endif %}{% if fobs.workspace_nl_only_count %} · 仅 Formal 存在 {{ fobs.workspace_nl_only_count }}{% endif %}</span>
-      </span>
-      <svg class="ico ico-sm chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
-    </summary>
-    <div class="card-body panel-divider">
-      <div class="toolbar-group" style="justify-content:space-between">
-        <span class="muted text-xs">
-          本库未发现疑似断链或仅 Formal 存在条目。
-          {% if fobs.workspace_unresolved_count or fobs.workspace_nl_only_count %}
-            全区其余异常请见 <a href="{{ url_for('overview', view='layers', _anchor='workspace-formal-health') }}">同步与系统设置 → Formal (NL) 链接健康</a>。
-          {% endif %}
-        </span>
-        <a class="btn ghost btn-xs" href="{{ url_for('artifact',vendor=vendor,library=library,name='formal_observations.tsv') }}">下载观察日志 TSV</a>
-      </div>
-    </div>
-  </details>
-  {% else %}
-  <section class="card" aria-label="Formal (NL) 链接健康检查">
+  <section class="card" aria-label="Formal (NL) 来源核验">
     <div class="card-head">
       <div>
-        <h2>Formal (NL) 链接健康检查</h2>
-        <p class="num">
-          状态 <strong>{{ _fobs_labels.get(fobs.status, fobs.status) }}</strong>
-          · 全区已匹配 <strong>{{ fobs.workspace_matched_count }}</strong>
-          · 断链 <strong>{{ fobs.workspace_unresolved_count }}</strong>
-          · 仅 Formal 存在 <strong>{{ fobs.workspace_nl_only_count }}</strong>
-        </p>
+        <h2>Formal (NL) 来源核验</h2>
+        <p>本库待办 {{ fobs.library_unresolved_count }} 条{% if fobs.unscoped_unresolved_count %} · 阶段待确认范围 {{ fobs.unscoped_unresolved_count }} 条{% endif %}</p>
       </div>
-      <div class="toolbar-group">
-        <span class="tag {{ fh.health_cls }}"><span class="dot" aria-hidden="true"></span>{{ fh.health_text }}</span>
-        <a class="btn ghost btn-xs" href="{{ url_for('artifact',vendor=vendor,library=library,name='formal_observations.tsv') }}">下载 TSV</a>
-      </div>
+      <a class="btn secondary btn-xs" href="{{ url_for('formal_portal_page', nl_version=fh.active_nl_version, tab='external', issue_scope=vendor ~ '/' ~ library) }}">按本库来源筛选</a>
     </div>
-    <div class="card-body">
-      {% if fobs.likely_unresolved or fobs.likely_nl_only %}
-      <p class="muted text-xs mb-xs">按路径关键词筛选疑似关联本库（仅供参考，不作归属确权）。</p>
-      <div class="table-wrap scroll-box-sm">
-        <table class="table-dense">
-          <thead>
-            <tr>
-              <th scope="col" class="w-140">类别</th>
-              <th scope="col">NL 相对路径</th>
-              <th scope="col">链接目标 / 解析路径</th>
-            </tr>
-          </thead>
-          <tbody>
-            {% for u in fobs.likely_unresolved %}
-            <tr>
-              <td><span class="tag tag-failed tag-sm">{{ u.reason_label }}</span></td>
-              <td class="mono text-xs" translate="no">{{ u.path }}</td>
-              <td class="mono text-xs muted" translate="no">{{ u.target or u.resolved or '—' }}</td>
-            </tr>
-            {% endfor %}
-            {% for x in fobs.likely_nl_only %}
-            <tr>
-              <td><span class="tag tag-partial tag-sm">{{ x.kind_label }}</span></td>
-              <td class="mono text-xs" translate="no">{{ x.path }}</td>
-              <td class="mono text-xs muted" translate="no">{{ x.target or x.resolved or '—' }}</td>
-            </tr>
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
-      {% else %}
-      <p class="muted text-xs" style="margin:0">
-        未发现疑似关联本库的断链条目；全区明细见 <a href="{{ url_for('overview', view='layers', _anchor='workspace-formal-health') }}">同步与系统设置 → Formal (NL) 链接健康</a>。
-      </p>
-      {% endif %}
-    </div>
+    {% if fobs.issue_groups %}
+    <ul class="card-body">
+      {% for group in fobs.issue_groups %}
+      <li><a href="{{ url_for('formal_portal_page', nl_version=fh.active_nl_version, tab='external', issue=group.id) }}">{{ group.reason_label }} · {{ group.version or '版本待确认' }} · {{ group.count }} 条</a></li>
+      {% endfor %}
+    </ul>
+    {% endif %}
   </section>
-  {% endif %}
   {% endif %}
   {% else %}
   <section class="card" aria-label="尚无 Formal (NL) 数据">
@@ -1697,7 +1634,7 @@
                 <div class="inline-cell-row">
                   <span class="json-file-cat">{{ item.category }}</span>
                   {% if item.pointer_badge %}<span class="tag tag-accent tag-sm">{{ item.pointer_badge }}</span>{% endif %}
-                  <span class="mono text-xs muted" title="{{ item.rel_path }}" translate="no">{{ item.filename }}</span>
+                  <span class="mono text-xs muted json-file-name" title="{{ item.rel_path }}" translate="no">{{ item.filename }}</span>
                   <button type="button" class="copy-icon-btn" aria-label="复制文件路径 {{ item.rel_path }}" title="复制相对路径" onclick="copyPath(this,'{{ item.rel_path }}')">
                     <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
                   </button>

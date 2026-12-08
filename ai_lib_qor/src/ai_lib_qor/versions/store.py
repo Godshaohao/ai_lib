@@ -221,12 +221,18 @@ def _payload(obj):
 
 
 def write_atomic(path, obj, immutable=False):
+    write_bytes_atomic(path, _payload(obj), immutable=immutable)
+
+
+def write_bytes_atomic(path, data: bytes, *, immutable=False, mode=None):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(prefix='.tmp-', dir=path.parent)
     try:
         with os.fdopen(fd, 'wb') as f:
-            f.write(_payload(obj))
+            if mode is not None:
+                os.fchmod(f.fileno(), mode)
+            f.write(data)
             f.flush()
             os.fsync(f.fileno())
         if immutable:

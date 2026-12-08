@@ -82,7 +82,7 @@
             <td class="nowrap"><span class="tag {{ item.change_cls }} tag-sm">{{ item.change_label }}</span></td>
             <td class="mono text-xs nowrap" translate="no"><span class="muted">{{ item.old_text }}</span> <span class="diff-arrow" aria-hidden="true">→</span> <strong>{{ item.new_text }}</strong></td>
             <td{% if _has_pair_abs %} title="旧版: {{ item.baseline_raw_path }}&#10;新版: {{ item.target_raw_path }}"{% elif item.target_raw_path or item.baseline_raw_path %} title="{{ item.target_raw_path or item.baseline_raw_path }}"{% endif %}>
-              <div class="mono text-xs" translate="no">{{ item.path or '—' }}</div>
+              <div class="mono text-xs change-brief-path" translate="no">{{ item.path or '—' }}</div>
               {% if item.baseline_version or item.target_version %}
               <div class="sub-text mono" translate="no">{{ item.baseline_version or '无' }} → {{ item.target_version or '移除' }}</div>
               {% endif %}
@@ -137,7 +137,7 @@
           <tr>
             <td class="nowrap"><span class="tag {{ 'tag-updated' if cf.is_current_drop else 'tag-inherited' }} tag-sm">{{ '本版' if cf.is_current_drop else '历史' }}</span></td>
             <td class="mono text-xs muted nowrap" translate="no">{{ cf.view }}</td>
-            <td class="mono text-xs" translate="no"{% if _cf_pair_abs %} title="旧版: {{ cf.baseline_raw_path }}&#10;新版: {{ cf.target_raw_path }}"{% elif cf.target_raw_path or cf.baseline_raw_path %} title="{{ cf.target_raw_path or cf.baseline_raw_path }}"{% endif %}><strong>{{ cf.path }}</strong></td>
+            <td class="mono text-xs change-brief-path" translate="no"{% if _cf_pair_abs %} title="旧版: {{ cf.baseline_raw_path }}&#10;新版: {{ cf.target_raw_path }}"{% elif cf.target_raw_path or cf.baseline_raw_path %} title="{{ cf.target_raw_path or cf.baseline_raw_path }}"{% endif %}><strong>{{ cf.path }}</strong></td>
             <td class="mono text-xs nowrap" translate="no">
               {% if cf.baseline_version %}
               <span class="muted">{{ cf.baseline_version }}</span> <span class="diff-arrow" aria-hidden="true">→</span> <strong>{{ cf.target_version or '移除' }}</strong>

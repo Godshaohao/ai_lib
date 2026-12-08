@@ -64,9 +64,9 @@ def _check_view_cache_key(work, vendor: str, library: str, check_filename: str):
             _safe_stat_token(Path(work).resolve() / f'ip_partition_{library}.json'),
         )
     _acc_file = (
-        folder / 'log' / f"accepted_effective__{report['business_ip']}.json"
+        folder / f"accepted_effective__{report['business_ip']}.json"
         if report.get('business_ip')
-        else folder / 'log' / 'accepted_effective.json'
+        else folder / 'accepted_effective.json'
     )
     return (
         str(folder.resolve()),
@@ -76,10 +76,13 @@ def _check_view_cache_key(work, vendor: str, library: str, check_filename: str):
         _safe_stat_token(folder / '.file_index_manifest.json'),
         _safe_stat_token(Path(work).resolve() / 'path_sources.json'),
         _safe_stat_token(_acc_file),
+        _safe_stat_token(folder / 'log' / 'acceptance_events.jsonl'),
+        _safe_stat_token(folder / 'log' / 'review_notes.jsonl'),
         _safe_stat_token(folder / 'delivery'),
         _safe_stat_token(folder / 'formal'),
         _safe_stat_token(folder / 'effective'),
         _safe_stat_token(excel_path),
+        _safe_stat_token(check_path.with_suffix('.html')),
         pool_stats,
         standalone_stats,
         part_stat,
@@ -836,10 +839,14 @@ def build_formal_check_view(work, vendor: str, library: str, check_filename: str
         can_compare = len(compare_refs) == 2 and all(
             (r in facts_map or Path(r).name in facts_map) for r in compare_refs
         )
+        formal_root = str(report.get('formal_root') or '').rstrip('/')
+        lpath_raw = str(finfo.get('link_path') or '')
+        full_nl_p = f'{formal_root}/{lpath_raw.lstrip("/")}' if (formal_root and lpath_raw) else lpath_raw
         file_rows.append({
             'view': view,
             'path': path,
-            'link_path': finfo.get('link_path') or '',
+            'link_path': lpath_raw,
+            'full_nl_path': full_nl_p,
             'source_status': 'CURRENT',
             'baseline_version': comp.get('baseline_version', '') if comp else (pcomp.get('baseline_version', '') if pcomp else ''),
             'target_version': finfo.get('version') or '',
@@ -932,6 +939,49 @@ def build_formal_check_view(work, vendor: str, library: str, check_filename: str
         'lib_parsed': sum(1 for r in file_rows if r['view'] == 'LIBERTY' and r['parse_status'] == 'PARSED' and r.get('fact_ref')),
         'verilog_parsed': sum(1 for r in file_rows if r['view'] == 'VERILOG' and r['parse_status'] == 'PARSED' and r.get('fact_ref')),
     }
+
+    # RAW-parity enrichment: parse coverage denominator, waivers, root-cause deduplication, snapshot delta & 3-sentence narrative
+    from ai_lib_qor.application.formal_catalog import diff_formal_snapshots, list_library_formal_snapshots
+    from ai_lib_qor.application.path_config import effective_accepted_findings
+    from ._report_enrichment import (
+        build_formal_narrative_zh,
+        compute_parse_coverage_stats,
+        compute_substantive_change_stats,
+        summarize_blocker_lines,
+    )
+
+    waivers = effective_accepted_findings(work, vendor, library)
+    parse_coverage = compute_parse_coverage_stats(report)
+    substantive_changes = compute_substantive_change_stats(report)
+    blockers = summarize_blocker_lines(report, waivers=waivers)
+
+    snapshot_delta = None
+    if report.get('baseline_snapshot_id'):
+        try:
+            snapshot_delta = diff_formal_snapshots(
+                work,
+                vendor,
+                library,
+                target_snapshot_id=report['snapshot_id'],
+                baseline_snapshot_id=report['baseline_snapshot_id'],
+                nl_version=report['nl_version'],
+            )
+        except (OSError, ValueError):
+            snapshot_delta = None
+
+    formal_narrative_zh, copyable_brief = build_formal_narrative_zh(
+        report,
+        parse_stats=parse_coverage,
+        substantive=substantive_changes,
+        blockers=blockers,
+        snapshot_delta=snapshot_delta,
+    )
+
+    try:
+        snapshot_timeline = list_library_formal_snapshots(work, vendor, library, nl_version=report['nl_version'])
+    except (OSError, ValueError):
+        snapshot_timeline = []
+
     return {
         'target_kind': 'FORMAL_SNAPSHOT',
         'vendor': vendor,
@@ -951,6 +1001,13 @@ def build_formal_check_view(work, vendor: str, library: str, check_filename: str
         'formal_alignment': formal_alignment,
         'unavailable_facts': bundle['unavailable_facts'],
         'parse_counts': dict(parse_counts),
+        'parse_coverage': parse_coverage,
+        'substantive_changes': substantive_changes,
+        'blockers': blockers,
+        'snapshot_delta': snapshot_delta,
+        'snapshot_timeline': snapshot_timeline,
+        'formal_narrative_zh': formal_narrative_zh,
+        'copyable_brief': copyable_brief,
         'view_coverage': view_coverage,
         'file_rows': file_rows,
         'checks': checks_out,

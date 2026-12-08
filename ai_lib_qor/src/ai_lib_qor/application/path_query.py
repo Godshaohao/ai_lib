@@ -8,7 +8,9 @@ import threading
 from ai_lib_qor.checks.path_plugins import PATH_CHECK_PLUGINS, evaluate_check_verdict, plugin_versions
 from ai_lib_qor.facts.registry import current_parser_info
 from ai_lib_qor.sources.layout import library_folder
+from ai_lib_qor.versions.runtime import get_hook
 from ai_lib_qor.versions.store import locked, read_json_readonly
+from ._refresh_log import load_delivery_discovery_times, read_refresh_history, resolve_archived_time, resolve_delivery_time
 from .minimal_effective import _deliveries, _flat, _history, _latest_effective_pointer, _norm_business_ip, list_track_effective_ips
 from .minimal_file_index import (
     _archive_stat_summary,
@@ -142,7 +144,7 @@ def check_tooling_status(report, *, expected_plugins=None, work=None):
         views = {file['view'] for file in files}
         vendor, library = report['vendor'], report['library']
         try:
-            from .view_pairing import load_view_pairing, view_pairing_digest
+            from ._archive_readers import load_view_pairing, view_pairing_digest
             skipped = set(skip_parse_views(work, vendor, library)) & views
             liberty_paths = [file['path'] for file in files if file['view'] == 'LIBERTY'] if 'LIBERTY' not in skipped else []
             lef_paths_for_filter = [file['path'] for file in files if file['view'] == 'LEF'] if 'LEF' not in skipped else []
@@ -160,6 +162,18 @@ def check_tooling_status(report, *, expected_plugins=None, work=None):
             cur_vp_digest = view_pairing_digest(load_view_pairing(work, vendor, library))
             if cur_vp_digest != tooling.get('view_pairing_digest'):
                 reasons.append('视图配对决策表（view_pairing.json）已变更')
+            from .path_config import config_check_policy_digests
+            cur_pol = config_check_policy_digests(work, vendor, library, ip_type=report.get('ip_type'))
+            if 'plugin_params_digest' in tooling and tooling.get('plugin_params_digest') != cur_pol['plugin_params_digest']:
+                reasons.append('检查插件参数配置（check_plugin_params）已变更')
+            if (
+                'corner_acceptance_digest' in tooling or cur_pol['corner_acceptance_digest'] is not None
+            ) and tooling.get('corner_acceptance_digest') != cur_pol['corner_acceptance_digest']:
+                reasons.append('Corner 验收清单（corner_acceptance.json）已变更')
+            if (
+                'pvt_rc_rules_digest' in tooling or cur_pol['pvt_rc_rules_digest'] is not None
+            ) and tooling.get('pvt_rc_rules_digest') != cur_pol['pvt_rc_rules_digest']:
+                reasons.append('自定义 PVT/RC 命名规则已变更')
         except (OSError, ValueError, TypeError) as exc:
             reasons.append(f'当前检查配置无效: {exc}')
 
@@ -380,81 +394,7 @@ def latest_check_for_revision(work, vendor, library, target_revision, *, plugins
     return find_latest_check(work, vendor, library, revision=target_revision, baseline=_UNSET, plugins=plugins, business_ip=business_ip)
 
 
-def unadopted_new_files(work, vendor, library, *, sample_limit=20, business_ip=None):
-    """Read-only diff of files present in latest archived delivery (or track's latest delivery) but not yet in latest effective revision."""
-    ip = _norm_business_ip(business_ip)
-    folder = library_folder(work, vendor, library)
-    if not folder.is_dir():
-        return None
-    try:
-        latest_eff_ptr = folder / _latest_effective_pointer(ip)
-        eff_dir = folder / 'effective'
-        if not latest_eff_ptr.is_symlink() and not eff_dir.is_dir() and not any(folder.glob(f'effective_{library}_*.json')):
-            return None
-        eff_data = None
-        if latest_eff_ptr.is_symlink():
-            tgt = latest_eff_ptr.resolve(strict=True)
-            if tgt.is_relative_to(folder.resolve()) and tgt.is_file():
-                eff_data = json.loads(tgt.read_text(encoding='utf-8'))
-        if eff_data is None:
-            hist = _history(folder, library, business_ip=ip)
-            eff_data = hist[-1][2] if hist else None
-        if not eff_data:
-            return None
-
-        deliv_data = None
-        membership = None
-        if ip is not None:
-            from .ip_partition import is_member_allowed, resolve_track_membership
-            membership = resolve_track_membership(work, vendor, library, ip)
-            track_vers = membership['versions'] if membership else []
-            if not track_vers:
-                return None
-            deliveries = _deliveries(folder, vendor, library)
-            latest_track_ver = track_vers[-1]
-            deliv_data = deliveries.get(latest_track_ver)
-        else:
-            latest_deliv_ptr = folder / 'latest_delivery.json'
-            if latest_deliv_ptr.is_symlink():
-                tgt = latest_deliv_ptr.resolve(strict=True)
-                if tgt.is_relative_to(folder.resolve()) and tgt.is_file():
-                    deliv_data = json.loads(tgt.read_text(encoding='utf-8'))
-            if deliv_data is None:
-                deliveries = _deliveries(folder, vendor, library)
-                if not deliveries:
-                    return None
-                ordered = _ordered(list(deliveries.values()), _configured_times(work, vendor, library))
-                deliv_data = ordered[-1] if ordered else None
-        if not deliv_data:
-            return None
-
-        eff_members = set(_flat(eff_data.get('views') or {}).keys())
-        ignored = ignored_unadopted_files(work, vendor, library)
-        deliv_ver = deliv_data.get('version')
-        active = []
-        ignored_count = 0
-        for view, paths in sorted((deliv_data.get('views') or {}).items()):
-            for rel in sorted(paths):
-                if membership is not None and not is_member_allowed(membership, deliv_ver, view, rel):
-                    continue
-                if (view, rel) in eff_members:
-                    continue
-                if (view, rel) in ignored:
-                    ignored_count += 1
-                    continue
-                active.append({'view': view, 'path': rel})
-        res = {
-            'latest_delivery': deliv_data.get('version'),
-            'latest_revision': eff_data.get('revision'),
-            'count': len(active),
-            'ignored_count': ignored_count,
-            'sample': active[:sample_limit],
-        }
-        if ip is not None:
-            res['business_ip'] = ip
-        return res
-    except (OSError, ValueError, TypeError, KeyError):
-        return None
+from ._unadopted import unadopted_new_files  # noqa: F401 (re-exported for backward compatibility)
 
 
 def track_effective_stat(folder: Path, library: str, business_ip) -> list:
@@ -1217,23 +1157,9 @@ def workspace_activity_and_readiness(
         init_tail = 3
 
     # 2. Recent RAW Deliveries / New Libraries & Formal (NL) Snapshot Changes (from archived JSONs ONLY)
-    from .catalog_projection import (
-        is_projection_fresh_readonly,
-        load_delivery_discovery_times,
-        query_catalog_activity_deliveries,
-        resolve_archived_time,
-        resolve_delivery_time,
+    sql_raw = get_hook('catalog.read_activity')(
+        root, days=days, time_basis=time_basis, now=now_dt, max_rows=max_raw_rows,
     )
-    sql_raw = None
-    if is_projection_fresh_readonly(root):
-        sql_raw = query_catalog_activity_deliveries(
-            root,
-            days=days,
-            time_basis=time_basis,
-            now=now_dt,
-            max_rows=max_raw_rows,
-            ensure_fresh=False,
-        )
 
     discovery_map = load_delivery_discovery_times(root) if sql_raw is None else {}
     discovery_by_lib: dict[tuple[str, str], dict[str, float]] = {}
@@ -1625,17 +1551,7 @@ def _fmt_mtime_utc(path: Path):
     return dt, int(st.st_mtime), format_bytes(st.st_size), int(st.st_size)
 
 
-def _resolve_pointer_in_folder(folder: Path, pointer_name: str):
-    ptr = folder / pointer_name
-    if not ptr.is_symlink():
-        return None
-    try:
-        target = ptr.resolve(strict=True)
-        if target.is_relative_to(folder.resolve()) and target.is_file():
-            return target
-    except (OSError, ValueError):
-        return None
-    return None
+from ._archive_readers import _resolve_pointer_in_folder  # noqa: F401 (re-exported for backward compatibility)
 
 
 def source_verification_note(source: str, evidence) -> str:
@@ -1665,17 +1581,11 @@ def collect_json_inventory(work, refresh_info, libraries, *, include_workspace=T
     root = Path(work)
     filters = filters or {}
     if len(libraries or ()) > 50:
-        from .catalog_projection import is_projection_fresh_readonly, query_catalog_json_inventory
-        if is_projection_fresh_readonly(root):
-            sql_inv = query_catalog_json_inventory(
-                root,
-                include_workspace=include_workspace,
-                filters=filters,
-                page_size=page_size,
-                ensure_fresh=False,
-            )
-            if sql_inv is not None:
-                return sql_inv
+        sql_inv = get_hook('catalog.read_inventory')(
+            root, include_workspace=include_workspace, filters=filters, page_size=page_size,
+        )
+        if sql_inv is not None:
+            return sql_inv
     if page_size is None:
         try:
             page_size = workbench_runtime_settings(root)['json_inventory_page_size']
@@ -2134,7 +2044,6 @@ def query_json_inventory(work, *, vendor=None, library=None, filters=None, page_
     """Stateless high-level entry for workspace or single-library JSON archive inventory."""
     from ai_lib_qor.sources.layout import archive_files
     from .ip_partition import active_tracks_for_library
-    from .path_refresh import read_refresh_history, refresh_status
 
     root = Path(work)
     if bool(vendor) != bool(library):
@@ -2173,7 +2082,7 @@ def query_json_inventory(work, *, vendor=None, library=None, filters=None, page_
             filters=filters,
             page_size=page_size,
         )
-    st = refresh_status(root, limit=8)
+    st = get_hook('query.refresh_status')(root, limit=8)
     return collect_json_inventory(
         root,
         st,

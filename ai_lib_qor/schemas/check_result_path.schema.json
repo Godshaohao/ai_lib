@@ -573,6 +573,24 @@
             "string",
             "null"
           ]
+        },
+        "plugin_params_digest": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "corner_acceptance_digest": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pvt_rc_rules_digest": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "additionalProperties": false

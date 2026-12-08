@@ -132,6 +132,13 @@
           },
           "note": {
             "type": "string"
+          },
+          "not_checked_reason": {
+            "enum": [
+              "SKIPPED_VIEW",
+              "LIBERTY_SAMPLED_OUT",
+              "NON_PARSEABLE"
+            ]
           }
         },
         "additionalProperties": false
@@ -185,6 +192,10 @@
               "INFO"
             ]
           },
+          "reused_from": {
+            "type": "string",
+            "minLength": 1
+          },
           "findings": {
             "type": "array",
             "items": {
@@ -235,6 +246,10 @@
             "type": "string",
             "minLength": 1
           },
+          "baseline_path": {
+            "type": "string",
+            "minLength": 1
+          },
           "version": {
             "type": "string",
             "minLength": 1
@@ -280,6 +295,10 @@
             "minLength": 1
           },
           "baseline_version": {
+            "type": "string",
+            "minLength": 1
+          },
+          "baseline_path": {
             "type": "string",
             "minLength": 1
           },
@@ -334,6 +353,10 @@
             "minLength": 1
           },
           "baseline_version": {
+            "type": "string",
+            "minLength": 1
+          },
+          "baseline_path": {
             "type": "string",
             "minLength": 1
           },
@@ -580,6 +603,75 @@
             "string",
             "null"
           ]
+        },
+        "plugin_params_digest": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "corner_acceptance_digest": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pvt_rc_rules_digest": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sha256_mode": {
+          "enum": [
+            "STRICT_SHA256",
+            "STAT_TRUSTED"
+          ]
+        },
+        "stat_trusted_files": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "raw_reuse": {
+          "type": "object",
+          "properties": {
+            "mode": {
+              "enum": [
+                "NONE",
+                "EXACT_SET",
+                "GRANULAR"
+              ]
+            },
+            "source_checks": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "reused_check_count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "recomputed_check_count": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "reused_plugins": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          },
+          "required": [
+            "mode",
+            "source_checks",
+            "reused_check_count",
+            "recomputed_check_count"
+          ],
+          "additionalProperties": false
         }
       },
       "additionalProperties": false
@@ -617,6 +709,12 @@
             "type": "string",
             "minLength": 1
           }
+        },
+        "partition_digest": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

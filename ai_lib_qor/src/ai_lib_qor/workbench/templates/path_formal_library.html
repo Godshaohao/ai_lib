@@ -1,0 +1,334 @@
+{% extends "path_base.html" %}
+{% block title %}正式库 (NL) · {{ library }}{% if ws.nl_version %} · {{ ws.nl_version }}{% endif %}{% endblock %}
+{% block breadcrumbs %}
+  <a href="{{ url_for('formal_portal_page', nl_version=ws.nl_version) }}">正式库 (NL) 门户</a>
+  <span class="crumb-sep" aria-hidden="true">/</span>
+  <span class="crumb-curr" translate="no">{{ vendor }} / {{ library }}</span>
+{% endblock %}
+
+{% macro copy_btn(path_text, aria_lbl) -%}
+<button type="button" class="copy-icon-btn" aria-label="{{ aria_lbl }}" title="{{ aria_lbl }}"
+        data-copy-text="{{ path_text|e }}"
+        onclick="window.aiLibCopy(this.getAttribute('data-copy-text'), this, '已复制正式 NL 路径')">
+  <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+</button>
+{%- endmacro %}
+
+{% block content %}
+<div class="page-head page-head-compact page-head-tight">
+  <div class="page-title-group">
+    <div class="page-h1-row">
+      <h1><span translate="no">{{ library }}</span> <span class="formal-h1-sub">· 正式库资产管理</span></h1>
+      {% if ws.nl_version %}<span class="tag tag-accent"><span class="dot" aria-hidden="true"></span><span translate="no">{{ ws.nl_version }}</span></span>{% endif %}
+      {% if ws.promotion %}
+        {% if ws.promotion.status == 'SYNCED' %}
+        <span class="state-ok-quiet"><span class="dot" aria-hidden="true"></span>{{ ws.promotion.status_text }}</span>
+        {% elif ws.promotion.status == 'UNACCEPTED_RAW' %}
+        <span class="state-quiet">{{ ws.promotion.status_text }}</span>
+        {% else %}
+        <span class="tag {{ ws.promotion.status_cls }}">{{ ws.promotion.status_text }}</span>
+        {% endif %}
+      {% endif %}
+    </div>
+    <div class="header-meta-strip">
+      <span class="policy-meta-text" translate="no">{{ vendor }} / {{ library }}{% if ws.active_snapshot %} · 快照 {{ ws.active_snapshot.snapshot_id }} · {{ ws.active_snapshot.file_count }} 份正式文件{% endif %}</span>
+    </div>
+  </div>
+  <div class="toolbar-group">
+    <a class="btn ghost btn-sm" href="{{ url_for('library_page', vendor=vendor, library=library) }}" title="切换到该库的 RAW 审查与合成有效版本工作台">
+      <span>切至 RAW 审查</span>
+      <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
+    </a>
+    {% if ws.has_formal %}
+    <a class="btn secondary btn-sm" id="formal-lib-filelist-btn" href="{{ url_for('formal_filelist_download', nl_version=ws.nl_version, vendor=vendor, library=library) }}">导出本库 Filelist</a>
+    {% endif %}
+  </div>
+</div>
+
+{% if not ws.has_formal %}
+<section class="card">
+  <div class="card-body">
+    <p class="mt-0"><strong>该库尚未收录任何 Formal (NL) 正式快照。</strong></p>
+    <p class="formal-card-sub">请先确认签核文件已软链入 NL 目录并执行一次 L1 同步。</p>
+  </div>
+</section>
+{% else %}
+
+{% set _latest_snap = ws.snapshots[-1] %}
+{% if ws.active_snapshot.snapshot_id != _latest_snap.snapshot_id %}
+<div class="formal-history-strip" role="status">
+  <span><strong>正在查看历史快照</strong>（<span class="mono" translate="no">{{ ws.active_snapshot.snapshot_id }}</span>），非当前最新正式版本。</span>
+  <a class="btn secondary btn-xs" href="{{ url_for('formal_library_page', vendor=vendor, library=library, nl_version=ws.nl_version) }}">切回最新快照</a>
+</div>
+{% endif %}
+
+<!-- 阶段切换 + 跨快照/静态体检触发栏 -->
+<div class="formal-stage-bar">
+  <div class="formal-stage-pills">
+    <span class="formal-stage-label">NL 阶段</span>
+    {% for st in ws.stages %}
+    <a class="formal-stage-pill {{ 'is-active' if st == ws.nl_version else '' }}"
+       {% if st == ws.nl_version %}aria-current="page"{% endif %}
+       href="{{ url_for('formal_library_page', vendor=vendor, library=library, nl_version=st) }}">{{ st }}</a>
+    {% endfor %}
+  </div>
+  <form method="post" action="{{ url_for('check') }}" class="formal-form-row" data-async-url="{{ url_for('api_job_check') }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="kind" value="formal">
+    <input type="hidden" name="vendor" value="{{ vendor }}">
+    <input type="hidden" name="library" value="{{ library }}">
+    <input type="hidden" name="nl_version" value="{{ ws.nl_version }}">
+    <input type="hidden" name="snapshot_id" value="{{ ws.active_snapshot.snapshot_id }}">
+    <input type="hidden" name="lazy_excel" value="1">
+    <select name="baseline_snapshot_id" class="ctrl-sm" aria-label="选择 Formal 体检基线快照">
+      <option value="auto" {% if ws.active_snapshot.prev_snapshot_id %}selected{% endif %}>自动对比同阶段上一快照{% if ws.active_snapshot.prev_snapshot_id %} ({{ ws.active_snapshot.prev_snapshot_id[-20:-5] }}){% else %}（无前序则静检）{% endif %}</option>
+      <option value="">仅当前快照静态体检（不跑 Diff）</option>
+      {% for cand in ws.baseline_candidates %}
+      <option value="{{ cand.snapshot_id }}">{{ '同阶段' if cand.is_same_stage else '跨阶段 ' ~ cand.nl_version }} · {{ cand.snapshot_id }} ({{ cand.file_count }}件)</option>
+      {% endfor %}
+    </select>
+    <button type="submit" class="btn primary btn-sm">执行正式库体检</button>
+  </form>
+</div>
+
+<!-- 最新 Formal 体检 3 句简报（若有） -->
+{% if active_formal_check_view %}
+{% set _afc = active_formal_check_view %}
+{% set _tone = 'fail' if _afc.quality.code == 'FAIL' else ('ok' if _afc.quality.code == 'SCOPE_PASS' else 'warn') %}
+<div class="formal-narrative-box tone-{{ _tone }}">
+  <div class="formal-narrative-main">
+    <div class="formal-narrative-meta">
+      <span class="tag {{ _afc.quality.cls }} tag-sm"><span class="dot" aria-hidden="true"></span>{{ _afc.quality.text }}</span>
+      <span class="muted text-xs mono" translate="no">{{ _afc.check_name }}</span>
+      {% if _afc.baseline_snapshot_id %}<span class="chip chip-xs">对比 {{ _afc.baseline_snapshot_id }}</span>{% endif %}
+    </div>
+    <p class="formal-narrative-text">{{ _afc.formal_narrative_zh }}</p>
+  </div>
+  <div class="formal-narrative-actions">
+    <a class="btn secondary btn-xs" href="{{ url_for('formal_check_view_page', vendor=vendor, library=library, name=_afc.check_name) }}">
+      <span>完整体检报告</span>
+      <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
+    </a>
+    <button type="button" class="btn ghost btn-xs" data-brief="{{ _afc.copyable_brief|e }}" onclick="window.aiLibCopy(this.getAttribute('data-brief'), this, '已复制正式库体检简报')">复制简报</button>
+  </div>
+</div>
+{% endif %}
+
+<!-- 本阶段 NL 快照演进链（单快照自动折叠为单行参照条，多快照展示横向演进卡片） -->
+{% if ws.snapshots|length <= 1 and ws.snapshots %}
+{% set _only_s = ws.snapshots[0] %}
+<div class="quiet-ref-bar formal-section-gap" aria-label="本阶段 Formal 首份快照">
+  <span><strong class="sec-idx">01</strong>{{ ws.nl_version }} 首份快照 · <span class="mono" translate="no">{{ _only_s.snapshot_id }}</span> · <span class="js-local-ts" data-utc-iso="{{ _only_s.observed_at }}" data-fmt="short" translate="no">{{ _only_s.observed_at[:16].replace('T', ' ') }}</span></span>
+  <span class="muted num">{{ _only_s.file_count }} 份正式文件 · {{ _only_s.raw_versions|length }} 个 RAW 版本</span>
+</div>
+{% else %}
+<section class="card formal-section-gap" aria-label="本阶段 Formal 快照演进链">
+  <div class="card-head">
+    <div>
+      <h2><span class="sec-idx">01</span>{{ ws.nl_version }} 快照演进链（共 {{ ws.snapshots|length }} 份）</h2>
+      <p class="formal-card-sub">每次向 {{ ws.nl_version }} 合入/替换签核文件后沉淀一份不可变快照；点击任意卡片切换查看该时刻的正式资产与变化</p>
+    </div>
+  </div>
+  <div class="formal-snap-rail">
+    {% for s in ws.snapshots|reverse %}
+    {% set _is_cur_snap = (s.snapshot_id == ws.active_snapshot.snapshot_id) %}
+    <a class="formal-snap-card {{ 'is-active' if _is_cur_snap else '' }}"
+       {% if _is_cur_snap %}aria-current="page"{% endif %}
+       href="{{ url_for('formal_library_page', vendor=vendor, library=library, nl_version=ws.nl_version, snapshot=s.snapshot_id) }}">
+      <div class="formal-snap-head">
+        <span class="formal-snap-time js-local-ts" data-utc-iso="{{ s.observed_at }}" data-fmt="short" translate="no">{{ s.observed_at[:16].replace('T', ' ') }}</span>
+        {% if s.latest_check %}
+        <span class="tag {{ s.latest_check.quality_cls }} tag-sm">{{ s.latest_check.quality_text }}</span>
+        {% else %}
+        <span class="state-quiet"><span class="dot-hollow" aria-hidden="true"></span>未检</span>
+        {% endif %}
+      </div>
+      <div class="formal-snap-stat"><strong>{{ s.file_count }} 份正式文件</strong> · {{ s.raw_versions|length }} 个 RAW 版本</div>
+      <div class="formal-snap-delta">{{ s.delta_text }}</div>
+      <div class="formal-snap-id" title="{{ s.snapshot_id }}" translate="no">{{ s.snapshot_id }}</div>
+    </a>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+<!-- 反展平正式文件结构化浏览器 -->
+<section class="card formal-section-gap" aria-label="反展平正式文件清单">
+  <div class="card-head">
+    <div>
+      <h2><span class="sec-idx">02</span>反展平正式文件清单（{{ ws.files|length }} 份）</h2>
+      <p class="formal-card-sub">
+        {% if ws.snapshot_diff and ws.snapshot_diff.has_baseline %}
+        对比上一快照 <span class="mono" translate="no">{{ ws.snapshot_diff.baseline_snapshot_id }}</span>：
+        新合入 <strong>{{ ws.snapshot_diff.counts.added }}</strong> · 版本更新 <strong>{{ ws.snapshot_diff.counts.updated }}</strong> · 移除 <strong>{{ ws.snapshot_diff.counts.removed }}</strong> · 沿用 {{ ws.snapshot_diff.counts.unchanged }}
+        {% else %}
+        当前为 {{ ws.nl_version }} 阶段首份快照 · 已按 View 与来源 RAW 版本结构化展开
+        {% endif %}
+      </p>
+    </div>
+    <div class="formal-head-controls">
+      <select id="fl-view" class="ctrl-sm" aria-label="按 View 筛选正式文件" onchange="filterFormalLibFiles()">
+        <option value="">全部 View</option>
+        {% for v in ws.views %}<option value="{{ v }}">{{ v }}</option>{% endfor %}
+      </select>
+      <select id="fl-delta" class="ctrl-sm" aria-label="按快照变化筛选正式文件" onchange="filterFormalLibFiles()">
+        <option value="">全部变化</option>
+        <option value="CHANGED">仅本次新增/更新</option>
+        <option value="ADDED">仅新合入</option>
+        <option value="UPDATED">仅版本更新</option>
+      </select>
+      <input type="search" id="fl-q" class="ctrl-sm" aria-label="按文件名、Macro 或 Corner 筛选正式文件"
+             placeholder="筛选文件名或 Macro…" autocomplete="off" spellcheck="false" oninput="filterFormalLibFiles()">
+      <button type="button" class="btn secondary btn-xs" onclick="copyVisibleFormalPaths(this)">复制可见路径</button>
+    </div>
+  </div>
+  {% if ws.snapshot_diff and ws.snapshot_diff.removed %}
+  <details class="formal-removed-box">
+    <summary>较上一快照已移除的文件（{{ ws.snapshot_diff.removed|length }} 份，不包含在下方当前清单与复制路径中）</summary>
+    <ul class="formal-removed-list">
+      {% for rem in ws.snapshot_diff.removed %}
+      <li translate="no">[{{ rem.view }}] {{ rem.link_path }}（原 RAW：{{ rem.old_raw_version }}）</li>
+      {% endfor %}
+    </ul>
+  </details>
+  {% endif %}
+  <div class="table-wrap">
+    <table class="data-table table-dense" id="formal-lib-files-table">
+      <thead>
+        <tr>
+          <th class="w-80">View</th>
+          <th class="w-96">较上次变化</th>
+          <th>正式文件名 / 绝对路径</th>
+          <th>来源 RAW 版本</th>
+          <th>PVT / Corner</th>
+          <th>Macro / 尺寸</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for f in ws.files %}
+        <tr data-view="{{ f.view }}" data-delta="{{ f.delta_change }}" data-nl-path="{{ f.full_nl_path }}"
+            data-search="{{ (f.filename ~ ' ' ~ f.link_path ~ ' ' ~ f.raw_version ~ ' ' ~ f.corner ~ ' ' ~ (f.macros|join(' ')))|lower }}">
+          <td><span class="chip chip-xs" translate="no">{{ f.view }}</span></td>
+          <td>
+            {% if f.delta_change == 'ADDED' %}<span class="tag tag-new tag-sm">新合入</span>
+            {% elif f.delta_change == 'UPDATED' %}<span class="tag tag-partial tag-sm">版本更新</span>
+            {% elif f.delta_change == 'INITIAL' %}<span class="tag tag-accent tag-sm">阶段首版</span>
+            {% else %}<span class="state-quiet">沿用不变</span>{% endif %}
+          </td>
+          <td>
+            <div class="mono text-xs" translate="no"><strong>{{ f.filename }}</strong></div>
+            <div class="copy-path-row">
+              <span class="copy-path-code" title="{{ f.full_nl_path }}" translate="no">{{ f.full_nl_path }}</span>
+              {{ copy_btn(f.full_nl_path, '复制 ' ~ f.filename ~ ' 正式路径') }}
+            </div>
+          </td>
+          <td class="formal-ver-cell" translate="no">
+            {{ f.raw_version }}
+            {% if f.delta_change == 'UPDATED' and f.old_raw_version %}<div class="formal-delta-time">旧: {{ f.old_raw_version }}</div>{% endif %}
+          </td>
+          <td class="formal-corner-cell" translate="no">{{ f.corner or '—' }}</td>
+          <td class="formal-spec-cell">
+            {% if f.macros %}
+              <div class="formal-spec-macro" title="{{ f.macros|join(', ') }}" translate="no">{{ f.macros[:3]|join(', ') }}{% if f.macro_count > 3 %} 等{{ f.macro_count }}个{% endif %}</div>
+              {% if f.macro_sizes %}<div class="formal-spec-sub">{{ f.macro_sizes[:2]|join('; ') }}</div>{% elif f.pin_count %}<div class="formal-spec-sub">{{ f.pin_count }} pins</div>{% endif %}
+            {% else %}<span class="muted">—</span>{% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+        <tr id="formal-lib-files-empty" hidden>
+          <td colspan="6" class="formal-empty-cell">当前筛选条件下无匹配文件。<button type="button" class="btn ghost btn-xs" onclick="resetFormalLibFileFilters()">清除筛选</button></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<!-- 只读 RAW → NL 签核交接对照（明确区分已签核 vs 最新合成版本） -->
+{% if ws.promotion and (ws.promotion.drifted_items or ws.promotion.missing_in_nl_items) %}
+{% set _dr_tot = ws.promotion.drifted_items|length %}
+{% set _ms_tot = ws.promotion.missing_in_nl_items|length %}
+<section class="card" aria-label="RAW 到 NL 待合入建议清单">
+  <div class="card-head">
+    <div>
+      <h2><span class="sec-idx">03</span>RAW → NL 只读交接核对（对比{{ '已人工签核' if ws.promotion.accepted_revision else '最新合成有效版' }} <span class="mono" translate="no">{{ ws.promotion.compared_revision }}</span>）</h2>
+      <p class="formal-card-sub">仅供库管理员核对哪些 RAW 文件尚未合入 {{ ws.nl_version }}；系统严格只读，不自动修改外部 NL 目录</p>
+    </div>
+    <span class="tag {{ ws.promotion.status_cls }} tag-sm">{{ ws.promotion.status_text }}</span>
+  </div>
+  <div class="table-wrap">
+    <table class="data-table table-dense" id="formal-drift-table">
+      <thead><tr><th class="w-80">View</th><th>RAW 文件路径</th><th class="w-120">差异类型</th><th>RAW 版本</th><th>当前 NL 版本</th></tr></thead>
+      <tbody>
+        {% for d in ws.promotion.drifted_items[:40] %}
+        <tr>
+          <td><span class="chip chip-xs">{{ d.view }}</span></td>
+          <td class="mono text-xs" translate="no">{{ d.path }}</td>
+          <td><span class="tag tag-partial tag-sm">NL 滞后待更新</span></td>
+          <td class="formal-ver-cell" translate="no">{{ d.effective_version }}</td>
+          <td class="formal-ver-cell" translate="no">{{ d.formal_version }}</td>
+        </tr>
+        {% endfor %}
+        {% for m in ws.promotion.missing_in_nl_items[:40] %}
+        <tr>
+          <td><span class="chip chip-xs">{{ m.view }}</span></td>
+          <td class="mono text-xs" translate="no">{{ m.path }}</td>
+          <td><span class="tag tag-failed tag-sm">NL 尚未收录</span></td>
+          <td class="formal-ver-cell" translate="no">{{ m.effective_version }}</td>
+          <td class="formal-ver-cell muted">—</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if _dr_tot > 40 or _ms_tot > 40 %}
+  <div class="formal-status-strip">仅展示前 40 项滞后与 40 项未收录（共滞后 {{ _dr_tot }} · 未收录 {{ _ms_tot }}）</div>
+  {% endif %}
+</section>
+{% endif %}
+
+<script>
+function filterFormalLibFiles() {
+  var vw = document.getElementById('fl-view').value;
+  var dl = document.getElementById('fl-delta').value;
+  var q = (document.getElementById('fl-q').value || '').trim().toLowerCase();
+  var shown = 0;
+  document.querySelectorAll('#formal-lib-files-table tbody tr[data-nl-path]').forEach(function(tr) {
+    var okV = !vw || tr.getAttribute('data-view') === vw;
+    var dt = tr.getAttribute('data-delta');
+    var okD = !dl || (dl === 'CHANGED' ? (dt === 'ADDED' || dt === 'UPDATED') : dt === dl);
+    var okQ = !q || (tr.getAttribute('data-search') || '').indexOf(q) !== -1;
+    var vis = okV && okD && okQ;
+    tr.style.display = vis ? '' : 'none';
+    if (vis) shown++;
+  });
+  var emptyRow = document.getElementById('formal-lib-files-empty');
+  if (emptyRow) emptyRow.hidden = (shown > 0);
+  var flBtn = document.getElementById('formal-lib-filelist-btn');
+  if (flBtn) {
+    try {
+      var u = new URL(flBtn.href, window.location.origin);
+      if (vw) u.searchParams.set('view', vw); else u.searchParams.delete('view');
+      if (q) u.searchParams.set('q', q); else u.searchParams.delete('q');
+      flBtn.href = u.pathname + u.search;
+    } catch (e) {}
+  }
+}
+function resetFormalLibFileFilters() {
+  document.getElementById('fl-view').value = '';
+  document.getElementById('fl-delta').value = '';
+  document.getElementById('fl-q').value = '';
+  filterFormalLibFiles();
+}
+function copyVisibleFormalPaths(btn) {
+  var out = [];
+  document.querySelectorAll('#formal-lib-files-table tbody tr[data-nl-path]').forEach(function(tr) {
+    if (tr.style.display !== 'none') {
+      var p = tr.getAttribute('data-nl-path');
+      if (p) out.push(p);
+    }
+  });
+  if (out.length) window.aiLibCopy(out.join('\n'), btn, '已复制 ' + out.length + ' 条可见正式 NL 路径');
+}
+</script>
+{% endif %}
+{% endblock %}

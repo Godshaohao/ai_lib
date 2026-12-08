@@ -8,8 +8,9 @@ Design invariants:
 """
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, defaultdict
 import csv
+import json
 import os
 from pathlib import Path
 
@@ -24,16 +25,136 @@ UNRESOLVED_REASON_LABELS = {
     'READLINK_ERROR': '软链不可读取',
     'RAW_TARGET_CHANGED': '指向的 RAW 软链已变更',
     'UNMATCHED': '无法归属到任何已盘点 RAW 交付',
+    'RAW_VERSION_INCOMPLETE': 'RAW 交付盘点失败',
+    'RAW_EXTERNAL_TARGET': 'RAW 链接目标超出已配置来源',
+    'RAW_UNVERSIONED': 'RAW 库根散文件',
+    'RAW_VERSION_UNREGISTERED': 'RAW 版本尚未登记',
+    'RAW_MEMBER_NOT_ARCHIVED': '文件未纳入已登记交付',
     'AMBIGUOUS': '目标匹配多个 RAW 来源（归属歧义）',
-    'DIRECTORY_SYMLINK': '指向 RAW 的目录软链未展开',
+    'DIRECTORY_SYMLINK': '目录软链无法安全展开',
+    'DIRECTORY_CYCLE': '目录软链形成回环',
+    'DIRECTORY_ERROR': 'NL 目录或成员不可读取',
     'WALK_ERROR': '目录遍历读取异常',
 }
 
 NL_ONLY_LABELS = {
+    'NL_ONLY:EXCLUDED': '按配置排除',
     'NL_ONLY:FILE': 'NL 独立普通文件（不在 RAW 中）',
     'NL_ONLY:LINK': 'NL 独立文件软链（指向 RAW 外）',
     'NL_ONLY:DIRECTORY_LINK': 'NL 独立目录软链（指向 RAW 外）',
 }
+
+ISSUE_ACTIONS = {
+    'RAW_VERSION_INCOMPLETE': '核对 RAW 失败路径。确认属于辅助目录后，可为该库配置 raw_ignore_patterns，再同步该库。',
+    'RAW_EXTERNAL_TARGET': '核实外部目标和权限。属于现有 RAW 库的软链目标时，配置 raw_link_roots，再同步该库。',
+    'RAW_UNVERSIONED': '核对供应商交付版本。将文件登记到实际交付版本后，再同步该库。',
+    'RAW_VERSION_UNREGISTERED': '核对 RAW 版本目录并登记交付，再同步 Formal。',
+    'RAW_MEMBER_NOT_ARCHIVED': '核对归档清单与现场路径。若是新增文件，登记新的供应商交付版本。',
+    'RAW_TARGET_CHANGED': '检查 RAW 软链是否改指向，保留原交付证据并核对新来源。',
+    'AMBIGUOUS': '核对列出的候选来源，确定实际引用的 RAW 库和交付版本。',
+    'UNMATCHED': '核对正式链接与 RAW 配置后重扫，以获取归属证据。',
+}
+
+
+def _issue_evidence(row):
+    if len(row) < 10:
+        return {}
+    try:
+        evidence = json.loads(row[9])
+    except ValueError:
+        return {}
+    if not isinstance(evidence, dict):
+        return {}
+    sources = evidence.get('sources')
+    return {
+        'detail': str(evidence.get('detail') or ''),
+        'sources': [
+            {key: str(source.get(key) or '') for key in ('vendor', 'library', 'version')}
+            for source in sources if isinstance(source, dict) and source.get('vendor') and source.get('library')
+        ] if isinstance(sources, list) else [],
+    }
+
+
+def _issue_libraries(issue):
+    return {(source['vendor'], source['library']) for source in issue.get('sources', ())}
+
+
+def _scoped_issue_rows(runs, substantive):
+    """Apply newer single-library evidence only within its proven scope."""
+    baseline = next((i for i in range(len(runs) - 1, -1, -1) if not runs[i]['scope']), -1)
+    wider_scope = []
+    by_library = defaultdict(list)
+    for item in substantive['unresolved'] if baseline >= 0 else ():
+        libraries = _issue_libraries(item)
+        if len(libraries) == 1:
+            by_library[next(iter(libraries))].append(item)
+        else:
+            wider_scope.append(item)
+    for run in runs[baseline + 1:]:
+        if not run['scope'] or '/' not in run['scope'] or run['nl_root'] != substantive['nl_root']:
+            continue
+        library = tuple(run['scope'].split('/', 1))
+        incoming = run['unresolved']
+        local = [item for item in incoming if _issue_libraries(item) == {library}]
+        if len(local) == len(incoming):
+            by_library[library] = local
+        else:
+            by_library[library].extend(local)
+            wider_scope.extend(item for item in incoming if len(_issue_libraries(item)) != 1)
+    rows = [item for _, entries in sorted(by_library.items()) for item in entries]
+    return list({item['path']: item for item in (*rows, *wider_scope)}.values())
+
+
+def _issue_group_id(item):
+    sources = ';'.join(f"{s['vendor']}/{s['library']}/{s['version']}" for s in item.get('sources', ()))
+    return f"{item['nl_version']}|{item['reason']}|{sources}"
+
+
+def _group_issues(items):
+    groups = {}
+    for item in items:
+        group_id = _issue_group_id(item)
+        if group_id not in groups:
+            sources = item.get('sources', [])
+            scope = sources[0] if len(sources) == 1 else {}
+            groups[group_id] = {
+                'id': group_id, 'nl_version': item['nl_version'], 'reason': item['reason'],
+                'reason_label': item['reason_label'], 'sources': sources,
+                'vendor': scope.get('vendor'), 'library': scope.get('library'), 'version': scope.get('version'),
+                'count': 0, 'action': ISSUE_ACTIONS.get(item['reason'], '检查正式路径、软链目标和目录读取权限，再重新同步。'),
+            }
+        groups[group_id]['count'] += 1
+    return sorted(groups.values(), key=lambda group: (bool(group['sources']), -group['count'], group['id']))
+
+
+def read_formal_issue_page(work, nl_version, group_id, page=1, page_size=25):
+    stage = _parse_formal_observations(Path(work)).get(nl_version, {})
+    items = [item for item in stage.get('unresolved', ()) if _issue_group_id(item) == group_id]
+    page_count = max(1, (len(items) + page_size - 1) // page_size)
+    page = min(page_count, max(1, page))
+    start = (page - 1) * page_size
+    details = {item.get('detail') or '' for item in items}
+    return {
+        'items': items[start:start + page_size], 'total': len(items), 'page': page, 'page_count': page_count,
+        'shared_detail': details.pop() if len(details) == 1 else '',
+    }
+
+
+def library_formal_issues(stage, vendor, library, snapshot=None):
+    """Include issues affecting this source or an address in its retained snapshot."""
+    items = (stage or {}).get('unresolved', ())
+    snapshot_paths = set()
+    if items and snapshot and snapshot['root'] == stage['nl_root']:
+        for versions in snapshot['views'].values():
+            for links in versions.values():
+                for link in links:
+                    path = Path(link['path'])
+                    snapshot_paths.add(path.as_posix())
+                    snapshot_paths.update(parent.as_posix() for parent in path.parents)
+    return [
+        item for item in items
+        if item['path'] in snapshot_paths or not _issue_libraries(item) or (vendor, library) in _issue_libraries(item)
+    ]
 
 
 def _parse_formal_observations(work: Path) -> dict[str, dict]:
@@ -111,6 +232,7 @@ def _parse_formal_observations(work: Path) -> dict[str, dict]:
                     'path': rel_path,
                     'target': target,
                     'resolved': resolved,
+                    **_issue_evidence(row),
                 })
 
     stages: dict[str, dict] = {}
@@ -128,14 +250,13 @@ def _parse_formal_observations(work: Path) -> dict[str, dict]:
                 v, lib = r['scope'].split('/', 1)
                 scoped_latest[(v, lib)] = r
 
-        obs_status = substantive['status'] if substantive['status'] in ('COMPLETE', 'PARTIAL') else (
-            'PARTIAL' if substantive['unresolved'] else 'COMPLETE'
-        )
-        reason_counts = dict(sorted(Counter(x['reason'] for x in substantive['unresolved']).items()))
+        unresolved = _scoped_issue_rows(run_list, substantive)
+        obs_status = 'PARTIAL' if unresolved or (substantive['status'] == 'PARTIAL' and not substantive['unresolved']) else 'COMPLETE'
+        reason_counts = dict(sorted(Counter(x['reason'] for x in unresolved).items()))
         nl_only_counts = dict(sorted(Counter(x['kind'] for x in substantive['nl_only']).items()))
 
-        if obs_status == 'PARTIAL' or substantive['unresolved']:
-            health_code, health_text, health_cls = 'ISSUES', '存在断链或归属异常', 'tag-failed'
+        if obs_status == 'PARTIAL':
+            health_code, health_text, health_cls = 'ISSUES', '存在来源待办', 'tag-failed'
         elif substantive['nl_only']:
             health_code, health_text, health_cls = 'WARNING', '链接完整（含 NL 独立条目）', 'tag-partial'
         else:
@@ -150,11 +271,11 @@ def _parse_formal_observations(work: Path) -> dict[str, dict]:
             'deduplicated': bool(latest_any['deduplicated']),
             'matched_count': substantive['matched_count'],
             'matched_by_lib': dict(substantive['matched_by_lib']),
-            'unresolved_count': len(substantive['unresolved']),
+            'unresolved_count': len(unresolved),
             'nl_only_count': len(substantive['nl_only']),
             'reason_counts': reason_counts,
             'nl_only_counts': nl_only_counts,
-            'unresolved': substantive['unresolved'],
+            'unresolved': unresolved,
             'nl_only': substantive['nl_only'],
             'scoped_latest': scoped_latest,
             'health_code': health_code,
@@ -212,7 +333,7 @@ def summarize_workspace_formal_health(
     if not stages_out:
         h_code, h_text, h_cls = 'NO_FORMAL', '尚无 Formal 观察记录', 'tag-inherited'
     elif unresolved_all or partial_stages > 0:
-        h_code, h_text, h_cls = 'ISSUES', f'发现 {len(unresolved_all)} 项断链或归属异常', 'tag-failed'
+        h_code, h_text, h_cls = 'ISSUES', f'有 {len(unresolved_all)} 条来源待办记录', 'tag-failed'
     elif nl_only_all:
         h_code, h_text, h_cls = 'WARNING', f'链接完整 · 含 {len(nl_only_all)} 项 NL 独立条目', 'tag-partial'
     else:
@@ -232,10 +353,12 @@ def summarize_workspace_formal_health(
             'matched': matched_total,
             'unresolved': len(unresolved_all),
             'nl_only': len(nl_only_all),
+            'excluded': nl_only_totals['NL_ONLY:EXCLUDED'],
             'reason_counts': dict(sorted(reason_totals.items())),
             'nl_only_counts': dict(sorted(nl_only_totals.items())),
         },
         'stages': stages_out,
+        'issue_groups': _group_issues(unresolved_all),
         'unresolved_items': unresolved_all[:cap],
         'unresolved_truncated': len(unresolved_all) > cap,
         'nl_only_items': nl_only_all[:cap],
@@ -536,21 +659,36 @@ def evaluate_library_formal_health(
 
     obs_stage = stages_map.get(active_nl) if active_nl else None
     scoped_obs = (obs_stage or {}).get('scoped_latest', {}).get((vendor, library)) if obs_stage else None
-    obs_status = (obs_stage or {}).get('observation_status') or 'NO_OBSERVATION'
     ws_unresolved = (obs_stage or {}).get('unresolved') or []
     ws_nl_only = (obs_stage or {}).get('nl_only') or []
-
-    likely_unresolved = [x for x in ws_unresolved if _path_hints_library(x, vendor, library)]
+    snapshot_doc = None
+    if active_snap and ws_unresolved:
+        folder = library_folder(work_path, vendor, library)
+        for path in archive_files(folder, 'formal', active_snap['snapshot_id']):
+            if path.is_symlink():
+                continue
+            try:
+                snapshot_doc = read_json_readonly(path, 'formal_path')
+            except (OSError, ValueError, TypeError):
+                continue
+            break
+    blocking = library_formal_issues(obs_stage, vendor, library, snapshot_doc)
+    related = [x for x in blocking if _issue_libraries(x)]
+    unscoped = len(blocking) - len(related)
+    legacy_partial = obs_stage and obs_stage['observation_status'] == 'PARTIAL' and not ws_unresolved
+    obs_status = 'PARTIAL' if blocking or legacy_partial else ('COMPLETE' if obs_stage else 'NO_OBSERVATION')
+    likely_unresolved = [x for x in blocking if _issue_libraries(x) or _path_hints_library(x, vendor, library)]
     likely_nl_only = [x for x in ws_nl_only if _path_hints_library(x, vendor, library)]
 
     if active_snap is None and obs_stage is None:
         h_code, h_text, h_cls = 'NO_FORMAL', '尚无 Formal 快照', 'tag-inherited'
-    elif obs_status == 'PARTIAL' or ws_unresolved:
-        h_code, h_text, h_cls = 'ISSUES', f'NL 盘点存在异常（全区 {len(ws_unresolved)} 项）', 'tag-failed'
+    elif obs_status == 'PARTIAL':
+        text = f'本库 {len(related)} 条来源待办' if related else '阶段有待确认范围的记录'
+        h_code, h_text, h_cls = 'ISSUES', text, 'tag-failed'
     elif active_snap is None:
         h_code, h_text, h_cls = 'WARNING', '已盘点 NL，但尚未匹配到本库软链', 'tag-partial'
-    elif ws_nl_only:
-        h_code, h_text, h_cls = 'WARNING', f'本库快照完整（全区含 {len(ws_nl_only)} 项 NL 独立条目）', 'tag-partial'
+    elif likely_nl_only:
+        h_code, h_text, h_cls = 'WARNING', '本库快照完整，另有可能相关的独立条目', 'tag-partial'
     else:
         h_code, h_text, h_cls = 'HEALTHY', '本库 Formal 链接健康完整', 'tag-new'
 
@@ -581,6 +719,9 @@ def evaluate_library_formal_health(
             'workspace_matched_count': int((obs_stage or {}).get('matched_count', 0)),
             'workspace_unresolved_count': len(ws_unresolved),
             'workspace_nl_only_count': len(ws_nl_only),
+            'library_unresolved_count': len(related),
+            'unscoped_unresolved_count': unscoped,
+            'issue_groups': _group_issues(related),
             'reason_counts': (obs_stage or {}).get('reason_counts') or {},
             'nl_only_counts': (obs_stage or {}).get('nl_only_counts') or {},
             'likely_unresolved': likely_unresolved[:cap],

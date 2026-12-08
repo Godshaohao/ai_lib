@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#f7f8fa">
+<meta name="theme-color" content="#f6f7f9">
 <meta name="csrf-token" content="{{ csrf }}">
 <title>{% block title %}AI LIB{% endblock %} · AI LIB 库质量工作台</title>
 <link rel="stylesheet" href="{{ url_for('static', filename='path_workbench.css', v=asset_version) }}">
@@ -33,6 +33,18 @@
         <span translate="no">AI LIB</span>
         <span class="brand-sub">库质量工作台</span>
       </a>
+      {% set _in_formal_plane = (request.endpoint in ('formal_portal_page', 'formal_library_page', 'formal_check_view_page')) %}
+      {% set _cur_nl_ver = (overview.nl_version if (overview is defined and overview and overview.nl_version) else (ws.nl_version if (ws is defined and ws and ws.nl_version) else (data.nl_version if (data is defined and data and data.nl_version) else request.args.get('nl_version', '')))) %}
+      <nav class="plane-switcher" aria-label="双工作面切换">
+        <a class="plane-pill {{ 'is-active' if not _in_formal_plane else '' }}"
+           href="{{ url_for('overview') }}"
+           {% if not _in_formal_plane %}aria-current="page"{% endif %}
+           title="RAW 交付审查、合成有效版本与签核把关">RAW 审查</a>
+        <a class="plane-pill {{ 'is-active' if _in_formal_plane else '' }}"
+           href="{{ url_for('formal_portal_page', nl_version=_cur_nl_ver or none) }}"
+           {% if _in_formal_plane %}aria-current="page"{% endif %}
+           title="正式库 (NL) 反展平管理、跨快照体检与工作人员资产服务">正式库 (NL)</a>
+      </nav>
       <nav class="crumb" aria-label="当前位置">
         <span class="crumb-sep" aria-hidden="true">/</span>
         {% block breadcrumbs %}<span id="topbar-crumb-curr" class="crumb-curr">工作台总览</span>{% endblock %}
@@ -41,6 +53,7 @@
     <div class="topbar-right">
       {% block topbar_right %}{% endblock %}
       <button type="button" id="agent-sidecar-toggle-btn" class="btn ghost btn-sm"
+              aria-expanded="false" aria-controls="agent-sidecar"
               onclick="toggleAgentSidecar()"
               title="打开或收起 QoR 质量审查顾问（签核把关、跨版本影响、Vendor 缺陷单与离线桥接）">
         <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg>
@@ -69,6 +82,32 @@
   <aside id="app-sidebar" class="app-sidebar" aria-label="工作区侧边导航">
     <nav class="sidebar-scroll" aria-label="主导航">
       {% if _has_lib_ctx %}
+      {% if _in_formal_plane %}
+      <div class="sidebar-group sidebar-ctx-group">
+        <a class="sidebar-back-link" href="{{ url_for('formal_portal_page', nl_version=_cur_nl_ver or none) }}">
+          <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+          <span>返回正式库 (NL) 门户</span>
+        </a>
+        <div class="sidebar-ctx-title" title="{{ vendor }} / {{ library }}">
+          <span class="sidebar-ctx-vendor" translate="no">{{ vendor }}</span>
+          <strong class="sidebar-ctx-lib" translate="no">{{ library }}</strong>
+        </div>
+        <a class="sidebar-item {{ 'active' if request.endpoint == 'formal_library_page' else '' }}"
+           {% if request.endpoint == 'formal_library_page' %}aria-current="page"{% endif %}
+           href="{{ url_for('formal_library_page', vendor=vendor, library=library, nl_version=_cur_nl_ver or none) }}">
+          <svg class="ico ico-sm sidebar-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+          <span class="sidebar-label">正式资产与演进</span>
+        </a>
+        <a class="sidebar-item" href="{{ url_for('formal_portal_page', nl_version=_cur_nl_ver or none, tab='assets', vendor=vendor, library=library) }}">
+          <svg class="ico ico-sm sidebar-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <span class="sidebar-label">跨库资产检索</span>
+        </a>
+        <a class="sidebar-item" href="{{ url_for('library_page', vendor=vendor, library=library) }}" title="切换至该库的 RAW 交付审查工作面">
+          <svg class="ico ico-sm sidebar-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
+          <span class="sidebar-label">切至 RAW 审查</span>
+        </a>
+      </div>
+      {% else %}
       {% set _ctx_ip = business_ip if business_ip is defined else '' %}
       {% set _ctx_rev = revision if revision is defined else '' %}
       {% set _nr_cnt = (organizer_state.needs_review|length) if (organizer_state is defined and organizer_state and organizer_state.needs_review) else 0 %}
@@ -150,6 +189,7 @@
         {% endif %}
       </div>
       {% endif %}
+      {% endif %}
 
       {% set _libs_total = all_libraries_total if all_libraries_total is defined else (all_libraries|length if all_libraries else 0) %}
       {% if _has_lib_ctx %}
@@ -161,6 +201,25 @@
       {% endif %}
 
       <div class="sidebar-group {{ 'sidebar-libs-group' if _has_lib_ctx else '' }}">
+        {% if _in_formal_plane %}
+        <div class="sidebar-group-label">正式库 (NL) 导航</div>
+        {% set _fp_tab = active_tab if active_tab is defined else '' %}
+        <a class="sidebar-item {{ 'active' if request.endpoint == 'formal_portal_page' and _fp_tab == 'libraries' else '' }}"
+           href="{{ url_for('formal_portal_page', nl_version=_cur_nl_ver or none, tab='libraries') }}">
+          <svg class="ico ico-sm sidebar-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+          <span class="sidebar-label">正式库台账</span>
+        </a>
+        <a class="sidebar-item {{ 'active' if request.endpoint == 'formal_portal_page' and _fp_tab == 'assets' else '' }}"
+           href="{{ url_for('formal_portal_page', nl_version=_cur_nl_ver or none, tab='assets') }}">
+          <svg class="ico ico-sm sidebar-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <span class="sidebar-label">工作人员资产检索</span>
+        </a>
+        <a class="sidebar-item {{ 'active' if request.endpoint == 'formal_portal_page' and _fp_tab == 'external' else '' }}"
+           href="{{ url_for('formal_portal_page', nl_version=_cur_nl_ver or none, tab='external') }}">
+          <svg class="ico ico-sm sidebar-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+          <span class="sidebar-label">Formal 来源治理</span>
+        </a>
+        {% else %}
         <div class="sidebar-group-label">全局导航</div>
         {% set _ops_warn_cnt = (formal_health.totals.unresolved if (formal_health is defined and formal_health and formal_health.totals and formal_health.totals.unresolved) else 0) %}
         {% set _nav_items = [
@@ -189,6 +248,7 @@
           </a>
           {% endif %}
         {% endfor %}
+        {% endif %}
       </div>
 
       {% if all_libraries %}
@@ -252,7 +312,7 @@
         <!-- 大工作区（>50 库，例如 10 Vendor / 500 库）：默认按供应商目录收拢，点击任一 Vendor 或输入筛选即按需拉取，绝不平铺 500 行 -->
         <div id="sidebar-vendor-dir" class="sidebar-vendor-dir" aria-label="按供应商目录浏览来源库">
           {% if _has_lib_ctx %}
-          <a class="sidebar-lib-item active" aria-current="page" href="{{ url_for('library_page', vendor=vendor, library=library) }}" title="当前库：{{ vendor }} / {{ library }}">
+          <a class="sidebar-lib-item active" aria-current="page" href="{{ url_for('formal_library_page', vendor=vendor, library=library, nl_version=_cur_nl_ver or none) if _in_formal_plane else url_for('library_page', vendor=vendor, library=library) }}" title="当前库：{{ vendor }} / {{ library }}">
             <span class="sidebar-lib-name" translate="no">{{ library }}</span>
             <span class="sidebar-lib-vendor" translate="no">{{ vendor }}</span>
           </a>
@@ -289,7 +349,7 @@
               <li data-vendor="{{ item.vendor }}" data-iptype="{{ item.ip_type or '' }}" data-search="{{ (item.vendor ~ ' ' ~ item.library ~ ' ' ~ (item.ip_type or ''))|lower }}">
                 <a class="sidebar-lib-item {{ 'active' if _lib_active else '' }}"
                    {% if _lib_active %}aria-current="page"{% endif %}
-                   href="{{ url_for('library_page', vendor=item.vendor, library=item.library) }}"
+                   href="{{ url_for('formal_library_page', vendor=item.vendor, library=item.library, nl_version=_cur_nl_ver or none) if _in_formal_plane else url_for('library_page', vendor=item.vendor, library=item.library) }}"
                    title="{{ item.vendor }} / {{ item.library }}">
                   <span class="sidebar-lib-name" translate="no">{{ item.library }}</span>
                   {% if item.ip_type %}<span class="sidebar-lib-vendor" translate="no">{{ item.ip_type }}</span>{% endif %}
@@ -307,7 +367,7 @@
           <li data-vendor="{{ item.vendor }}" data-iptype="{{ item.ip_type or '' }}" data-search="{{ (item.vendor ~ ' ' ~ item.library ~ ' ' ~ (item.ip_type or ''))|lower }}">
             <a class="sidebar-lib-item {{ 'active' if _lib_active else '' }}"
                {% if _lib_active %}aria-current="page"{% endif %}
-               href="{{ url_for('library_page', vendor=item.vendor, library=item.library) }}"
+               href="{{ url_for('formal_library_page', vendor=item.vendor, library=item.library, nl_version=_cur_nl_ver or none) if _in_formal_plane else url_for('library_page', vendor=item.vendor, library=item.library) }}"
                title="{{ item.vendor }} / {{ item.library }}">
               <span class="sidebar-lib-name" translate="no">{{ item.library }}</span>
               <span class="sidebar-lib-vendor" translate="no">{{ item.vendor }}</span>
@@ -399,6 +459,7 @@
 
 <button type="button" id="job-reopen-btn" class="job-reopen" hidden onclick="reopenJobPanel()">查看任务进度</button>
 <div class="pending" id="pending" hidden role="status" aria-live="polite">正在处理，请稍候…</div>
+<div class="copy-toast" id="copy-toast" hidden role="status" aria-live="polite"></div>
 {% include "path_agent_sidecar.html" %}
 <script>
 window.__AI_LIB_CONTEXT__ = {{ {
@@ -411,6 +472,12 @@ window.__AI_LIB_CONTEXT__ = {{ {
 } | tojson }};
 </script>
 <script src="{{ url_for('static', filename='path_workbench.js', v=asset_version) }}"></script>
+<script src="{{ url_for('static', filename='workbench_nav.js', v=asset_version) }}"></script>
+<script src="{{ url_for('static', filename='workbench_library.js', v=asset_version) }}"></script>
+<script src="{{ url_for('static', filename='workbench_config.js', v=asset_version) }}"></script>
+<script src="{{ url_for('static', filename='workbench_checks.js', v=asset_version) }}"></script>
+<script src="{{ url_for('static', filename='workbench_catalog.js', v=asset_version) }}"></script>
+<script src="{{ url_for('static', filename='workbench_pvtrc_macro.js', v=asset_version) }}"></script>
 <script src="{{ url_for('static', filename='agent_sidecar.js', v=asset_version) }}"></script>
 </body>
 </html>

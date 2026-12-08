@@ -233,7 +233,12 @@ def render_html_from_formal_check(work, vendor, library, check_filename, html_pa
         view_data['report'],
         file_rows=view_data.get('file_rows'),
     )
-    html_str = render_formal_check_html_report(view_data, macro_summary=macro_summary)
+    from ai_lib_qor.application.path_config import effective_pvt_rc_custom_rules
+    html_str = render_formal_check_html_report(
+        view_data,
+        macro_summary=macro_summary,
+        custom_rules=effective_pvt_rc_custom_rules(work, vendor, library),
+    )
     return _write_html_atomic(target, html_str, rendered_at)
 
 
@@ -262,9 +267,11 @@ def render_excel_from_formal_check(work, vendor, library, check_filename, excel_
         raise ValueError('Excel 输出路径不能为软链接')
     excel_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = excel_path.parent / f'.{excel_path.stem}.{uuid.uuid4().hex}.tmp.xlsx'
+    from ai_lib_qor.application.path_config import effective_accepted_findings
+    waivers = effective_accepted_findings(work, vendor, library)
     rendered_at = time.time_ns()
     try:
-        render_formal_excel(report, tmp)
+        render_formal_excel(report, tmp, waivers=waivers)
         os.utime(tmp, ns=(rendered_at, rendered_at))
         os.replace(tmp, excel_path)
     finally:

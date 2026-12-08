@@ -303,15 +303,29 @@ class FingerprintCache:
             return
         if self.path.is_symlink():
             return
+        from ai_lib_qor.versions.store import locked
+        lock_dir = self.path.parent.parent if self.path.parent.name == 'log' else self.path.parent
+        lock_dir.mkdir(parents=True, exist_ok=True)
         with self._lock:
-            payload = {
-                'schema_version': _FINGERPRINT_CACHE_SCHEMA,
-                'updated_at_ns': time.time_ns(),
-                'entries': self._entries,
-            }
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            write_atomic(self.path, payload)
-            self._dirty = False
+            with locked(lock_dir):
+                merged = {}
+                if self.path.is_file() and not self.path.is_symlink():
+                    try:
+                        disk_doc = json.loads(self.path.read_text(encoding='utf-8'))
+                        if isinstance(disk_doc, dict) and isinstance(disk_doc.get('entries'), dict):
+                            merged.update(disk_doc['entries'])
+                    except (OSError, ValueError, TypeError):
+                        pass
+                merged.update(self._entries)
+                self._entries = merged
+                payload = {
+                    'schema_version': _FINGERPRINT_CACHE_SCHEMA,
+                    'updated_at_ns': time.time_ns(),
+                    'entries': self._entries,
+                }
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                write_atomic(self.path, payload)
+                self._dirty = False
 
 
 def compute_lazy_fingerprint(
