@@ -738,7 +738,9 @@ class ArchitectureP0P2Tests(unittest.TestCase):
         data = tomllib.loads((repo / 'pyproject.toml').read_text(encoding='utf-8'))
         self.assertEqual(data['project']['name'], 'ai-lib-qor')
         self.assertEqual(data['project']['scripts']['ai-lib-qor'], 'ai_lib_qor.cli:main')
-        self.assertTrue((repo / '.github/workflows/ci.yml').is_file())
+        workflow = repo.parent / '.github/workflows/ai-lib-qor.yml'
+        self.assertTrue(workflow.is_file())
+        self.assertIn('working-directory: ai_lib_qor', workflow.read_text(encoding='utf-8'))
         self.assertTrue((repo / 'docs/schema-compatibility.md').is_file())
 
     def test_mature_index_read_skips_sha256_and_catches_same_size_utime_tampering(self):
