@@ -121,7 +121,7 @@ flowchart TD
 | 编号 | 待解决问题 | 当前现状与具体缺口 | 建议解法 |
 | :--- | :--- | :--- | :--- |
 | **P2-1** | **结构化 Waiver（豁免复核）跨版本继承** | 目前 `EXTRA_PIN` 降为 `INCONCLUSIVE` 且可存为审查纪要，但下一版来临时仍会反复标黄提醒，尚无结构化豁免清单 | 设计轻量 `work/libraries/<v>/<l>/waivers.json`（仅允许豁免 `INCONCLUSIVE` 级告警如已知 DFT `EXTRA_PIN`，**绝不允许绕过硬 `FAIL`**，且绑定到期版本/复审原因） |
-| **P2-2** | **Git 远端同步与 CI 自动化落位** | 本地工作区非 Git 仓，近期 Plan 1 + Phase 1~3 + QoR 顾问/会话/纪要全部本地改动尚未推送至 `Godshaohao/ai_lib` `main` 分支 | 统一核对清理后推送至远端 `main`，确保 `.github/workflows/ci.yml` 自动跑通全部 237 项单测与 `verify_extension.py` 8 层 DAG 守卫 |
+| **P2-2** | **Git 远端同步与 CI 自动化落位** | 当前工作台发布到 `codex/ai-lib-qor-workbench`。默认分支 README 提供工作台入口。 | 仓库级 `.github/workflows/ai-lib-qor.yml` 在 Python 3.11.10 上运行测试和架构门禁。 |
 | **P2-3** | **QoR 顾问离线评测集（Golden Eval）** | 接入真实内网 LLM 后，修改 `SKILL.md` 或切换模型权重时缺少客观回归标尺 | 沉淀 15~20 个脱敏真实踩坑样本（含真 `FAIL`、`EXTRA_PIN`、多 LEF 冲突、Corner 缺口），建立自动化评测脚本检验“结论准确率 + 证据引用率 + 零越权写盘率” |
 | **P2-4** | **工作区设置 UI 与缓存清理补全** | `workbench.agent_session_retention` 目前通过 `path_sources.json` / 环境变量配置；`cache-clean` 尚未增加清理过期会话选项 | 在「工作区设置」页增加“会话保留条数”输入框，并在 `cache-clean` 增加可选 `--clean-sessions` 开关 |
 

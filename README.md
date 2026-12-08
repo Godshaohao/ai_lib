@@ -1,10 +1,23 @@
-# ai_lib / lib_guard
+# ai_lib
+
+**当前工作台为 `ai_lib_qor`**，用于 RAW 交付、Formal NL 来源、有效版本、FileIndex 和 QoR 检查。开发、验证与分发使用 `codex/ai-lib-qor-workbench` 分支。
+
+- [开始使用 ai_lib_qor](https://github.com/Godshaohao/ai_lib/blob/codex/ai-lib-qor-workbench/ai_lib_qor/README.md)
+- [架构与输出说明](https://github.com/Godshaohao/ai_lib/blob/codex/ai-lib-qor-workbench/ai_lib_qor/docs/architecture-steward.md)
+- [工作台持续集成](https://github.com/Godshaohao/ai_lib/actions/workflows/ai-lib-qor.yml)
+
+```bash
+git clone --single-branch --branch codex/ai-lib-qor-workbench https://github.com/Godshaohao/ai_lib.git
+cd ai_lib/ai_lib_qor
+```
+
+## lib_guard 历史入口
 
 `lib_guard` 是面向 IC library / IP 交付的 catalog 驱动审查工具。它负责发现
 raw delivery、扫描版本、生成结构化更新证据、渲染 HTML，并在 release 前准备
 可追溯证据。
 
-## 当前主流程
+### 当前主流程
 
 ```text
 库目录 -> 版本审查 -> Release
@@ -20,7 +33,7 @@ raw delivery、扫描版本、生成结构化更新证据、渲染 HTML，并在
 日常使用优先走短命令：`scripts/lg.csh`、`scripts/lg.ps1`、`scripts/lg.cmd`。
 底层 `python -m lib_guard.cli` 入口保留给自动化、调试和测试。
 
-## 最短入口
+### 最短入口
 
 ```csh
 setenv PROJ /path/to/ai_lib/repo
@@ -51,7 +64,7 @@ compare/render，审查通过后 `--accept` 写入 current effective。底层 `i
 
 完整流程见 [基础教程](docs/basic_tutorial.md)。
 
-## Repository Map
+### Repository Map
 
 ```text
 configs/                 Current catalog and release policies
@@ -67,7 +80,7 @@ work/                    Generated local output, not source of truth
 Historical migration notes and workflow-pack material are not kept in the
 current repository path. Current behavior is defined by the docs listed below.
 
-## Documentation
+### Documentation
 
 - [Documentation index](docs/index.md)
 - [基础教程](docs/basic_tutorial.md)

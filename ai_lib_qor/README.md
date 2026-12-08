@@ -14,7 +14,7 @@ ai_lib_qor/
   docs/                   # 活跃架构文档与 ADR（核心基线：docs/architecture-steward.md）
   schemas/                # JSON Schema 契约定义
   src/ai_lib_qor/         # 源码包（CLI、三层刷新、Parser/Check 插件、Web 工作台）
-  tests/                  # 活跃路径式主线自动化测试（13 文件，无需外部依赖）
+  tests/                  # 路径式主线自动化测试
   tools/                  # 活跃压测工具（tools/benchmark_scale.py）
   examples/               # 开源 PDK 样本（SkyWater130/GF180/Nangate45/ASAP7）与配置样例
   work/                   # 本地验收工作目录（只读查看或按需操作）
