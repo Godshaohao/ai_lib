@@ -332,17 +332,52 @@ pub fn infer_effective_source_version(ev: &Value) -> Option<String> {
     vers.into_iter().next_back()
 }
 
-/// Build Chinese executive narrative summary (`single_rev_summary`) + `vdeck` carousel cards.
+fn view_short_ext(vw: &str) -> &'static str {
+    match vw.to_uppercase().as_str() {
+        "LEF" => ".lef",
+        "LIBERTY" => ".lib",
+        "DB" => ".db",
+        "VERILOG" => ".v",
+        "CDL" => ".cdl",
+        "SPICE" => ".spi",
+        "GDS" => ".gds",
+        "SDC" => ".sdc",
+        "UPF" => ".upf",
+        "DOC" => "文档",
+        _ => "其他",
+    }
+}
+
+fn rule_short_zh(cid: &str) -> &str {
+    match cid {
+        "LEF_LIBERTY_PIN_MATCH" => "LEF/Liberty 引脚一致性",
+        "LEF_MACRO_DIFF" => "LEF Macro 跨版本对比",
+        "LIBERTY_INTERFACE_DIFF" => "Liberty 接口与工作条件对比",
+        "VERILOG_PARTIAL_DIFF" => "Verilog 模块端口对比",
+        "NETLIST_PARTIAL_DIFF" => "CDL/SPICE 子电路对比",
+        "LIB_DB_PAIRING" => "LIB/DB 清单配对",
+        "PVT_RC_CORNER_DIFF" => "PVT/RC Corner 增减对比",
+        "LIBERTY_CORNER_COVERAGE" => "Liberty Corner 覆盖验收",
+        "FORMAL_SNAPSHOT_LINK_CONFLICT" => "Formal 快照软链冲突",
+        other => other,
+    }
+}
+
+/// Build Chinese 3-sentence executive engineering narrative (`single_rev_summary`) + `vdeck` carousel cards.
+/// Strictly distinguishes active parseable text views from policy-skipped / non-text views so coverage
+/// percentages and release recommendations stay factual and directly actionable.
 pub fn build_v2_single_rev_summary(
     work: &Path,
     vendor: &str,
     library: &str,
     report: &Value,
     file_rows: &[Value],
-    parse_counts: &BTreeMap<String, usize>,
+    _parse_counts: &BTreeMap<String, usize>,
 ) -> Value {
     let rev = report.get("revision").and_then(Value::as_str).unwrap_or("");
     let baseline = report.get("baseline").and_then(Value::as_str).unwrap_or("");
+    let is_dry_run = report.get("dry_run").and_then(Value::as_bool).unwrap_or(false)
+        || rev == "dry_run";
     let business_ip = report
         .get("business_ip")
         .and_then(Value::as_str)
@@ -351,145 +386,384 @@ pub fn build_v2_single_rev_summary(
     let checks = report.get("checks").and_then(Value::as_array);
     let changes = report.get("changes").and_then(Value::as_array);
 
-    // Map every effective revision -> its real RAW source delivery version name
+    // Map every effective revision -> its real RAW source delivery version name & member count
     let mut src_by_rev: BTreeMap<String, String> = BTreeMap::new();
+    let mut rev_order: Vec<String> = Vec::new();
+    let mut target_raw_dir = String::new();
     if let Ok(folder) = library_folder(work, vendor, library) {
-        for (_, _, ev) in load_effective_history(&folder, library, business_ip).unwrap_or_default() {
-            if let Some(r) = ev.get("revision").and_then(Value::as_str)
-                && let Some(sv) = infer_effective_source_version(&ev)
+        let hist = load_effective_history(&folder, library, business_ip).unwrap_or_default();
+        for (_, _, ev) in &hist {
+            if let Some(r) = ev.get("revision").and_then(Value::as_str) {
+                rev_order.push(r.to_string());
+                if let Some(sv) = infer_effective_source_version(ev) {
+                    src_by_rev.insert(r.to_string(), sv);
+                }
+            }
+        }
+        if let Some(sv) = src_by_rev.get(rev) {
+            if let Ok(dels) = load_deliveries(&folder, vendor, library)
+                && let Some(d) = dels.get(sv)
             {
-                src_by_rev.insert(r.to_string(), sv);
+                target_raw_dir = d.get("root").and_then(Value::as_str).unwrap_or("").to_string();
             }
         }
     }
 
-    let fail_checks = checks
-        .map(|a| a.iter().filter(|c| c["result"] == "FAIL").count())
-        .unwrap_or(0);
-    let inc_checks = checks
-        .map(|a| {
-            a.iter()
-                .filter(|c| !matches!(c["result"].as_str(), Some("PASS" | "FAIL")))
-                .count()
-        })
-        .unwrap_or(0);
-    let pass_checks = checks
-        .map(|a| a.iter().filter(|c| c["result"] == "PASS").count())
-        .unwrap_or(0);
-    let fail_rules: BTreeSet<&str> = checks
-        .map(|a| {
-            a.iter()
-                .filter(|c| c["result"] == "FAIL")
-                .filter_map(|c| c["check_id"].as_str())
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut fail_checks = 0usize;
+    let mut inc_checks = 0usize;
+    let mut pass_checks = 0usize;
+    let mut fail_by_rule: BTreeMap<String, (usize, usize, String)> = BTreeMap::new();
+    let mut inc_by_rule: BTreeMap<String, (usize, String)> = BTreeMap::new();
+    if let Some(arr) = checks {
+        for c in arr {
+            let res = c.get("result").and_then(Value::as_str).unwrap_or("INCONCLUSIVE");
+            let cid = c.get("check_id").and_then(Value::as_str).unwrap_or("UNKNOWN");
+            let det = c.get("detail").and_then(Value::as_str).unwrap_or("").trim();
+            let fcnt = c.get("findings").and_then(Value::as_array).map(Vec::len).unwrap_or(0);
+            match res {
+                "FAIL" => {
+                    fail_checks += 1;
+                    let e = fail_by_rule
+                        .entry(cid.to_string())
+                        .or_insert_with(|| (0, 0, det.to_string()));
+                    e.0 += 1;
+                    e.1 += fcnt;
+                }
+                "PASS" => pass_checks += 1,
+                _ => {
+                    inc_checks += 1;
+                    let e = inc_by_rule
+                        .entry(cid.to_string())
+                        .or_insert_with(|| (0, det.to_string()));
+                    e.0 += 1;
+                }
+            }
+        }
+    }
 
+    // Honest parse coverage boundary: separate active parseable files vs skipped/unsupported views
     let total_files = file_rows.len();
-    let parsed_files = parse_counts.get("PARSED").copied().unwrap_or(0);
-    let pct = if total_files > 0 {
-        (parsed_files as f64) * 100.0 / (total_files as f64)
-    } else {
-        0.0
-    };
-    let diff_files = changes.map(Vec::len).unwrap_or(0);
-
-    let (tone, badge_zh, advice) = if fail_checks > 0 {
-        (
-            "bad",
-            format!("质检失败 · {} 类阻塞", fail_rules.len().max(1)),
-            "建议暂不人工签核，先定位下方阻塞项并通知 Vendor 修复后重检。",
-        )
-    } else if inc_checks > 0 {
-        (
-            "warn",
-            format!("无法判定 · {inc_checks} 项缺证据"),
-            "当前无阻断失败，但存在缺基线或跳过解析的无法判定项；请复核覆盖边界后再决定是否签核。",
-        )
-    } else {
-        (
-            "ok",
-            "范围内通过（待人工签核）".to_string(),
-            "已覆盖规则全部通过；请注意「检查通过」不等同于已签核，复核无异议后可推进人工签核。",
-        )
-    };
-
-    let compare_ref_zh = if baseline.is_empty() || baseline == "__none__" {
-        "仅单版自检".to_string()
-    } else if baseline == "__prev_file__" {
-        "按文件上一交付对比".to_string()
-    } else {
-        format!("对比 {baseline}")
-    };
-
-    // Summarize source versions represented in file_rows
+    let mut parsed_files = 0usize;
+    let mut failed_files = 0usize;
+    let mut skipped_by_view: BTreeMap<String, usize> = BTreeMap::new();
+    let mut unsupported_by_view: BTreeMap<String, usize> = BTreeMap::new();
     let mut by_ver: BTreeMap<String, usize> = BTreeMap::new();
+    let mut drop_view_counts: BTreeMap<String, usize> = BTreeMap::new();
+
     for f in file_rows {
+        let vw = f["view"].as_str().unwrap_or("OTHER").to_uppercase();
+        let ps = f["parse_status"].as_str().unwrap_or("NOT_CHECKED").to_uppercase();
+        let note = f["parse_note"].as_str().unwrap_or("");
         let v = f["target_version"].as_str().unwrap_or("").trim();
         if !v.is_empty() {
             *by_ver.entry(v.to_string()).or_insert(0) += 1;
         }
+        *drop_view_counts.entry(vw.clone()).or_insert(0) += 1;
+        match ps.as_str() {
+            "PARSED" | "COMPLETE" | "PARTIAL" => parsed_files += 1,
+            "FAILED" => failed_files += 1,
+            "SKIPPED" => {
+                *skipped_by_view.entry(vw).or_insert(0) += 1;
+            }
+            "UNSUPPORTED" => {
+                *unsupported_by_view.entry(vw).or_insert(0) += 1;
+            }
+            _ => {
+                let is_text_view = matches!(vw.as_str(), "LEF" | "LIBERTY" | "VERILOG" | "CDL" | "SPICE");
+                if note.contains("跳过") || note.contains("skip") || matches!(vw.as_str(), "CDL" | "SPICE" | "VERILOG") {
+                    *skipped_by_view.entry(vw).or_insert(0) += 1;
+                } else if !is_text_view {
+                    *unsupported_by_view.entry(vw).or_insert(0) += 1;
+                } else {
+                    *skipped_by_view.entry(vw).or_insert(0) += 1;
+                }
+            }
+        }
     }
-    let src_summary: String = by_ver
-        .iter()
-        .take(4)
-        .map(|(v, n)| format!("{v}×{n}"))
-        .collect::<Vec<_>>()
-        .join("、");
+    let active_parseable = parsed_files + failed_files;
+    let pct = if active_parseable > 0 {
+        (parsed_files as f64) * 100.0 / (active_parseable as f64)
+    } else if total_files > 0 {
+        100.0
+    } else {
+        0.0
+    };
+    let skipped_total: usize = skipped_by_view.values().sum();
+    let unsupported_total: usize = unsupported_by_view.values().sum();
+    let excluded_total = skipped_total + unsupported_total;
+    let mut excl_parts = Vec::new();
+    if skipped_total > 0 {
+        let detail: Vec<String> = skipped_by_view
+            .iter()
+            .take(4)
+            .map(|(vw, n)| format!("{n}份{}", view_short_ext(vw)))
+            .collect();
+        excl_parts.push(format!("{} 按策略跳过", detail.join("/")));
+    }
+    if unsupported_total > 0 {
+        let detail: Vec<String> = unsupported_by_view
+            .iter()
+            .take(4)
+            .map(|(vw, n)| format!("{n}份{}", view_short_ext(vw)))
+            .collect();
+        excl_parts.push(format!("{} 非解析视图", detail.join("/")));
+    }
+    let excluded_breakdown_zh = excl_parts.join("、");
 
-    // Display version: real RAW delivery version name if known (never duplicate `rev_XXXX [rev_XXXX]`)
+    // Delivery source & drop composition
     let cur_source_ver = src_by_rev
         .get(rev)
         .cloned()
         .or_else(|| by_ver.keys().next_back().cloned())
         .filter(|s| s != rev);
     let display_version_top = cur_source_ver.clone().unwrap_or_default();
-    let card_display_ver = cur_source_ver
-        .clone()
-        .unwrap_or_else(|| rev.to_string());
+    let card_display_ver = if is_dry_run {
+        "Dry-Run 自定义试检".to_string()
+    } else {
+        cur_source_ver.clone().unwrap_or_else(|| rev.to_string())
+    };
+    let this_drop_count = cur_source_ver
+        .as_deref()
+        .and_then(|sv| by_ver.get(sv).copied())
+        .unwrap_or(total_files);
+    let inherited_count = total_files.saturating_sub(this_drop_count);
+    let is_first_rev = rev_order.first().map(String::as_str) == Some(rev);
+    let drop_kind_zh = if is_dry_run {
+        "任意多文件试检"
+    } else if is_first_rev {
+        "首版全量"
+    } else if inherited_count > 0 && this_drop_count > 0 {
+        "增量补丁"
+    } else {
+        "全量更新"
+    };
 
-    let narrative_zh = format!(
-        "本版{}（合成有效版本 {rev}）共纳入 {total_files} 个成员文件{}；本次执行「{compare_ref_zh}」，已解析 {parsed_files}/{total_files}（{pct:.0}%），检出失败 {fail_checks} 条（{} 类规则）、无法判定 {inc_checks} 条、通过 {pass_checks} 条{}。{advice}",
-        if let Some(sv) = &cur_source_ver {
-            format!(" {sv} ")
-        } else {
-            String::new()
-        },
-        if src_summary.is_empty() {
-            String::new()
-        } else {
-            format!("（来源：{src_summary}）")
-        },
-        fail_rules.len(),
-        if diff_files > 0 {
-            format!("，对象级变化 {diff_files} 处")
-        } else {
-            String::new()
+    let compare_ref_zh = if baseline.is_empty() || baseline == "__none__" {
+        "仅单版自检".to_string()
+    } else if baseline == "__prev_file__" {
+        "按文件上一交付对比".to_string()
+    } else if let Some(bsv) = src_by_rev.get(baseline) {
+        format!("较 {bsv} ({baseline})")
+    } else {
+        format!("较 {baseline}")
+    };
+
+    // Concrete substantive changes summary from `report.changes`
+    let mut diff_files_set: BTreeSet<String> = BTreeSet::new();
+    let mut change_highlights: Vec<String> = Vec::new();
+    let obj_change_cnt = changes.map(Vec::len).unwrap_or(0);
+    if let Some(arr) = changes {
+        for ch in arr {
+            if let Some(p) = ch.get("path").and_then(Value::as_str) {
+                diff_files_set.insert(p.to_string());
+            }
+            if change_highlights.len() < 3 {
+                let obj = ch.get("object_name").and_then(Value::as_str).unwrap_or("");
+                let dt = ch.get("diff_type").or_else(|| ch.get("attr")).and_then(Value::as_str).unwrap_or("");
+                if !obj.is_empty() && !dt.is_empty() {
+                    change_highlights.push(format!("{dt} {obj}"));
+                }
+            }
         }
-    );
+    }
+    let diff_files = diff_files_set.len();
+
+    let v_bits: Vec<String> = drop_view_counts
+        .iter()
+        .filter(|&(_, &n)| n > 0)
+        .take(5)
+        .map(|(vw, n)| format!("{n}份{}", view_short_ext(vw)))
+        .collect();
+    let v_desc = if v_bits.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "（{}{}）",
+            v_bits.join("、"),
+            if drop_view_counts.len() > 5 { " 等" } else { "" }
+        )
+    };
+
+    // Sentence 1: Delivery composition + concrete changes
+    let s1 = if is_dry_run {
+        format!(
+            "本次为 Dry-Run 任意多文件试检（共勾选 {total_files} 份{v_desc}，{compare_ref_zh}，不改动正式有效版与签核状态）。"
+        )
+    } else if inherited_count > 0 {
+        let chg_bit = if !change_highlights.is_empty() {
+            format!("；改动 {} 等 {obj_change_cnt} 处（{diff_files} 份文件有实质变化）", change_highlights.join("、"))
+        } else if obj_change_cnt > 0 {
+            format!("；检出 {diff_files} 份文件共 {obj_change_cnt} 处对象变更")
+        } else {
+            "，已比对视图未见 Macro/Pin 或接口变化".to_string()
+        };
+        format!(
+            "本版 {card_display_ver} 为{drop_kind_zh}，实到 {this_drop_count} 份、沿用 {inherited_count} 份合成 {total_files} 份完整库{v_desc}{chg_bit}。"
+        )
+    } else if is_first_rev && (baseline.is_empty() || baseline == "__none__") {
+        format!(
+            "本版 {card_display_ver} 为首版全量建立（共 {total_files} 份{v_desc}），已归档并建立合成有效版本 {rev} 基线。"
+        )
+    } else {
+        let chg_bit = if !change_highlights.is_empty() {
+            format!("，改动 {} 等 {obj_change_cnt} 处（{diff_files} 份文件变化）", change_highlights.join("、"))
+        } else if obj_change_cnt > 0 {
+            format!("，检出 {diff_files} 份文件共 {obj_change_cnt} 处对象变更")
+        } else {
+            "，已比对视图未见 Macro/Pin 或接口变化".to_string()
+        };
+        format!(
+            "本版 {card_display_ver} 为{drop_kind_zh}（共 {total_files} 份{v_desc}，{compare_ref_zh}）{chg_bit}。"
+        )
+    };
+
+    // Sentence 2: Composed verdict + deduplicated blockers
+    let fail_rc = fail_by_rule.len();
+    let inc_rc = inc_by_rule.len();
+    let mut blocker_lines: Vec<String> = Vec::new();
+    for (cid, (cnt, fcnt, det)) in &fail_by_rule {
+        let short_det: String = det.chars().take(90).collect();
+        blocker_lines.push(format!(
+            "[失败] {}：{} 条（{} 项发现）— {}",
+            rule_short_zh(cid),
+            cnt,
+            fcnt,
+            short_det
+        ));
+    }
+    for (cid, (cnt, det)) in &inc_by_rule {
+        let short_det: String = det.chars().take(90).collect();
+        blocker_lines.push(format!(
+            "[无法判定] {}：{} 条 — {}",
+            rule_short_zh(cid),
+            cnt,
+            short_det
+        ));
+    }
+
+    let s2 = if fail_rc > 0 {
+        let top_names: Vec<&str> = fail_by_rule.keys().take(2).map(|s| rule_short_zh(s)).collect();
+        format!(
+            "合成有效版本（{rev}）检出 {fail_rc} 类阻塞（{}），对应 {fail_checks} 条失败规则、通过 {pass_checks} 条。",
+            top_names.join("、")
+        )
+    } else if inc_rc > 0 {
+        format!(
+            "合成有效版本（{rev}）0 阻塞，通过 {pass_checks} 条规则，另有 {inc_rc} 类无法判定项（{inc_checks} 条）待确认覆盖边界。"
+        )
+    } else {
+        format!(
+            "合成有效版本（{rev}）已覆盖规则全部通过（共 {pass_checks} 条，0 阻塞）。"
+        )
+    };
 
     let accepted_rev = acceptance_status(work, vendor, library, 1, business_ip)
         .ok()
         .and_then(|a| a.get("accepted_revision").and_then(Value::as_str).map(ToString::to_string));
+    let is_accepted = !is_dry_run && accepted_rev.as_deref() == Some(rev);
+
+    // Sentence 3: Honest coverage boundary + actionable signoff recommendation
+    let cov_txt = if active_parseable > 0 {
+        if failed_files > 0 {
+            format!("应解析文本视图覆盖 {parsed_files}/{active_parseable}（{failed_files} 份解析失败）")
+        } else {
+            format!("应解析文本视图 100% 覆盖（{parsed_files}/{active_parseable}）")
+        }
+    } else {
+        "本版无目标文本解析视图".to_string()
+    };
+    let excl_txt = if excluded_total > 0 {
+        format!("，另有 {excluded_total} 份未解析（{excluded_breakdown_zh}）")
+    } else {
+        String::new()
+    };
+    let action_txt = if is_dry_run {
+        "本报告为覆盖式试检结果，请复核明细或下载离线 HTML/JSON 留档。"
+    } else if fail_rc > 0 || failed_files > 0 {
+        "建议暂不签核，请定位下方阻塞规则并通知 Vendor 修复后重检。"
+    } else if inc_rc > 0 {
+        "请确认无法判定原因及跳过视图边界后再决定是否推进人工签核。"
+    } else if is_accepted {
+        "当前版本已完成人工签核放行。"
+    } else {
+        "确认未解析视图无异议后可推进人工签核（注意：检查通过 ≠ 已人工签核）。"
+    };
+    let s3 = format!("{cov_txt}{excl_txt}；{action_txt}");
+
+    let (tone, badge_zh) = if fail_rc > 0 || failed_files > 0 {
+        (
+            "bad",
+            if fail_rc > 0 {
+                format!("质检失败 · {fail_rc} 类阻塞")
+            } else {
+                format!("质检失败 · {failed_files} 份解析失败")
+            },
+        )
+    } else if inc_rc > 0 {
+        ("warn", format!("无法判定 · {inc_rc} 类待复核"))
+    } else if is_accepted {
+        ("ok", "范围通过 · 已签核".to_string())
+    } else {
+        ("ok", "范围通过 · 待人工签核".to_string())
+    };
+
+    let narrative_zh = format!("{s1}{s2}{s3}");
+
+    // Copy-ready structured executive brief (WeCom / DingTalk / Email / Jira)
+    let scope_hdr = if let Some(ip) = business_ip {
+        format!("{vendor} / {library} :: {ip}")
+    } else {
+        format!("{vendor} / {library}")
+    };
+    let acc_lbl = if is_dry_run {
+        "试检（非正式）"
+    } else if is_accepted {
+        "已签核"
+    } else {
+        "待签核"
+    };
+    let mut brief_lines = vec![
+        format!("【AI LIB 版本验收简报】{scope_hdr}"),
+        format!(
+            "当前版本：{card_display_ver}（{drop_kind_zh} · {compare_ref_zh}）｜合成有效版本：{rev}｜结论：{badge_zh}｜采纳状态：{acc_lbl}"
+        ),
+        format!("核心总结：{narrative_zh}"),
+    ];
+    if !blocker_lines.is_empty() {
+        brief_lines.push("阻塞 / 待复核清单：".to_string());
+        for (i, line) in blocker_lines.iter().take(8).enumerate() {
+            brief_lines.push(format!("  {}. {line}", i + 1));
+        }
+    }
+    if !target_raw_dir.is_empty() {
+        brief_lines.push(format!("目标 RAW 目录：{target_raw_dir}"));
+    }
+    let brief_copy_text = brief_lines.join("\n");
 
     let cur_card = json!({
         "revision": rev,
         "display_version": card_display_ver,
         "source_version": cur_source_ver,
+        "drop_kind_zh": drop_kind_zh,
         "compare_ref_zh": compare_ref_zh,
         "decision_badge_zh": badge_zh,
         "tone": tone,
         "narrative_zh": narrative_zh,
-        "brief_copy_text": format!("[{vendor}/{library} · {} ({rev})] {badge_zh}\n{narrative_zh}", card_display_ver),
-        "fail_root_causes": fail_rules.len(),
+        "brief_copy_text": brief_copy_text,
+        "blocker_lines": blocker_lines,
+        "fail_root_causes": fail_rc,
         "fail_checks": fail_checks,
         "inconclusive_checks": inc_checks,
         "pass_checks": pass_checks,
         "parsed_files": parsed_files,
-        "active_parseable": total_files,
+        "failed_files": failed_files,
+        "active_parseable": active_parseable,
         "active_parse_pct": pct,
+        "excluded_total": excluded_total,
+        "excluded_breakdown_zh": excluded_breakdown_zh,
         "diff_files": diff_files,
-        "is_accepted": accepted_rev.as_deref() == Some(rev),
+        "obj_changes": obj_change_cnt,
+        "is_accepted": is_accepted,
         "is_current": true,
     });
 
@@ -529,11 +803,22 @@ pub fn build_v2_single_rev_summary(
                     if r.is_empty() || !seen_rev.insert(r.clone()) {
                         continue;
                     }
+                    if r == rev {
+                        let mut cc = cur_card.clone();
+                        if let Some(obj) = cc.as_object_mut() {
+                            obj.insert(
+                                "check_name".into(),
+                                json!(cp.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()),
+                            );
+                        }
+                        version_cards.push(cc);
+                        continue;
+                    }
                     let fc = d["checks"].as_array().map(|a| a.iter().filter(|c| c["result"] == "FAIL").count()).unwrap_or(0);
                     let ic = d["checks"].as_array().map(|a| a.iter().filter(|c| !matches!(c["result"].as_str(), Some("PASS" | "FAIL"))).count()).unwrap_or(0);
                     let pc = d["checks"].as_array().map(|a| a.iter().filter(|c| c["result"] == "PASS").count()).unwrap_or(0);
                     let t = if fc > 0 { "bad" } else if ic > 0 { "warn" } else { "ok" };
-                    let b = if fc > 0 { format!("质检失败 · {fc} 项") } else if ic > 0 { format!("无法判定 · {ic} 项") } else { "范围内通过".to_string() };
+                    let b = if fc > 0 { format!("质检失败 · {fc} 项") } else if ic > 0 { format!("无法判定 · {ic} 项") } else { "范围通过".to_string() };
                     let cname = cp.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                     let sv = src_by_rev.get(&r).cloned().unwrap_or_else(|| r.clone());
                     version_cards.push(json!({
@@ -543,13 +828,13 @@ pub fn build_v2_single_rev_summary(
                         "check_name": cname,
                         "tone": t,
                         "decision_badge_zh": b,
-                        "narrative_zh": format!("版本 {sv}（合成有效版本 {r}）检查结果：失败 {fc} 项、无法判定 {ic} 项、通过 {pc} 项。"),
-                        "brief_copy_text": format!("[{vendor}/{library} · {sv} ({r})] {b}（失败 {fc} / 无法判定 {ic} / 通过 {pc}）"),
+                        "narrative_zh": format!("版本 {sv}（合成有效版本 {r}）检查结论：{b}（失败 {fc} 条 / 无法判定 {ic} 条 / 通过 {pc} 条）。"),
+                        "brief_copy_text": format!("【AI LIB 版本验收简报】{scope_hdr}\n版本：{sv} ({r})｜结论：{b}（失败 {fc} / 无法判定 {ic} / 通过 {pc}）"),
                         "fail_checks": fc,
                         "inconclusive_checks": ic,
                         "pass_checks": pc,
                         "is_accepted": accepted_rev.as_deref() == Some(r.as_str()),
-                        "is_current": r == rev,
+                        "is_current": false,
                     }));
                 }
             }
@@ -567,6 +852,7 @@ pub fn build_v2_single_rev_summary(
     json!({
         "display_version": display_version_top,
         "source_version": cur_source_ver,
+        "drop_kind_zh": drop_kind_zh,
         "compare_ref_zh": compare_ref_zh,
         "current_card": cur_card,
         "version_cards": version_cards,

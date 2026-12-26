@@ -5,7 +5,7 @@
 {% set category_labels = RULE_CATEGORY_ZH if RULE_CATEGORY_ZH is defined else {'MANIFEST': '文件清单检查', 'FACTS': '内容解析检查', 'DIFF': '跨版本对比'} %}
 {% set diff_type_labels = PLUGIN_DIFF_TYPE_ZH if PLUGIN_DIFF_TYPE_ZH is defined else {} %}
 {% if checks %}
-  {% set groups = namespace(items=[], cat_counts={'MANIFEST': 0, 'FACTS': 0, 'DIFF': 0}, status_counts={'FAIL': 0, 'INCONCLUSIVE': 0, 'PASS': 0}) %}
+  {% set groups = namespace(items=[], cat_counts={'MANIFEST': 0, 'FACTS': 0, 'DIFF': 0}, extra_cats={}, status_counts={'FAIL': 0, 'INCONCLUSIVE': 0, 'PASS': 0}, builtin_cnt=0, external_cnt=0) %}
   {% for c in checks %}
     {% if c.result in groups.status_counts %}
       {% set _ = groups.status_counts.update({c.result: groups.status_counts[c.result] + 1}) %}
@@ -15,22 +15,31 @@
     {% set counts = entries|groupby('result') %}
     {% set priority = 2 if entries|selectattr('result', 'equalto', 'FAIL')|first else (1 if entries|selectattr('result', 'equalto', 'INCONCLUSIVE')|first else 0) %}
     {% set cat = entries[0].category or ('MANIFEST' if entries[0].coverage == 'MANIFEST' else 'FACTS') %}
+    {% set psrc = entries[0].plugin_source or 'builtin' %}
+    {% set pver = entries[0].plugin_version or '1.0' %}
+    {% set pviews = entries[0].required_views or [] %}
+    {% set pdesc = entries[0].description or '' %}
+    {% if psrc == 'external' %}{% set groups.external_cnt = groups.external_cnt + 1 %}{% else %}{% set groups.builtin_cnt = groups.builtin_cnt + 1 %}{% endif %}
     {% set f_total = namespace(n=0) %}
     {% for e in entries %}{% if e.findings %}{% set f_total.n = f_total.n + (e.findings|length) %}{% endif %}{% endfor %}
     {% if cat in groups.cat_counts %}
       {% set _ = groups.cat_counts.update({cat: groups.cat_counts[cat] + 1}) %}
+    {% else %}
+      {% set _ = groups.extra_cats.update({cat: (groups.extra_cats.get(cat, 0) + 1)}) %}
     {% endif %}
-    {% set groups.items = groups.items + [{'id': rule_id, 'entries': entries, 'counts': counts, 'priority': priority, 'category': cat, 'findings_total': f_total.n}] %}
+    {% set groups.items = groups.items + [{'id': rule_id, 'entries': entries, 'counts': counts, 'priority': priority, 'category': cat, 'plugin_source': psrc, 'plugin_version': pver, 'required_views': pviews, 'description': pdesc, 'findings_total': f_total.n}] %}
   {% endfor %}
   <div class="check-rules-widget" data-check-rules-widget data-total-rules="{{ groups.items|length }}" data-total-entries="{{ checks|length }}">
-    {% if groups.items|length > 1 or checks|length > 5 %}
-    <div class="check-rules-toolbar" role="region" aria-label="规则结论筛选">
-      <div class="toolbar-group">
+    <div class="check-rules-toolbar" role="region" aria-label="规则插件与结论筛选" style="flex-wrap:wrap;gap:8px">
+      <div class="toolbar-group" style="flex-wrap:wrap;gap:6px">
         <div class="seg" data-rule-cat-seg role="group" aria-label="按规则分类切换">
-          <button type="button" class="active" aria-pressed="true" data-cat="all">全部 <span class="num">{{ groups.items|length }}</span></button>
+          <button type="button" class="active" aria-pressed="true" data-cat="all">全部插件 <span class="num">{{ groups.items|length }}</span></button>
           <button type="button" aria-pressed="false" data-cat="MANIFEST">文件清单检查 <span class="num">{{ groups.cat_counts.MANIFEST }}</span></button>
           <button type="button" aria-pressed="false" data-cat="FACTS">内容解析检查 <span class="num">{{ groups.cat_counts.FACTS }}</span></button>
           <button type="button" aria-pressed="false" data-cat="DIFF">跨版本对比 <span class="num">{{ groups.cat_counts.DIFF }}</span></button>
+          {% for ecat, ecnt in groups.extra_cats.items() %}
+          <button type="button" aria-pressed="false" data-cat="{{ ecat }}">{{ category_labels.get(ecat, ecat) }} <span class="num">{{ ecnt }}</span></button>
+          {% endfor %}
         </div>
         <div class="seg" data-rule-status-seg role="group" aria-label="按结论状态筛选">
           <button type="button" class="active" aria-pressed="true" data-status="all">全部状态</button>
@@ -39,16 +48,29 @@
           <button type="button" aria-pressed="false" data-status="PASS">仅通过 <span class="num">{{ groups.status_counts.PASS }}</span></button>
         </div>
       </div>
-      <span class="muted text-xs num" data-rule-summary aria-live="polite">共 {{ groups.items|length }} 项规则 · {{ checks|length }} 条结论</span>
+      <div class="toolbar-group" style="flex-wrap:wrap;gap:6px;margin-left:auto">
+        <input type="search" class="ctrl-sm" data-rule-global-search aria-label="全局检索规则插件 ID、标题或发现" placeholder="搜索规则 ID / 标题 / 视图…" style="min-width:170px" oninput="window._qorFilterRuleCards && window._qorFilterRuleCards(this)">
+        <button type="button" class="ghost btn-xs" onclick="window._qorToggleAllRules && window._qorToggleAllRules(this, true)" title="展开所有可见检查规则">全部展开</button>
+        <button type="button" class="ghost btn-xs" onclick="window._qorToggleAllRules && window._qorToggleAllRules(this, false)" title="折叠所有检查规则">全部折叠</button>
+        <span class="muted text-xs num" data-rule-summary aria-live="polite">
+          {{ groups.items|length }} 项规则（内置 {{ groups.builtin_cnt }}{% if groups.external_cnt %} · 扩展 {{ groups.external_cnt }}{% endif %}）· {{ checks|length }} 条结论
+        </span>
+      </div>
     </div>
-    {% endif %}
-    <div class="check-rule-list">
+    <div class="check-rule-list qor-resizable-box">
       {% for group in groups.items|sort(attribute='priority', reverse=true) %}
-      <details class="check-rule" data-rule-id="{{ group.id }}" data-rule-cat="{{ group.category }}" data-entry-total="{{ group.entries|length }}" {% if group.priority == 2 %}open{% endif %}>
+      <details class="check-rule" data-rule-id="{{ group.id }}" data-rule-cat="{{ group.category }}" data-rule-source="{{ group.plugin_source }}" data-rule-search="{{ (group.id ~ ' ' ~ (group.description or '') ~ ' ' ~ (group.required_views|join(' ')))|lower }}" data-entry-total="{{ group.entries|length }}" {% if group.priority >= 1 or groups.items|length <= 2 %}open{% endif %}>
         <summary>
-          <span class="check-rule-title" title="{{ group.entries[0].description or group.id }} ({{ group.id }})">
-            <strong>{{ (group.entries[0].description or group.id)|short_rule_title(group.id) }}</strong>
+          <span class="check-rule-title" title="{{ group.description or group.id }} ({{ group.id }})" style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <strong>{{ (group.description or group.id)|short_rule_title(group.id) }}</strong>
             <span class="rule-cat-prefix">{{ category_labels.get(group.category, group.category) }}</span>
+            <code class="mono text-xs muted" translate="no" style="background:#f1f5f9;padding:1px 5px;border-radius:4px;border:1px solid #e2e8f0">{{ group.id }}</code>
+            <span class="text-xs" style="padding:1px 6px;border-radius:999px;font-weight:600;{{ 'background:#eef2ff;color:#4338ca;border:1px solid #c7d2fe' if group.plugin_source == 'external' else 'background:#f8fafc;color:#475569;border:1px solid #cbd5e1' }}">
+              {{ '扩展插件' if group.plugin_source == 'external' else '内置' }} v{{ group.plugin_version }}
+            </span>
+            {% if group.required_views %}
+            <span class="mono text-xs muted" translate="no">[{{ group.required_views|join(' / ') }}]</span>
+            {% endif %}
           </span>
           <span class="check-rule-tags">
             {% set _cnt_fail = (group.entries|selectattr('result', 'equalto', 'FAIL')|list|length) %}
@@ -71,6 +93,12 @@
             <span class="sr-only">规则详情</span><span class="rule-chev" aria-hidden="true">▸</span>
           </span>
         </summary>
+        {% if group.description and group.description != group.id %}
+        <div class="text-xs muted" style="padding:6px 14px;background:#fafcff;border-bottom:1px solid #edf2f7;display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px">
+          <span><strong>规则契约：</strong>{{ group.description }}</span>
+          <span class="mono" translate="no">plugin={{ group.id }} · source={{ group.plugin_source }} · version={{ group.plugin_version }}</span>
+        </div>
+        {% endif %}
         {% if group.entries|length > 4 %}
         {% set _inner_ev_cnt = namespace(with_ref=0) %}
         {% for c in group.entries %}{% if c.resolved_refs %}{% set _inner_ev_cnt.with_ref = _inner_ev_cnt.with_ref + 1 %}{% endif %}{% endfor %}

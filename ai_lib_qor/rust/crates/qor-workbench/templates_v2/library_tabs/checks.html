@@ -30,34 +30,20 @@
 
   {% if liberty_preview %}{% include "check_scope.html" %}{% endif %}
 
-  <!-- Dry-Run 任意多文件选取试检（复用内置规则检查，固定路径默认覆盖，支持 HTML/JSON 下载） -->
-  <section class="card mt-sm" id="dry-run-panel" aria-label="Dry-Run 任意多文件试检">
+  <!-- Dry-Run 任意多文件选取试检 & 跨版本对比工作台（复用内置规则检查，固定路径默认覆盖，支持 HTML/JSON 下载） -->
+  <section class="card mt-sm" id="dry-run-panel" aria-label="Dry-Run 任意多文件试检与对比">
     <details id="dry-run-details">
-      <summary class="card-head" style="cursor:pointer;list-style:none" onclick="if(!window.__dryRunLoaded){window.dryRunLoadFiles();}">
+      <summary class="card-head" style="cursor:pointer;list-style:none" onclick="if(!window.__dryRunLoaded){window.dryRunLoadFiles(1);}">
         <div>
-          <h2 style="font-size:14px"><span class="sec-idx">DRY</span>Dry-Run 任意多文件试检 · 固定覆盖报告 &amp; 下载</h2>
-          <p class="text-xs muted">跨交付任意勾选多个文件执行相同规则检查，结果固定覆盖写入 <code class="mono">log/dry_run_check.json/.html</code>，不改动有效版、历史报告与签核指针。</p>
+          <h2 style="font-size:14px"><span class="sec-idx">DRY</span>Dry-Run 任意多文件试检 &amp; 对比 · 固定覆盖报告 &amp; 下载</h2>
+          <p class="text-xs muted">跨交付任意勾选多个文件执行与正式库一致的规则检查或跨版本对比，结果固定覆盖写入 <code class="mono">log/dry_run_check.json/.html</code>，不改动有效版、历史报告与签核指针。</p>
         </div>
-        <span class="chip">展开多选文件 ▾</span>
+        <div class="toolbar-group">
+          <span class="chip mono" id="dr-sel-badge-top">已选 0 份</span>
+          <span class="chip">展开试检对比 ▾</span>
+        </div>
       </summary>
       <div class="card-body" style="border-top:1px solid var(--border-subtle,#e2e8f0)">
-        <div class="toolbar toolbar-surface mb-sm" style="flex-wrap:wrap;gap:8px">
-          <select id="dr-ver-filter" class="ctrl-sm" onchange="dryRunLoadFiles(1)"><option value="">全部交付版本</option></select>
-          <select id="dr-view-filter" class="ctrl-sm" onchange="dryRunLoadFiles(1)"><option value="">全部 View</option></select>
-          <input type="search" id="dr-search" class="ctrl-sm" placeholder="筛选路径 / 文件名…" onkeydown="if(event.key==='Enter'){event.preventDefault();dryRunLoadFiles(1);}" oninput="dryRunDebounceLoad()" style="min-width:190px">
-          <select id="dr-baseline" class="ctrl-sm" title="可选对比基线有效版">
-            <option value="__none__">仅单次自检（不对比基线）</option>
-            {% for rev in (index.revisions if index and index.revisions else [])|reverse %}
-            <option value="{{ rev }}">对比基线 {{ rev }}</option>
-            {% endfor %}
-          </select>
-          <button type="button" class="secondary btn-xs" onclick="dryRunSelectVisible(true)">全选当前页</button>
-          <button type="button" class="ghost btn-xs" onclick="dryRunSelectVisible(false)">清空已选</button>
-          <span class="chip mono" id="dr-sel-count">已选 0 个文件</span>
-          {% if business_ip %}<span class="chip mono" title="当前 Dry-Run 绑定业务 IP 上下文">IP: {{ business_ip }}</span>{% endif %}
-          <button type="button" class="btn-sm" id="dr-run-btn" onclick="dryRunSubmit()" style="margin-left:auto">执行 Dry-Run 试检（覆盖固定报告）</button>
-        </div>
-
         <div id="dr-report-bar" class="boundary-strip boundary-strip-neutral mb-sm" style="display:none;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
           <div id="dr-report-meta" class="text-xs"></div>
           <div class="toolbar-group">
@@ -67,14 +53,69 @@
           </div>
         </div>
 
-        <div id="dr-files-wrap" class="table-wrap" style="max-height:280px;overflow:auto">
-          <div class="muted text-xs" style="padding:10px">点击上方标题展开后自动加载本库全部交付的可选文件清单…</div>
-        </div>
-        <div id="dr-pager" class="toolbar mt-xs" style="display:none;justify-content:space-between;align-items:center;gap:8px">
-          <span id="dr-page-info" class="text-xs muted num"></span>
-          <div class="toolbar-group">
-            <button type="button" id="dr-prev-btn" class="secondary btn-xs" onclick="dryRunStepPage(-1)">上一页</button>
-            <button type="button" id="dr-next-btn" class="secondary btn-xs" onclick="dryRunStepPage(1)">下一页</button>
+        <div class="dr-grid" style="display:grid;grid-template-columns:minmax(360px,1.5fr) minmax(280px,1fr);gap:12px;align-items:start">
+          <!-- 左栏：跨交付文件浏览器 -->
+          <div style="border:1px solid #cbd5e1;border-radius:10px;background:#fff;overflow:hidden">
+            <div style="padding:8px 10px;background:#f8fafc;border-bottom:1px solid #e2e8f0;display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+              <strong class="text-xs" style="margin-right:4px">1. 选择待检文件</strong>
+              <select id="dr-ver-filter" class="ctrl-sm" onchange="dryRunLoadFiles(1)"><option value="">全部交付版本</option></select>
+              <select id="dr-view-filter" class="ctrl-sm" onchange="dryRunLoadFiles(1)"><option value="">全部 View</option></select>
+              <input type="search" id="dr-search" class="ctrl-sm" placeholder="筛选路径 / 文件名…" onkeydown="if(event.key==='Enter'){event.preventDefault();dryRunLoadFiles(1);}" oninput="dryRunDebounceLoad()" style="flex:1;min-width:130px">
+            </div>
+            <div style="padding:6px 10px;background:#fbfdff;border-bottom:1px solid #edf2f7;display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+              <button type="button" class="secondary btn-xs" onclick="dryRunSelectVisible(true)">全选当前页</button>
+              <button type="button" class="secondary btn-xs" onclick="dryRunQuickPickViews(['LEF','LIBERTY'])" title="快捷勾选本页所有 LEF 与 LIBERTY 文件">快捷选 LEF+LIB</button>
+              <button type="button" class="ghost btn-xs" onclick="dryRunSelectVisible(false)">清空已选</button>
+              <span class="text-xs muted" style="margin-left:auto">点击复选框或整行勾选，翻页自动保留</span>
+            </div>
+            <div id="dr-files-wrap" class="table-wrap qor-resizable-box" style="height:290px;min-height:160px;max-height:70vh;overflow:auto;border:none;border-radius:0;resize:vertical">
+              <div class="muted text-xs" style="padding:12px">点击上方标题展开后自动加载本库全部交付的可选文件清单…</div>
+            </div>
+            <div id="dr-pager" class="toolbar" style="display:none;padding:6px 10px;border-top:1px solid #e2e8f0;background:#f8fafc;justify-content:space-between;align-items:center;gap:8px">
+              <span id="dr-page-info" class="text-xs muted num"></span>
+              <div class="toolbar-group">
+                <button type="button" id="dr-prev-btn" class="secondary btn-xs" onclick="dryRunStepPage(-1)">上一页</button>
+                <button type="button" id="dr-next-btn" class="secondary btn-xs" onclick="dryRunStepPage(1)">下一页</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 右栏：对比模式配置 & 已选文件清单 -->
+          <div style="border:1px solid #cbd5e1;border-radius:10px;background:#fff;overflow:hidden;display:flex;flex-direction:column">
+            <div style="padding:8px 10px;background:#f8fafc;border-bottom:1px solid #e2e8f0;display:flex;justify-content:space-between;align-items:center;gap:6px">
+              <strong class="text-xs">2. 对比模式与已选范围</strong>
+              <span class="chip mono" id="dr-sel-count">已选 0 份</span>
+            </div>
+            <div style="padding:10px;display:flex;flex-direction:column;gap:9px">
+              <div>
+                <label class="text-xs muted" for="dr-baseline" style="display:block;margin-bottom:4px;font-weight:600">对比基线模式</label>
+                <select id="dr-baseline" class="ctrl-sm" style="width:100%" onchange="dryRunUpdateModeHint()">
+                  <option value="__none__">模式 A · 单组多文件规则自检（LEF/LIB/DB/Corner 一致性，无基线）</option>
+                  <option value="__prev_file__">模式 B · 按文件上一交付自动对比（逐文件找各自历史上一版）</option>
+                  {% for rev in (index.revisions if index and index.revisions else [])|reverse %}
+                  {% set _dr_rm = (rev_meta or {}).get(rev) %}
+                  <option value="{{ rev }}">模式 C · 对比基线 {{ (_dr_rm.source_version ~ ' (' ~ rev ~ ')') if (_dr_rm and _dr_rm.source_version) else rev }}</option>
+                  {% endfor %}
+                </select>
+                <div id="dr-mode-hint" class="text-xs muted mt-2xs">将对右侧全部已选文件执行适用规则检查，支持跨交付混选验证。</div>
+              </div>
+              {% if business_ip %}
+              <div class="text-xs"><span class="chip mono">当前绑定业务 IP：{{ business_ip }}</span></div>
+              {% endif %}
+              <div>
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+                  <span class="text-xs muted" style="font-weight:600">待检文件队列（可点 × 单独移除）</span>
+                  <span id="dr-view-summary" class="text-xs mono muted"></span>
+                </div>
+                <div id="dr-selected-list" class="qor-resizable-box" style="height:175px;min-height:90px;max-height:50vh;overflow:auto;resize:vertical;border:1px solid #e2e8f0;border-radius:7px;background:#f8fafc;padding:6px">
+                  <div class="muted text-xs" style="padding:10px;text-align:center">尚未勾选文件，请在左侧勾选待检或待对比文件。</div>
+                </div>
+              </div>
+              <div id="dr-status-msg" class="text-xs" style="display:none;padding:6px 8px;border-radius:6px"></div>
+              <button type="button" class="btn-sm" id="dr-run-btn" onclick="dryRunSubmit()" style="width:100%;justify-content:center">
+                执行 Dry-Run 试检（已选 0 份 · 覆盖固定报告）
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -90,6 +131,39 @@
     let debounceTimer = null;
     const selectedMap = new Map();
 
+    function escH(s) {
+      return String(s == null ? '' : s)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+
+    function setDrMsg(text, kind) {
+      const el = document.getElementById('dr-status-msg');
+      if (!el) return;
+      if (!text) { el.style.display = 'none'; el.textContent = ''; return; }
+      el.style.display = 'block';
+      el.textContent = text;
+      if (kind === 'err') {
+        el.style.background = '#fef2f2'; el.style.color = '#b91c1c'; el.style.border = '1px solid #fecaca';
+      } else if (kind === 'ok') {
+        el.style.background = '#ecfdf5'; el.style.color = '#065f46'; el.style.border = '1px solid #a7f3d0';
+      } else {
+        el.style.background = '#eff6ff'; el.style.color = '#1d4ed8'; el.style.border = '1px solid #bfdbfe';
+      }
+    }
+
+    window.dryRunUpdateModeHint = function() {
+      const val = document.getElementById('dr-baseline')?.value || '__none__';
+      const hint = document.getElementById('dr-mode-hint');
+      if (!hint) return;
+      if (val === '__none__') {
+        hint.textContent = '模式 A：对已选文件执行单组规则自检（如 LEF/Liberty 引脚、LIB/DB 配对、Corner 覆盖），不对比历史基线。';
+      } else if (val === '__prev_file__') {
+        hint.textContent = '模式 B：为每份已选文件自动查找上一交付版本并执行跨版本差异规则对比。';
+      } else {
+        hint.textContent = `模式 C：将已选文件作为目标组，与历史基线 ${val} 执行跨版本差异与规则对比。`;
+      }
+    };
+
     function showReportBar(meta) {
       const bar = document.getElementById('dr-report-bar');
       if (!bar || !meta) return;
@@ -97,17 +171,85 @@
       const s = meta.summary || {};
       const verdict = s.verdict || (s.failed_checks > 0 ? 'FAIL' : 'DONE');
       document.getElementById('dr-report-meta').innerHTML =
-        `<strong>固定 Dry-Run 试检报告（非正式 CheckResult，默认覆盖）</strong> · 结论 <span class="mono">${verdict}</span> · 文件 ${meta.selected_count || 0} 个 · 失败 ${s.failed_checks ?? 0} / 无法判定 ${s.inconclusive_checks ?? 0} / 通过 ${s.pass_checks ?? 0}` +
-        (meta.run_at ? ` · ${meta.run_at.slice(0, 19).replace('T', ' ')}` : '');
+        `<strong>固定 Dry-Run 试检报告（非正式 CheckResult，默认覆盖）</strong> · 结论 <span class="mono">${escH(verdict)}</span> · 文件 ${meta.selected_count || 0} 个 · 失败 ${s.failed_checks ?? 0} / 无法判定 ${s.inconclusive_checks ?? 0} / 通过 ${s.pass_checks ?? 0}` +
+        (meta.run_at ? ` · ${escH(meta.run_at.slice(0, 19).replace('T', ' '))}` : '');
       document.getElementById('dr-view-link').href = meta.view_url || meta.report_url || `/path/check/view?vendor=${encodeURIComponent(V)}&library=${encodeURIComponent(L)}&name=dry_run_check.json`;
       document.getElementById('dr-dl-html').href = meta.download_html_url || `${BASE}/report.html?download=1`;
       document.getElementById('dr-dl-json').href = meta.download_json_url || `${BASE}/report?download=1`;
     }
 
-    function updateCount() {
+    function renderSelectedQueue() {
+      const n = selectedMap.size;
       const el = document.getElementById('dr-sel-count');
-      if (el) el.textContent = `已选 ${selectedMap.size} 个文件`;
+      const top = document.getElementById('dr-sel-badge-top');
+      const btn = document.getElementById('dr-run-btn');
+      const vsum = document.getElementById('dr-view-summary');
+      const listBox = document.getElementById('dr-selected-list');
+      if (el) el.textContent = `已选 ${n} 份`;
+      if (top) top.textContent = `已选 ${n} 份`;
+      if (btn && !btn.disabled) btn.textContent = `执行 Dry-Run 试检（已选 ${n} 份 · 覆盖固定报告）`;
+      if (!listBox) return;
+      if (!n) {
+        if (vsum) vsum.textContent = '';
+        listBox.innerHTML = '<div class="muted text-xs" style="padding:10px;text-align:center">尚未勾选文件，请在左侧勾选待检或待对比文件。</div>';
+        return;
+      }
+      const vc = {};
+      const itemsHtml = [];
+      for (const [key, item] of selectedMap.entries()) {
+        vc[item.view] = (vc[item.view] || 0) + 1;
+        itemsHtml.push(
+          `<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 6px;margin-bottom:4px;background:#fff;border:1px solid #cbd5e1;border-radius:6px;font-size:11.5px">` +
+          `<div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escH(item.version + ' / ' + item.path)}">` +
+          `<span class="chip" style="font-size:10px;padding:0 5px;margin-right:4px">${escH(item.view)}</span>` +
+          `<span class="mono muted" style="font-size:10.5px;margin-right:4px">${escH(item.version)}</span>` +
+          `<span class="mono">${escH(item.path)}</span></div>` +
+          `<button type="button" class="ghost btn-xs dr-rm-one" data-dr-rm="${escH(key)}" title="移出试检队列" style="padding:1px 6px;flex-shrink:0">×</button></div>`
+        );
+      }
+      if (vsum) vsum.textContent = Object.entries(vc).map(([k, v]) => `${k}:${v}`).join(' · ');
+      listBox.innerHTML = itemsHtml.join('');
     }
+
+    function toggleKey(key, checked) {
+      const item = pageFiles.find(f => f.key === key);
+      if (checked) {
+        if (item) selectedMap.set(key, { view: item.view, version: item.version, path: item.path });
+      } else {
+        selectedMap.delete(key);
+      }
+      setDrMsg('', '');
+      renderSelectedQueue();
+    }
+
+    // Delegated checkbox + row click listener (100% immune to double quotes / special chars in file paths)
+    document.addEventListener('change', (ev) => {
+      const cb = ev.target && ev.target.closest && ev.target.closest('input.dr-file-cb');
+      if (!cb) return;
+      const key = cb.getAttribute('data-dr-key') || '';
+      toggleKey(key, cb.checked);
+      const tr = cb.closest('tr');
+      if (tr) tr.style.background = cb.checked ? '#ecfdf5' : '';
+    });
+    document.addEventListener('click', (ev) => {
+      const rmBtn = ev.target && ev.target.closest && ev.target.closest('button.dr-rm-one');
+      if (rmBtn) {
+        const key = rmBtn.getAttribute('data-dr-rm') || '';
+        selectedMap.delete(key);
+        renderSelectedQueue();
+        window.dryRunRenderTable();
+        return;
+      }
+      const tr = ev.target && ev.target.closest && ev.target.closest('tr[data-dr-row]');
+      if (tr && !ev.target.closest('input.dr-file-cb')) {
+        const cb = tr.querySelector('input.dr-file-cb');
+        if (cb) {
+          cb.checked = !cb.checked;
+          toggleKey(cb.getAttribute('data-dr-key') || '', cb.checked);
+          tr.style.background = cb.checked ? '#ecfdf5' : '';
+        }
+      }
+    });
 
     window.dryRunDebounceLoad = function() {
       clearTimeout(debounceTimer);
@@ -123,7 +265,7 @@
       window.__dryRunLoaded = true;
       curPage = page || 1;
       const wrap = document.getElementById('dr-files-wrap');
-      if (wrap) wrap.innerHTML = '<div class="muted text-xs" style="padding:10px">正在服务端分页加载可选文件…</div>';
+      if (wrap) wrap.innerHTML = '<div class="muted text-xs" style="padding:12px">正在服务端分页加载可选文件…</div>';
       try {
         const qs = new URLSearchParams({
           page: String(curPage),
@@ -143,24 +285,17 @@
           const vsel = document.getElementById('dr-ver-filter');
           const vwsel = document.getElementById('dr-view-filter');
           if (vsel && d.versions) {
-            vsel.innerHTML = '<option value="">全部交付版本</option>' + d.versions.map(v => `<option value="${v}">${v}</option>`).join('');
+            vsel.innerHTML = '<option value="">全部交付版本</option>' + d.versions.map(v => `<option value="${escH(v)}">${escH(v)}</option>`).join('');
           }
           if (vwsel && d.views) {
-            vwsel.innerHTML = '<option value="">全部 View</option>' + d.views.map(v => `<option value="${v}">${v}</option>`).join('');
+            vwsel.innerHTML = '<option value="">全部 View</option>' + d.views.map(v => `<option value="${escH(v)}">${escH(v)}</option>`).join('');
           }
         }
         if (d.existing_report && d.existing_report.exists) showReportBar(d.existing_report);
         window.dryRunRenderTable();
       } catch (e) {
-        if (wrap) wrap.innerHTML = `<div class="muted text-xs" style="padding:10px">加载失败：${e.message}</div>`;
+        if (wrap) wrap.innerHTML = `<div class="muted text-xs" style="padding:12px">加载失败：${escH(e.message)}</div>`;
       }
-    };
-
-    window.dryRunToggleOne = function(key, checked) {
-      const item = pageFiles.find(f => f.key === key);
-      if (checked && item) selectedMap.set(key, { view: item.view, version: item.version, path: item.path });
-      else selectedMap.delete(key);
-      updateCount();
     };
 
     window.dryRunSelectVisible = function(selectAll) {
@@ -169,7 +304,23 @@
       } else {
         pageFiles.forEach(f => selectedMap.set(f.key, { view: f.view, version: f.version, path: f.path }));
       }
-      updateCount();
+      setDrMsg('', '');
+      renderSelectedQueue();
+      window.dryRunRenderTable();
+    };
+
+    window.dryRunQuickPickViews = function(views) {
+      const vset = new Set(views.map(v => v.toUpperCase()));
+      let added = 0;
+      pageFiles.forEach(f => {
+        if (vset.has(String(f.view || '').toUpperCase())) {
+          selectedMap.set(f.key, { view: f.view, version: f.version, path: f.path });
+          added++;
+        }
+      });
+      if (!added) setDrMsg('当前页没有匹配 LEF / LIBERTY 的文件，请清空 View 筛选后重试。', 'err');
+      else setDrMsg(`已快捷勾选当前页 ${added} 份 LEF/LIBERTY 文件。`, 'ok');
+      renderSelectedQueue();
       window.dryRunRenderTable();
     };
 
@@ -178,20 +329,20 @@
       const pager = document.getElementById('dr-pager');
       if (!wrap) return;
       if (!pageFiles.length) {
-        wrap.innerHTML = '<div class="muted text-xs" style="padding:10px">当前筛选条件下无可选文件。</div>';
+        wrap.innerHTML = '<div class="muted text-xs" style="padding:12px">当前筛选条件下无可选文件。</div>';
         if (pager) pager.style.display = 'none';
         return;
       }
       const rows = pageFiles.map(f => {
-        const chk = selectedMap.has(f.key) ? 'checked' : '';
-        return `<tr>
-          <td style="width:36px"><input type="checkbox" ${chk} onchange="dryRunToggleOne(${JSON.stringify(f.key)}, this.checked)"></td>
-          <td class="mono"><span class="chip">${f.view}</span></td>
-          <td class="mono text-xs">${f.version}</td>
-          <td class="mono text-xs">${f.path}</td>
+        const isSel = selectedMap.has(f.key);
+        return `<tr data-dr-row="1" style="cursor:pointer;${isSel ? 'background:#ecfdf5' : ''}">
+          <td style="width:36px"><input type="checkbox" class="dr-file-cb" data-dr-key="${escH(f.key)}" ${isSel ? 'checked' : ''}></td>
+          <td class="mono"><span class="chip">${escH(f.view)}</span></td>
+          <td class="mono text-xs">${escH(f.version)}</td>
+          <td class="mono text-xs">${escH(f.path)}</td>
         </tr>`;
       }).join('');
-      wrap.innerHTML = `<table class="table-dense"><thead><tr><th>选</th><th>View</th><th>来源交付</th><th>相对路径（共匹配 ${totalMatched} 个 · 第 ${curPage}/${totalPages} 页）</th></tr></thead><tbody>${rows}</tbody></table>`;
+      wrap.innerHTML = `<table class="table-dense"><thead><tr><th style="width:36px">选</th><th>View</th><th>来源交付</th><th>相对路径（共匹配 ${totalMatched} 个 · 第 ${curPage}/${totalPages} 页）</th></tr></thead><tbody>${rows}</tbody></table>`;
       if (pager) {
         pager.style.display = totalPages > 1 ? 'flex' : 'none';
         document.getElementById('dr-page-info').textContent = `共 ${totalMatched} 个文件 · 第 ${curPage} / ${totalPages} 页`;
@@ -201,9 +352,13 @@
     };
 
     window.dryRunSubmit = async function() {
-      if (!selectedMap.size) { alert('请至少勾选 1 个待检文件'); return; }
+      if (!selectedMap.size) {
+        setDrMsg('请先在左侧勾选至少 1 个待检文件（点击复选框或整行即可勾选）。', 'err');
+        return;
+      }
       const btn = document.getElementById('dr-run-btn');
-      if (btn) { btn.disabled = true; btn.textContent = 'Dry-Run 执行中…'; }
+      if (btn) { btn.disabled = true; btn.textContent = `Dry-Run 执行中（${selectedMap.size} 份）…`; }
+      setDrMsg(`已提交 ${selectedMap.size} 份文件试检任务，正在执行规则检查…`, 'info');
       try {
         const baseline = document.getElementById('dr-baseline')?.value || '__none__';
         const r = await fetch(`${BASE}/check`, {
@@ -236,6 +391,7 @@
               download_html_url: st.result?.download_html_url,
               download_json_url: st.result?.download_json_url
             });
+            setDrMsg('Dry-Run 试检已完成并覆盖写入固定报告，可点击上方按钮在线查看或下载离线 HTML / JSON。', 'ok');
             break;
           }
           if (st.status === 'FAILED' || st.status === 'CANCELLED') {
@@ -243,9 +399,12 @@
           }
         }
       } catch (e) {
-        alert('Dry-Run 试检失败：' + e.message);
+        setDrMsg('Dry-Run 试检失败：' + e.message, 'err');
       } finally {
-        if (btn) { btn.disabled = false; btn.textContent = '执行 Dry-Run 试检（覆盖固定报告）'; }
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = `执行 Dry-Run 试检（已选 ${selectedMap.size} 份 · 覆盖固定报告）`;
+        }
       }
     };
   })();

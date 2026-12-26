@@ -1081,6 +1081,133 @@ pub fn build_check_view_value(
     let (macro_hint, root_cause_summary, change_brief, identity_summary) =
         build_v2_check_enrichments(&report);
 
+    // Enrich every check entry with pluggable plugin metadata (`category`, `description`,
+    // `plugin_version`, `plugin_source`, `required_views`, `resolved_refs`) so builtin &
+    // future external/custom check plugins render identically with rich grouping & filtering.
+    let builtin_map: BTreeMap<String, _> = builtin_plugins()
+        .into_iter()
+        .map(|p| (p.name.to_string(), p))
+        .collect();
+    let facts_dir = folder.join("facts");
+    let mut fact_by_path: BTreeMap<String, String> = BTreeMap::new();
+    for ((_, p), fid) in &fact_ref_by_vp {
+        fact_by_path.insert(p.clone(), fid.clone());
+    }
+
+    let checks_enriched: Vec<Value> = checks_raw
+        .into_iter()
+        .map(|mut c| {
+            if let Some(obj) = c.as_object_mut() {
+                let cid = obj
+                    .get("check_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let meta = builtin_map.get(&cid);
+                let has_cat = obj
+                    .get("category")
+                    .and_then(Value::as_str)
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false);
+                if !has_cat {
+                    let cat = if let Some(m) = meta {
+                        m.category.to_string()
+                    } else if obj.get("coverage").and_then(Value::as_str) == Some("MANIFEST") {
+                        "MANIFEST".to_string()
+                    } else if cid.contains("DIFF") {
+                        "DIFF".to_string()
+                    } else if cid.contains("PAIRING") || cid.contains("COVERAGE") {
+                        "MANIFEST".to_string()
+                    } else {
+                        "FACTS".to_string()
+                    };
+                    obj.insert("category".into(), json!(cat));
+                }
+                let has_desc = obj
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false);
+                if !has_desc {
+                    if let Some(m) = meta {
+                        obj.insert("description".into(), json!(m.description));
+                        obj.insert("plugin_title".into(), json!(m.title));
+                    } else {
+                        obj.insert("description".into(), json!(cid));
+                    }
+                } else if let Some(m) = meta {
+                    obj.entry("plugin_title".to_string())
+                        .or_insert_with(|| json!(m.title));
+                }
+                if let Some(m) = meta {
+                    obj.entry("plugin_version".to_string())
+                        .or_insert_with(|| json!(m.version));
+                    obj.entry("plugin_source".to_string())
+                        .or_insert_with(|| json!("builtin"));
+                    obj.entry("required_views".to_string())
+                        .or_insert_with(|| json!(m.required_views));
+                    obj.entry("requires_baseline".to_string())
+                        .or_insert_with(|| json!(m.requires_baseline));
+                } else {
+                    obj.entry("plugin_version".to_string())
+                        .or_insert_with(|| json!("custom"));
+                    obj.entry("plugin_source".to_string())
+                        .or_insert_with(|| json!("external"));
+                    obj.entry("required_views".to_string())
+                        .or_insert_with(|| json!([]));
+                }
+
+                // Resolve clickable `resolved_refs` from `evidence_refs` or `scope_file_keys`
+                let has_refs = obj
+                    .get("resolved_refs")
+                    .and_then(Value::as_array)
+                    .map(|a| !a.is_empty())
+                    .unwrap_or(false);
+                if !has_refs {
+                    let mut refs = Vec::new();
+                    let mut seen_refs = BTreeSet::new();
+                    if let Some(erefs) = obj.get("evidence_refs").and_then(Value::as_array) {
+                        for r in erefs.iter().filter_map(Value::as_str) {
+                            if seen_refs.insert(r.to_string()) {
+                                let avail = facts_dir.join(r).is_file()
+                                    || report
+                                        .get("facts_evidence")
+                                        .and_then(Value::as_object)
+                                        .map(|m| m.contains_key(r))
+                                        .unwrap_or(false);
+                                refs.push(json!({"name": r, "label": r, "available": avail}));
+                            }
+                        }
+                    }
+                    if refs.is_empty()
+                        && let Some(keys) = obj.get("scope_file_keys").and_then(Value::as_array)
+                    {
+                        for k in keys.iter().filter_map(Value::as_str).take(20) {
+                            let bare = k.split_once(':').map(|(_, p)| p).unwrap_or(k);
+                            if let Some(fid) = fact_by_path.get(bare)
+                                && seen_refs.insert(fid.clone())
+                            {
+                                let avail = facts_dir.join(fid).is_file()
+                                    || report
+                                        .get("facts_evidence")
+                                        .and_then(Value::as_object)
+                                        .map(|m| m.contains_key(fid))
+                                        .unwrap_or(false);
+                                refs.push(json!({
+                                    "name": fid,
+                                    "label": Path::new(bare).file_name().and_then(|n| n.to_str()).unwrap_or(bare),
+                                    "available": avail,
+                                }));
+                            }
+                        }
+                    }
+                    obj.insert("resolved_refs".into(), Value::Array(refs));
+                }
+            }
+            c
+        })
+        .collect();
+
     Ok(json!({
         "vendor": vendor,
         "library": library,
@@ -1118,7 +1245,7 @@ pub fn build_check_view_value(
         "view_coverage": view_coverage,
         "focus_files": [],
         "file_rows": file_rows,
-        "checks": checks_raw,
+        "checks": checks_enriched,
         "changes": report.get("changes").cloned().unwrap_or(json!([])),
         "partial_comparisons": report.get("partial_comparisons").cloned().unwrap_or(json!([])),
         "views_present": views_present.into_iter().collect::<Vec<_>>(),

@@ -497,7 +497,44 @@ window.__AI_LIB_CONTEXT__ = {{ {
   table thead th[data-qor-sort-dir="asc"]::after { content: "▲"; color: #0f766e; font-weight: 700; }
   table thead th[data-qor-sort-dir="desc"]::after { content: "▼"; color: #0f766e; font-weight: 700; }
 
-  /* Global Draggable & Resizable pd_lib_agent Floating Window */
+  /* Universal Component Vertical/Width Resizing */
+  .scroll-box, .scroll-box-sm, .qor-resizable-box {
+    resize: vertical;
+    overflow: auto;
+    position: relative;
+  }
+  .qor-resize-grip-bar {
+    height: 9px;
+    background: linear-gradient(180deg, #f8fafc, #e2e8f0);
+    border-top: 1px solid #cbd5e1;
+    cursor: ns-resize;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    user-select: none;
+    transition: background .12s ease;
+  }
+  .qor-resize-grip-bar:hover, .qor-resize-grip-bar.active { background: #cbd5e1; }
+  .qor-resize-grip-bar::after {
+    content: "";
+    width: 36px;
+    height: 3px;
+    border-radius: 99px;
+    background: #94a3b8;
+  }
+  #app-sidebar { position: relative; }
+  #qor-sidebar-resizer {
+    position: absolute;
+    top: 0; right: -4px; bottom: 0; width: 8px;
+    cursor: ew-resize;
+    z-index: 40;
+    background: transparent;
+  }
+  #qor-sidebar-resizer:hover, #qor-sidebar-resizer.active {
+    background: rgba(15, 118, 110, 0.25);
+  }
+
+  /* Global Draggable & 8-Direction Resizable pd_lib_agent Floating Window */
   #pd-agent-fab {
     position: fixed; right: 20px; bottom: 20px; z-index: 920;
     display: inline-flex; align-items: center; gap: 8px;
@@ -509,11 +546,11 @@ window.__AI_LIB_CONTEXT__ = {{ {
   #pd-agent-fab:hover { transform: translateY(-1px); box-shadow: 0 12px 28px rgba(15,118,110,.45); }
   #pd-agent-fab .fab-pill { background: rgba(255,255,255,.18); padding: 1px 7px; border-radius: 999px; font-size: 11px; }
   #pd-agent-float {
-    position: fixed; right: 22px; bottom: 72px; width: 470px; height: 600px;
-    min-width: 360px; min-height: 400px; max-width: 94vw; max-height: 90vh;
+    position: fixed; right: 22px; bottom: 72px; width: 490px; height: 610px;
+    min-width: 340px; min-height: 360px; max-width: 96vw; max-height: 92vh;
     z-index: 950; display: none; flex-direction: column;
     background: #ffffff; border: 1px solid #94a3b8; border-radius: 14px;
-    box-shadow: 0 16px 44px rgba(15,23,42,.24); resize: both; overflow: hidden;
+    box-shadow: 0 16px 44px rgba(15,23,42,.24); overflow: hidden;
   }
   #pd-agent-float.open { display: flex; }
   .af-head { cursor: move; user-select: none; padding: 10px 13px; background: linear-gradient(135deg, #0f172a, #1e293b); color: #fff; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-shrink: 0; }
@@ -526,18 +563,34 @@ window.__AI_LIB_CONTEXT__ = {{ {
   .af-skill-chip { border: 1px solid #cbd5e1; background: #fff; color: #334155; border-radius: 999px; padding: 2px 8px; font-size: 11px; font-weight: 600; cursor: pointer; }
   .af-skill-chip.active { background: #0f766e; border-color: #0f766e; color: #fff; }
   .af-pane { flex: 1; min-height: 0; overflow-y: auto; padding: 11px; display: flex; flex-direction: column; gap: 9px; }
-  .af-foot { padding: 9px 11px; background: #f8fafc; border-top: 1px solid #cbd5e1; display: flex; flex-direction: column; gap: 7px; flex-shrink: 0; }
+  .af-foot { padding: 9px 14px 12px 11px; background: #f8fafc; border-top: 1px solid #cbd5e1; display: flex; flex-direction: column; gap: 7px; flex-shrink: 0; }
   .af-in { padding: 6px 9px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12.5px; background: #fff; color: #0f172a; }
-  .af-resize-hint { position: absolute; right: 3px; bottom: 2px; font-size: 11px; color: #94a3b8; pointer-events: none; line-height: 1; }
+  /* Real interactive 8-direction resize handles sitting above inner flex panes */
+  .af-rh { position: absolute; z-index: 40; user-select: none; touch-action: none; }
+  .af-rh-n  { top: 0; left: 10px; right: 10px; height: 7px; cursor: ns-resize; }
+  .af-rh-s  { bottom: 0; left: 10px; right: 18px; height: 7px; cursor: ns-resize; }
+  .af-rh-w  { left: 0; top: 10px; bottom: 10px; width: 7px; cursor: ew-resize; }
+  .af-rh-e  { right: 0; top: 10px; bottom: 18px; width: 7px; cursor: ew-resize; }
+  .af-rh-nw { top: 0; left: 0; width: 12px; height: 12px; cursor: nwse-resize; }
+  .af-rh-ne { top: 0; right: 0; width: 12px; height: 12px; cursor: nesw-resize; }
+  .af-rh-sw { bottom: 0; left: 0; width: 12px; height: 12px; cursor: nesw-resize; }
+  .af-rh-se {
+    bottom: 0; right: 0; width: 20px; height: 20px; cursor: nwse-resize;
+    display: flex; align-items: flex-end; justify-content: flex-end;
+    padding: 0 3px 1px 0; font-size: 12px; color: #64748b; line-height: 1;
+    background: linear-gradient(135deg, transparent 50%, rgba(148,163,184,.28) 50%);
+    border-bottom-right-radius: 13px;
+  }
+  .af-rh-se:hover { color: #0f766e; background: linear-gradient(135deg, transparent 45%, rgba(15,118,110,.32) 45%); }
 </style>
 
-<button id="pd-agent-fab" type="button" onclick="toggleAgentFloat()" title="打开可拖拽、可拉伸的 pd_lib_agent 质量顾问浮窗">
+<button id="pd-agent-fab" type="button" onclick="toggleAgentFloat()" title="打开可拖拽、可自由拉伸的 pd_lib_agent 质量顾问浮窗">
   <span>✦ 质量顾问 · pd_lib_agent</span>
   <span class="fab-pill">{{ (floating_skills or [])|length }} Skills</span>
 </button>
 
 <section id="pd-agent-float" aria-label="pd_lib_agent 可移动可拉伸浮窗">
-  <div class="af-head" id="af-drag-handle" title="按住此处拖拽移动浮窗">
+  <div class="af-head" id="af-drag-handle" title="按住此处拖拽移动浮窗，拖动四边或四角自由调整大小">
     <div style="display:flex;align-items:center;gap:8px;font-weight:800;font-size:13.5px">
       <span>✦ pd_lib_agent</span>
       <span style="font-size:10.5px;padding:1px 7px;border-radius:999px;background:{{ '#dcfce7' if (floating_agent and floating_agent.ready_for_online_chat) else '#fef3c7' }};color:{{ '#15803d' if (floating_agent and floating_agent.ready_for_online_chat) else '#b45309' }}">
@@ -548,7 +601,8 @@ window.__AI_LIB_CONTEXT__ = {{ {
       <button type="button" class="af-icon-btn active" id="af-tab-chat" onclick="switchAfMode('chat')">对话</button>
       <button type="button" class="af-icon-btn" id="af-tab-skills" onclick="switchAfMode('skills')">Skills ({{ (floating_skills or [])|length }})</button>
       <button type="button" class="af-icon-btn" id="af-tab-cfg" onclick="switchAfMode('cfg')">⚙ LLM</button>
-      <a class="af-icon-btn" href="/agent{% if vendor and library %}?vendor={{ vendor }}&library={{ library }}{% endif %}" title="全屏控制台">⤢</a>
+      <button type="button" class="af-icon-btn" id="af-max-btn" onclick="afToggleMaximize()" title="放大 / 还原浮窗尺寸">⛶</button>
+      <a class="af-icon-btn" href="/agent{% if vendor and library %}?vendor={{ vendor }}&library={{ library }}{% endif %}" title="独立全屏页">↗</a>
       <button type="button" class="af-icon-btn" onclick="toggleAgentFloat(false)" title="收起">✕</button>
     </div>
   </div>
@@ -609,7 +663,14 @@ window.__AI_LIB_CONTEXT__ = {{ {
       </div>
     </form>
   </div>
-  <div class="af-resize-hint">◢</div>
+  <div class="af-rh af-rh-n" data-af-dir="n" title="拖动调整上边界高度"></div>
+  <div class="af-rh af-rh-s" data-af-dir="s" title="拖动调整下边界高度"></div>
+  <div class="af-rh af-rh-w" data-af-dir="w" title="拖动调整左边界宽度"></div>
+  <div class="af-rh af-rh-e" data-af-dir="e" title="拖动调整右边界宽度"></div>
+  <div class="af-rh af-rh-nw" data-af-dir="nw" title="拖动缩放浮窗"></div>
+  <div class="af-rh af-rh-ne" data-af-dir="ne" title="拖动缩放浮窗"></div>
+  <div class="af-rh af-rh-sw" data-af-dir="sw" title="拖动缩放浮窗"></div>
+  <div class="af-rh af-rh-se" id="af-resize-se" data-af-dir="se" title="拖动自由拉伸浮窗宽高">◢</div>
 </section>
 
 <script>
@@ -792,20 +853,175 @@ window.__AI_LIB_CONTEXT__ = {{ {
     } catch (e) { alert('保存失败：' + e.message); }
   };
   const win = document.getElementById('pd-agent-float'), handle = document.getElementById('af-drag-handle');
-  let drag = false, sx = 0, sy = 0, ox = 0, oy = 0;
+  let drag = false, resizeDir = '', sx = 0, sy = 0, ox = 0, oy = 0, ow = 0, oh = 0;
+  let prevBeforeMax = null;
+
+  window.afToggleMaximize = function() {
+    if (!win) return;
+    const btn = document.getElementById('af-max-btn');
+    if (prevBeforeMax) {
+      win.style.left = prevBeforeMax.left + 'px';
+      win.style.top = prevBeforeMax.top + 'px';
+      win.style.width = prevBeforeMax.w + 'px';
+      win.style.height = prevBeforeMax.h + 'px';
+      win.style.right = 'auto'; win.style.bottom = 'auto';
+      prevBeforeMax = null;
+      if (btn) btn.textContent = '⛶';
+      saveRect();
+      return;
+    }
+    const r = win.getBoundingClientRect();
+    prevBeforeMax = { left: r.left, top: r.top, w: r.width, h: r.height };
+    const nw = Math.min(Math.round(window.innerWidth * 0.88), 1180);
+    const nh = Math.min(Math.round(window.innerHeight * 0.86), 860);
+    win.style.width = nw + 'px';
+    win.style.height = nh + 'px';
+    win.style.left = Math.max(12, Math.round((window.innerWidth - nw) / 2)) + 'px';
+    win.style.top = Math.max(12, Math.round((window.innerHeight - nh) / 2)) + 'px';
+    win.style.right = 'auto'; win.style.bottom = 'auto';
+    if (btn) btn.textContent = '❐';
+    saveRect();
+  };
+
   handle?.addEventListener('mousedown', (e) => {
-    drag = true; const r = win.getBoundingClientRect();
+    drag = true; resizeDir = '';
+    const r = win.getBoundingClientRect();
     sx = e.clientX; sy = e.clientY; ox = r.left; oy = r.top;
     win.style.left = r.left + 'px'; win.style.top = r.top + 'px'; win.style.right = 'auto'; win.style.bottom = 'auto';
     document.body.style.userSelect = 'none';
   });
-  window.addEventListener('mousemove', (e) => {
-    if (!drag) return;
-    win.style.left = Math.max(6, Math.min(ox + (e.clientX - sx), window.innerWidth - 120)) + 'px';
-    win.style.top = Math.max(6, Math.min(oy + (e.clientY - sy), window.innerHeight - 60)) + 'px';
+
+  win?.querySelectorAll('.af-rh[data-af-dir]').forEach(rh => {
+    rh.addEventListener('mousedown', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      resizeDir = rh.getAttribute('data-af-dir') || 'se';
+      drag = false; prevBeforeMax = null;
+      const r = win.getBoundingClientRect();
+      sx = e.clientX; sy = e.clientY; ox = r.left; oy = r.top; ow = r.width; oh = r.height;
+      win.style.left = r.left + 'px'; win.style.top = r.top + 'px';
+      win.style.width = r.width + 'px'; win.style.height = r.height + 'px';
+      win.style.right = 'auto'; win.style.bottom = 'auto';
+      document.body.style.userSelect = 'none';
+    });
   });
-  window.addEventListener('mouseup', () => { if (drag) { drag = false; document.body.style.userSelect = ''; saveRect(); } });
+
+  window.addEventListener('mousemove', (e) => {
+    if (drag && win) {
+      win.style.left = Math.max(6, Math.min(ox + (e.clientX - sx), window.innerWidth - 120)) + 'px';
+      win.style.top = Math.max(6, Math.min(oy + (e.clientY - sy), window.innerHeight - 60)) + 'px';
+    } else if (resizeDir && win) {
+      const dx = e.clientX - sx, dy = e.clientY - sy;
+      const minW = 340, minH = 360, maxW = window.innerWidth - 16, maxH = window.innerHeight - 16;
+      let nl = ox, nt = oy, nw = ow, nh = oh;
+      if (resizeDir.includes('e')) nw = Math.max(minW, Math.min(maxW, ow + dx));
+      if (resizeDir.includes('s')) nh = Math.max(minH, Math.min(maxH, oh + dy));
+      if (resizeDir.includes('w')) {
+        const candW = Math.max(minW, Math.min(maxW, ow - dx));
+        nl = ox + (ow - candW); nw = candW;
+      }
+      if (resizeDir.includes('n')) {
+        const candH = Math.max(minH, Math.min(maxH, oh - dy));
+        nt = Math.max(6, oy + (oh - candH)); nh = oy + oh - nt;
+      }
+      win.style.left = Math.max(6, nl) + 'px';
+      win.style.top = Math.max(6, nt) + 'px';
+      win.style.width = nw + 'px';
+      win.style.height = nh + 'px';
+    }
+  });
+  window.addEventListener('mouseup', () => {
+    if (drag || resizeDir) {
+      drag = false; resizeDir = '';
+      document.body.style.userSelect = '';
+      saveRect();
+    }
+  });
   if (typeof ResizeObserver !== 'undefined' && win) new ResizeObserver(() => saveRect()).observe(win);
+
+  // 3. Universal Component Resizers (vertical grip bar on scroll-boxes/rule panels + left sidebar width drag)
+  function attachComponentResizers() {
+    document.querySelectorAll('.scroll-box, .scroll-box-sm, .qor-resizable-box').forEach(el => {
+      if (el.dataset.qorResizerBound === '1' || el.closest('#pd-agent-float')) return;
+      el.dataset.qorResizerBound = '1';
+      const bar = document.createElement('div');
+      bar.className = 'qor-resize-grip-bar';
+      bar.title = '上下拖动拉伸组件高度';
+      bar.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        const startY = e.clientY;
+        const startH = el.getBoundingClientRect().height;
+        bar.classList.add('active');
+        document.body.style.userSelect = 'none';
+        function onMove(ev) {
+          const nextH = Math.max(120, Math.min(window.innerHeight * 0.85, startH + (ev.clientY - startY)));
+          el.style.maxHeight = 'none';
+          el.style.height = Math.round(nextH) + 'px';
+        }
+        function onUp() {
+          bar.classList.remove('active');
+          document.body.style.userSelect = '';
+          window.removeEventListener('mousemove', onMove);
+          window.removeEventListener('mouseup', onUp);
+        }
+        window.addEventListener('mousemove', onMove);
+        window.addEventListener('mouseup', onUp);
+      });
+      if (el.parentNode) el.parentNode.insertBefore(bar, el.nextSibling);
+    });
+
+    const sidebar = document.getElementById('app-sidebar');
+    if (sidebar && !document.getElementById('qor-sidebar-resizer')) {
+      const savedW = parseInt(localStorage.getItem('qor_sidebar_width_v1') || '0', 10);
+      if (savedW >= 200 && savedW <= 460) {
+        sidebar.style.width = savedW + 'px';
+        sidebar.style.minWidth = savedW + 'px';
+      }
+      const srh = document.createElement('div');
+      srh.id = 'qor-sidebar-resizer';
+      srh.title = '左右拖动拉伸侧边栏宽度';
+      srh.addEventListener('mousedown', (e) => {
+        e.preventDefault();
+        const sx0 = e.clientX, sw0 = sidebar.getBoundingClientRect().width;
+        srh.classList.add('active');
+        document.body.style.userSelect = 'none';
+        function onMove(ev) {
+          const nw = Math.max(200, Math.min(460, Math.round(sw0 + (ev.clientX - sx0))));
+          sidebar.style.width = nw + 'px';
+          sidebar.style.minWidth = nw + 'px';
+          try { localStorage.setItem('qor_sidebar_width_v1', String(nw)); } catch {}
+        }
+        function onUp() {
+          srh.classList.remove('active');
+          document.body.style.userSelect = '';
+          window.removeEventListener('mousemove', onMove);
+          window.removeEventListener('mouseup', onUp);
+        }
+        window.addEventListener('mousemove', onMove);
+        window.addEventListener('mouseup', onUp);
+      });
+      sidebar.appendChild(srh);
+    }
+  }
+  document.addEventListener('DOMContentLoaded', attachComponentResizers);
+  setTimeout(attachComponentResizers, 450);
+
+  // 4. Pluggable Check Rules Global Search + Expand/Collapse-All helpers
+  window._qorFilterRuleCards = function(input) {
+    const widget = input.closest('[data-check-rules-widget]');
+    if (!widget) return;
+    const q = (input.value || '').trim().toLowerCase();
+    widget.querySelectorAll('details.check-rule').forEach(det => {
+      const hay = (det.getAttribute('data-rule-search') || '') + ' ' + (det.textContent || '').toLowerCase();
+      det.hidden = !!q && hay.indexOf(q) === -1;
+    });
+  };
+  window._qorToggleAllRules = function(btn, openState) {
+    const widget = btn.closest('[data-check-rules-widget]');
+    if (!widget) return;
+    widget.querySelectorAll('details.check-rule').forEach(det => {
+      if (!det.hidden) det.open = !!openState;
+    });
+  };
 })();
 </script>
 </body>
