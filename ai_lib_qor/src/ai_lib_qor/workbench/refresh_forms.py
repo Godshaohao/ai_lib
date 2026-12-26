@@ -49,13 +49,18 @@ def refresh_form(form, config, *, settings=False):
         raw_paths = [line.strip() for line in raw_paths.splitlines() if line.strip()]
     if isinstance(raw_paths, str):
         raw_paths = [raw_paths] if raw_paths else []
+    nl_root_val = form['nl_root'].strip() if 'nl_root' in form else config.get('nl_root') or ''
     opts = {
-        **update_options(config, **{
-            option: form.get(field) == '1'
-            for option, field in fields.items() if settings or field in form
-        }),
+        **update_options(
+            config,
+            has_nl_root=bool(nl_root_val),
+            **{
+                option: form.get(field) == '1'
+                for option, field in fields.items() if settings or field in form
+            },
+        ),
         'raw_roots': raw_paths if raw_paths is not None else [],
-        'nl_root': form['nl_root'].strip() if 'nl_root' in form else config.get('nl_root') or '',
+        'nl_root': nl_root_val,
         'nl_version': form.get('nl_version', '').strip() or config.get('nl_version') or '',
     }
     if settings and any(k in form for k in ('lib_filter_threshold', 'lib_filter_keywords', 'lib_filter_exclude', 'lib_filter_max_selected')):

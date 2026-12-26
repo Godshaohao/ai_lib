@@ -1,0 +1,770 @@
+{% from "check_rules.html" import rule_results %}
+<!-- TAB 2: 质量检查 Hub（三类检查一等并行入口：01 单版/交付核查 | 02 跨版演进与趋势 | 03 Formal NL 正式库检查） -->
+<div id="tab-checks" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-checks"
+     data-single-check="{{ active_check_view.check_name if active_check_view else '' }}"
+     data-formal-check="{{ active_formal_check_view.check_name if active_formal_check_view else '' }}"
+     hidden>
+  {% set _cur_rm_chk = (rev_meta or {}).get(revision) %}
+  {% set _fh_snap_cnt = (formal_health.snapshots|length) if (formal_health and formal_health.snapshots) else 0 %}
+  <!-- 三联检查模式切换器（位于顶部，切换 02/03 时不发生纵向跳动） -->
+  <div class="check-subtabs check-mode-seg" role="tablist" aria-label="三大质量检查模式切换">
+    <button type="button" class="check-subtab check-mode-btn active" id="check-subtab-single" role="tab" aria-selected="true" aria-controls="check-pane-single" data-check-subtab="single" title="单版自检或按文件上一交付增量对比 · Macro 与规则结论" onclick="switchCheckSubTab('single')">
+      <span class="check-mode-top">
+        <span class="check-mode-title"><span class="sec-idx">01</span>单版 / 交付核查</span>
+        <span class="check-mode-meta mono" translate="no">{% if _cur_rm_chk and _cur_rm_chk.source_version %}{{ _cur_rm_chk.source_version }} · {{ revision }}{% else %}{{ revision or '未选版' }}{% endif %}</span>
+      </span>
+    </button>
+    <button type="button" class="check-subtab check-mode-btn" id="check-subtab-overall" role="tab" aria-selected="false" aria-controls="check-pane-overall" tabindex="-1" data-check-subtab="overall" title="文件类型数量折线变化（时间 × 版本）与多版演进矩阵" onclick="switchCheckSubTab('overall')">
+      <span class="check-mode-top">
+        <span class="check-mode-title"><span class="sec-idx">02</span>{{ 'IP 跨版演进与趋势' if business_ip else '跨版演进与趋势' }}</span>
+        <span class="check-mode-meta mono">{% if timeline_model %}{{ timeline_model.columns|length }} 版{% elif active_overall_view %}{{ active_overall_view.totals.revisions }} 版{% else %}未生成{% endif %}</span>
+      </span>
+    </button>
+    <button type="button" class="check-subtab check-mode-btn" id="check-subtab-formal" role="tab" aria-selected="false" aria-controls="check-pane-formal" tabindex="-1" data-check-subtab="formal" title="正式库软链快照静态体检与有效版对账（独立于签核）" onclick="switchCheckSubTab('formal')">
+      <span class="check-mode-top">
+        <span class="check-mode-title"><span class="sec-idx">03</span>Formal (NL) 正式库检查</span>
+        <span class="check-mode-meta mono" translate="no">{% if active_formal_check_view %}{{ active_formal_check_view.nl_version }}{% elif _fh_snap_cnt %}{{ _fh_snap_cnt }} 快照{% else %}未配置{% endif %}</span>
+      </span>
+    </button>
+  </div>
+
+  {% if liberty_preview %}{% include "check_scope.html" %}{% endif %}
+
+  <!-- Dry-Run 任意多文件选取试检（复用内置规则检查，固定路径默认覆盖，支持 HTML/JSON 下载） -->
+  <section class="card mt-sm" id="dry-run-panel" aria-label="Dry-Run 任意多文件试检">
+    <details id="dry-run-details">
+      <summary class="card-head" style="cursor:pointer;list-style:none" onclick="if(!window.__dryRunLoaded){window.dryRunLoadFiles();}">
+        <div>
+          <h2 style="font-size:14px"><span class="sec-idx">DRY</span>Dry-Run 任意多文件试检 · 固定覆盖报告 &amp; 下载</h2>
+          <p class="text-xs muted">跨交付任意勾选多个文件执行相同规则检查，结果固定覆盖写入 <code class="mono">log/dry_run_check.json/.html</code>，不改动有效版、历史报告与签核指针。</p>
+        </div>
+        <span class="chip">展开多选文件 ▾</span>
+      </summary>
+      <div class="card-body" style="border-top:1px solid var(--border-subtle,#e2e8f0)">
+        <div class="toolbar toolbar-surface mb-sm" style="flex-wrap:wrap;gap:8px">
+          <select id="dr-ver-filter" class="ctrl-sm" onchange="dryRunRenderTable()"><option value="">全部交付版本</option></select>
+          <select id="dr-view-filter" class="ctrl-sm" onchange="dryRunRenderTable()"><option value="">全部 View</option></select>
+          <input type="search" id="dr-search" class="ctrl-sm" placeholder="筛选路径 / 文件名…" oninput="dryRunRenderTable()" style="min-width:190px">
+          <select id="dr-baseline" class="ctrl-sm" title="可选对比基线有效版">
+            <option value="__none__">仅单次自检（不对比基线）</option>
+            {% for rev in (index.revisions if index and index.revisions else [])|reverse %}
+            <option value="{{ rev }}">对比基线 {{ rev }}</option>
+            {% endfor %}
+          </select>
+          <button type="button" class="secondary btn-xs" onclick="dryRunSelectVisible(true)">全选当前筛选</button>
+          <button type="button" class="ghost btn-xs" onclick="dryRunSelectVisible(false)">清空已选</button>
+          <span class="chip mono" id="dr-sel-count">已选 0 个文件</span>
+          <button type="button" class="btn-sm" id="dr-run-btn" onclick="dryRunSubmit()" style="margin-left:auto">执行 Dry-Run 试检（覆盖固定报告）</button>
+        </div>
+
+        <div id="dr-report-bar" class="boundary-strip boundary-strip-neutral mb-sm" style="display:none;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
+          <div id="dr-report-meta" class="text-xs"></div>
+          <div class="toolbar-group">
+            <a id="dr-view-link" class="btn secondary btn-xs" href="#">在线查看固定报告 →</a>
+            <a id="dr-dl-html" class="btn secondary btn-xs" href="#">下载离线 HTML</a>
+            <a id="dr-dl-json" class="btn ghost btn-xs" href="#">下载 JSON</a>
+          </div>
+        </div>
+
+        <div id="dr-files-wrap" class="table-wrap" style="max-height:280px;overflow:auto">
+          <div class="muted text-xs" style="padding:10px">点击上方标题展开后自动加载本库全部交付的可选文件清单…</div>
+        </div>
+      </div>
+    </details>
+  </section>
+  <script>
+  (function initDryRunPanel() {
+    const V = {{ vendor|tojson }}, L = {{ library|tojson }}, CSRF = {{ csrf|tojson }};
+    const BASE = `/api/v1/libraries/${encodeURIComponent(V)}/${encodeURIComponent(L)}/dry-run`;
+    let allFiles = [];
+    const selectedMap = new Map();
+
+    function showReportBar(meta) {
+      const bar = document.getElementById('dr-report-bar');
+      if (!bar || !meta) return;
+      bar.style.display = 'flex';
+      const s = meta.summary || {};
+      const verdict = s.verdict || (s.failed_checks > 0 ? 'FAIL' : 'DONE');
+      document.getElementById('dr-report-meta').innerHTML =
+        `<strong>固定 Dry-Run 报告已就绪</strong>（默认覆盖） · 结论 <span class="mono">${verdict}</span> · 文件 ${meta.selected_count || 0} 个 · 失败 ${s.failed_checks ?? 0} / 无法判定 ${s.inconclusive_checks ?? 0} / 通过 ${s.pass_checks ?? 0}` +
+        (meta.run_at ? ` · ${meta.run_at.slice(0, 19).replace('T', ' ')}` : '');
+      document.getElementById('dr-view-link').href = meta.view_url || meta.report_url || `/path/check/view?vendor=${encodeURIComponent(V)}&library=${encodeURIComponent(L)}&name=dry_run_check.json`;
+      document.getElementById('dr-dl-html').href = meta.download_html_url || `${BASE}/report.html?download=1`;
+      document.getElementById('dr-dl-json').href = meta.download_json_url || `${BASE}/report?download=1`;
+    }
+
+    function updateCount() {
+      const el = document.getElementById('dr-sel-count');
+      if (el) el.textContent = `已选 ${selectedMap.size} 个文件`;
+    }
+
+    window.dryRunLoadFiles = async function() {
+      window.__dryRunLoaded = true;
+      const wrap = document.getElementById('dr-files-wrap');
+      if (wrap) wrap.innerHTML = '<div class="muted text-xs" style="padding:10px">正在加载全部交付可选文件…</div>';
+      try {
+        const r = await fetch(`${BASE}/files`, { credentials: 'same-origin' });
+        const d = await r.json();
+        allFiles = d.files || [];
+        const vsel = document.getElementById('dr-ver-filter');
+        const vwsel = document.getElementById('dr-view-filter');
+        if (vsel && d.versions) {
+          vsel.innerHTML = '<option value="">全部交付版本</option>' + d.versions.map(v => `<option value="${v}">${v}</option>`).join('');
+        }
+        if (vwsel && d.views) {
+          vwsel.innerHTML = '<option value="">全部 View</option>' + d.views.map(v => `<option value="${v}">${v}</option>`).join('');
+        }
+        if (d.existing_report && d.existing_report.exists) showReportBar(d.existing_report);
+        window.dryRunRenderTable();
+      } catch (e) {
+        if (wrap) wrap.innerHTML = `<div class="muted text-xs" style="padding:10px">加载失败：${e.message}</div>`;
+      }
+    };
+
+    function filteredFiles() {
+      const vf = document.getElementById('dr-ver-filter')?.value || '';
+      const vwf = document.getElementById('dr-view-filter')?.value || '';
+      const q = (document.getElementById('dr-search')?.value || '').trim().toLowerCase();
+      return allFiles.filter(f => {
+        if (vf && f.version !== vf) return false;
+        if (vwf && f.view !== vwf) return false;
+        if (q && !f.path.toLowerCase().includes(q) && !f.version.toLowerCase().includes(q) && !f.view.toLowerCase().includes(q)) return false;
+        return true;
+      });
+    }
+
+    window.dryRunToggleOne = function(key, checked) {
+      const item = allFiles.find(f => f.key === key);
+      if (!item) return;
+      if (checked) selectedMap.set(key, { view: item.view, version: item.version, path: item.path });
+      else selectedMap.delete(key);
+      updateCount();
+    };
+
+    window.dryRunSelectVisible = function(selectAll) {
+      if (!selectAll) {
+        selectedMap.clear();
+      } else {
+        filteredFiles().forEach(f => selectedMap.set(f.key, { view: f.view, version: f.version, path: f.path }));
+      }
+      updateCount();
+      window.dryRunRenderTable();
+    };
+
+    window.dryRunRenderTable = function() {
+      const wrap = document.getElementById('dr-files-wrap');
+      if (!wrap) return;
+      const list = filteredFiles();
+      if (!list.length) {
+        wrap.innerHTML = '<div class="muted text-xs" style="padding:10px">当前筛选条件下无可选文件。</div>';
+        return;
+      }
+      const rows = list.slice(0, 500).map(f => {
+        const chk = selectedMap.has(f.key) ? 'checked' : '';
+        return `<tr>
+          <td style="width:36px"><input type="checkbox" ${chk} onchange="dryRunToggleOne(${JSON.stringify(f.key)}, this.checked)"></td>
+          <td class="mono"><span class="chip">${f.view}</span></td>
+          <td class="mono text-xs">${f.version}</td>
+          <td class="mono text-xs">${f.path}</td>
+        </tr>`;
+      }).join('');
+      wrap.innerHTML = `<table class="table-dense"><thead><tr><th>选</th><th>View</th><th>来源交付</th><th>相对路径（显示 ${Math.min(list.length, 500)}/${list.length}）</th></tr></thead><tbody>${rows}</tbody></table>`;
+    };
+
+    window.dryRunSubmit = async function() {
+      if (!selectedMap.size) { alert('请至少勾选 1 个待检文件'); return; }
+      const btn = document.getElementById('dr-run-btn');
+      if (btn) { btn.disabled = true; btn.textContent = 'Dry-Run 执行中…'; }
+      try {
+        const baseline = document.getElementById('dr-baseline')?.value || '__none__';
+        const r = await fetch(`${BASE}/check`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF },
+          credentials: 'same-origin',
+          body: JSON.stringify({ files: Array.from(selectedMap.values()), baseline })
+        });
+        const job = await r.json();
+        if (!r.ok || !job.job_id) throw new Error(job.error || ('HTTP ' + r.status));
+        if (typeof showJobPanel === 'function') {
+          window.activeJobId = job.job_id;
+          showJobPanel(job);
+        }
+        // Poll job completion and refresh fixed report bar immediately
+        for (let i = 0; i < 300; i++) {
+          await new Promise(res => setTimeout(res, 250));
+          const sr = await fetch(`/api/v1/jobs/${encodeURIComponent(job.job_id)}`, { credentials: 'same-origin' });
+          const st = await sr.json();
+          if (typeof renderJobState === 'function') renderJobState(st);
+          if (st.status === 'SUCCEEDED') {
+            showReportBar({
+              selected_count: st.result?.selected_count || selectedMap.size,
+              summary: st.result?.summary || {},
+              run_at: st.finished_at || '',
+              view_url: st.result?.report_url,
+              download_html_url: st.result?.download_html_url,
+              download_json_url: st.result?.download_json_url
+            });
+            break;
+          }
+          if (st.status === 'FAILED' || st.status === 'CANCELLED') {
+            throw new Error(st.error || st.message || 'Dry-Run 失败');
+          }
+        }
+      } catch (e) {
+        alert('Dry-Run 试检失败：' + e.message);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = '执行 Dry-Run 试检（覆盖固定报告）'; }
+      }
+    };
+  })();
+  </script>
+
+  <!-- 子视图 1：单版 / 当前交付核查报告与变化总览（结论与阻塞项前置首屏） -->
+  <div id="check-pane-single" class="check-subpane active" role="tabpanel" aria-labelledby="check-subtab-single">
+    {% if active_check_view %}
+    {% set ac = active_check_view %}
+    {% set _ac_rm = (rev_meta or {}).get(ac.report.revision) %}
+    {% set _ac_src = ac.source_version or (_ac_rm.source_version if _ac_rm else '') %}
+    {% set _ac_srs = ac.single_rev_summary if ac.single_rev_summary is defined and ac.single_rev_summary else None %}
+    {% set _ac_card = _ac_srs.current_card if (_ac_srs and _ac_srs.current_card) else None %}
+    <section id="inline-check-dashboard" class="card inline-check-card" aria-label="当前版本检查结果直显看板">
+      <div class="card-head">
+        <div>
+          <div class="page-h1-row">
+            <h2>
+              <span class="sec-idx">01</span>
+              {% if _ac_srs and _ac_srs.display_version %}
+              <span class="mono" translate="no">{{ _ac_srs.display_version }}</span>
+              <span class="chip mono" translate="no">{{ ac.report.revision }}</span>
+              {% elif _ac_src %}
+              <span class="mono" translate="no">{{ _ac_src }}</span>
+              <span class="chip mono" translate="no">{{ ac.report.revision }}</span>
+              {% else %}
+              <span class="mono" translate="no">{{ ac.report.revision }}</span>
+              {% endif %}
+              <span class="muted text-xs" style="font-weight:400">
+                {% if _ac_srs and _ac_srs.compare_ref_zh %}· {{ _ac_srs.compare_ref_zh }}{% elif ac.report.baseline == '__prev_file__' %}· 按文件上一交付对比{% elif ac.report.baseline %}· 对比 <span translate="no">{{ ac.report.baseline|baseline_label }}</span>{% else %}· 仅单版自检{% endif %}
+              </span>
+            </h2>
+            <span class="tag {{ ac.quality.cls }} tag-sm"><span class="dot" aria-hidden="true"></span>{{ (_ac_card.decision_badge_zh if _ac_card else (ac.quality.text|web_quality_label)) }}</span>
+            <span class="muted text-xs num">
+              {% if _ac_card %}
+              {% if _ac_card.fail_root_causes %}阻塞 <strong class="stat-bad">{{ _ac_card.fail_root_causes }} 类</strong>（{{ _ac_card.fail_checks }} 条）{% else %}失败 <strong>{{ ac.report.summary.failed_checks }}</strong>{% endif %}
+              · 无法判定 <strong>{{ ac.report.summary.inconclusive_checks }}</strong>
+              · 应解析 <strong>{{ _ac_card.parsed_files }}/{{ _ac_card.active_parseable }}{% if _ac_card.active_parse_pct is not none %} ({{ '%.0f'|format(_ac_card.active_parse_pct) }}%){% endif %}</strong>{% if _ac_card.diff_files %} · 差异 <strong>{{ _ac_card.diff_files }}</strong> 文件{% endif %}
+              {% else %}
+              失败 <strong class="{{ 'stat-bad' if ac.report.summary.failed_checks else '' }}">{{ ac.report.summary.failed_checks }}</strong>
+              · 无法判定 <strong>{{ ac.report.summary.inconclusive_checks }}</strong>
+              · 已解析 <strong>{{ ac.parse_counts.get('PARSED',0) }}/{{ ac.file_rows|length }}</strong>{% if ac.report.summary.files_with_confirmed_content_change %} · 差异 <strong>{{ ac.report.summary.files_with_confirmed_content_change }}</strong> 文件{% endif %}
+              {% endif %}
+            </span>
+          </div>
+          {% if (ac.report.baseline or '__none__') != check_baseline_param %}
+          <p class="text-xs muted">所选对比方式尚无报告，当前展示同版已有报告（{{ ac.report.baseline|baseline_label }}）。</p>
+          {% endif %}
+        </div>
+        <div class="toolbar-group nowrap">
+          {% if _ac_card and _ac_card.brief_copy_text %}
+          <button type="button" class="vdeck-copy-btn" data-brief="{{ _ac_card.brief_copy_text }}" title="一键复制完整中文版本验收简报" onclick="copyPath(this,this.dataset.brief)">复制简报</button>
+          {% endif %}
+          <a class="btn secondary btn-xs" href="{{ url_for('check_view_page',vendor=vendor,library=library,name=ac.check_name) }}">完整报告 →</a>
+          <details class="action-menu">
+            <summary class="btn ghost btn-xs">导出 ▾</summary>
+            <div class="action-menu-pop">
+              <a class="action-menu-item" href="{{ url_for('check_export_html',vendor=vendor,library=library,name=ac.check_name) }}">导出离线 HTML</a>
+              {% if ac.excel_name %}
+              <a class="action-menu-item" href="{{ url_for('artifact',vendor=vendor,library=library,name=ac.excel_name) }}">下载本版明细 Excel</a>
+              {% endif %}
+              <a class="action-menu-item" href="{{ url_for('artifact',vendor=vendor,library=library,name=ac.check_name) }}">原始检查 JSON</a>
+            </div>
+          </details>
+        </div>
+      </div>
+
+      {% if _ac_card and _ac_card.narrative_zh %}
+      <div class="inline-narr-bar tone-{{ _ac_card.tone }}">
+        <span>{{ _ac_card.narrative_zh }}</span>
+      </div>
+      {% endif %}
+
+      {% if ac.view_coverage %}
+      <div class="view-cov-bar view-cov-grid" aria-label="各 View 解析覆盖进度">
+        <span class="view-cov-bar-label">View</span>
+        {% for vc in ac.view_coverage %}
+        <span class="view-cov-pill view-cov-pill-static {{ 'has-fail' if vc.failed else ('has-skip' if (vc.is_skipped_policy or vc.not_checked) else '') }}" title="{{ vc.view }}：已解析 {{ vc.parsed }}/{{ vc.total }}{% if vc.is_skipped_policy %}（按策略跳过）{% elif vc.failed %}（解析失败 {{ vc.failed }}）{% elif vc.not_checked %}（未检查 {{ vc.not_checked }}）{% endif %}">
+          <strong class="mono" translate="no">{{ vc.view }}</strong>
+          <span class="num">{{ vc.parsed }}/{{ vc.total }}</span>
+          <span class="cov-mini-bar" aria-hidden="true"><span class="cov-mini-fill" style="width:{{ vc.parsed_pct }}%"></span></span>
+          {% if vc.failed %}<span class="bad-text num">!{{ vc.failed }}</span>{% elif vc.diff_count %}<span class="text-warn num">Δ{{ vc.diff_count }}</span>{% endif %}
+        </span>
+        {% endfor %}
+      </div>
+      {% endif %}
+
+      <div class="inline-check-flat">
+        {{ rule_results(ac.checks, vendor, library, ac.check_name, max_inline=25, max_findings=6) }}
+      </div>
+
+      {% if ac.focus_files and not (ac.change_brief and ac.change_brief.compared_files) %}
+      {% set _ff_slice = ac.focus_files[:12] %}
+      {% set _ff_views = _ff_slice|map(attribute='view')|unique|list %}
+      {% set _ff_counts = namespace(fail=0, diff=0, src=0) %}
+      {% for r in _ff_slice %}
+        {% if r.parse_status == 'FAILED' %}{% set _ff_counts.fail = _ff_counts.fail + 1 %}
+        {% elif r.content_status in ('CURRENT_CONTENT_DIFF', 'PARTIAL_DIFF') %}{% set _ff_counts.diff = _ff_counts.diff + 1 %}
+        {% else %}{% set _ff_counts.src = _ff_counts.src + 1 %}{% endif %}
+      {% endfor %}
+      {% set _has_top_cb = (ac.change_brief and (ac.change_brief.has_baseline or ac.change_brief.content_changes)) %}
+      {% set _collapse_ff = (_has_top_cb and _ff_counts.fail == 0) %}
+      <div class="inline-check-flat">
+        {% if _collapse_ff %}
+        <details class="scope-note-details" style="margin:8px 16px 12px">
+          <summary>展开变动与异常焦点文件（共 <span class="num">{{ ac.focus_files|length }}</span> / {{ ac.file_rows|length }} 文件 · 上方 01 已汇总跨版对照）</summary>
+          <div class="mt-xs">
+        {% else %}
+        <div class="inline-panel-head">
+          <strong><span class="sec-idx">02B</span>变动与异常焦点文件</strong>
+          <span id="focus-files-count" class="muted text-xs num">{{ ac.focus_files|length }} / {{ ac.file_rows|length }} 文件</span>
+        </div>
+        {% endif %}
+        {% if _ff_slice|length > 1 and ((_ff_views|length > 1) or ((1 if _ff_counts.fail else 0) + (1 if _ff_counts.diff else 0) + (1 if _ff_counts.src else 0) > 1)) %}
+        <div class="toolbar-subrow" style="padding:6px 12px" aria-label="焦点文件快捷筛选">
+          <div class="toolbar-group">
+            <div class="seg seg-compact" id="focus-kind-seg" role="group" aria-label="按异常类别切换">
+              <button type="button" class="active" aria-pressed="true" onclick="setFocusFileFilter('kind','all',this)">全部 <span class="seg-cnt num">{{ _ff_slice|length }}</span></button>
+              {% if _ff_counts.fail %}<button type="button" aria-pressed="false" onclick="setFocusFileFilter('kind','fail',this)">解析失败 <span class="seg-cnt num">{{ _ff_counts.fail }}</span></button>{% endif %}
+              {% if _ff_counts.diff %}<button type="button" aria-pressed="false" onclick="setFocusFileFilter('kind','diff',this)">内容差异 <span class="seg-cnt num">{{ _ff_counts.diff }}</span></button>{% endif %}
+              {% if _ff_counts.src %}<button type="button" aria-pressed="false" onclick="setFocusFileFilter('kind','src',this)">来源变动 <span class="seg-cnt num">{{ _ff_counts.src }}</span></button>{% endif %}
+            </div>
+            {% if _ff_views|length > 1 and _ff_views|length <= 5 %}
+            <div class="filter-chip-group" id="focus-view-chips" role="group" aria-label="按 View 筛选焦点文件">
+              <button type="button" class="filter-chip active" aria-pressed="true" data-val="" onclick="setFocusFileFilter('view','',this)">全部</button>
+              {% for v in _ff_views %}
+              <button type="button" class="filter-chip" aria-pressed="false" data-val="{{ v }}" onclick="setFocusFileFilter('view',{{ v|tojson|forceescape }},this)" translate="no">{{ v }}</button>
+              {% endfor %}
+            </div>
+            {% endif %}
+          </div>
+          <button type="button" id="focus-files-reset" class="ghost btn-xs" hidden onclick="resetFocusFileFilters()">重置</button>
+        </div>
+        {% endif %}
+        {% set _src_st_zh = {'NEW': '新增', 'UPDATED': '来源更新', 'INHERITED': '继承', 'REMOVED': '已移除', 'CURRENT': '当前'} %}
+        <div class="table-wrap scroll-box-sm">
+          <table id="focus-files-table" class="table-dense">
+            <thead><tr><th scope="col" class="w-80">View</th><th scope="col">路径与状态</th><th scope="col" class="w-120 align-right">查看</th></tr></thead>
+            <tbody>
+              {% for r in _ff_slice %}
+              {% set _ff_k = 'fail' if r.parse_status == 'FAILED' else ('diff' if r.content_status in ('CURRENT_CONTENT_DIFF', 'PARTIAL_DIFF') else 'src') %}
+              <tr data-view="{{ r.view }}" data-kind="{{ _ff_k }}">
+                <td class="nowrap mono text-xs muted" translate="no">{{ r.view }}</td>
+                <td>
+                  <span class="inline-cell-row">
+                    <strong class="mono text-xs" translate="no">{{ r.path }}</strong>
+                    {% if r.parse_status == 'FAILED' %}<span class="tag tag-failed tag-sm">解析失败</span>
+                    {% elif r.content_status == 'CURRENT_CONTENT_DIFF' %}<span class="text-warn text-xs">内容有变</span>
+                    {% elif r.content_status == 'PARTIAL_DIFF' %}<span class="text-warn text-xs">部分差异</span>
+                    {% else %}<span class="muted text-xs">{{ _src_st_zh.get(r.source_status, r.source_status) }}</span>{% endif %}
+                  </span>
+                </td>
+                <td class="align-right nowrap">
+                  <span class="inline-cell-row" style="justify-content:flex-end">
+                    {% if r.fact_ref %}<a class="cell-link-muted" href="{{ url_for('facts_view_page',vendor=vendor,library=library,check=ac.check_name,ref=r.fact_ref) }}">明细</a>{% endif %}
+                    {% if r.compare_old and r.compare_new and r.compare_old != r.compare_new %}<a class="btn secondary btn-xs" href="{{ url_for('facts_compare_page',vendor=vendor,library=library,check=ac.check_name,old=r.compare_old,new=r.compare_new) }}">差异</a>{% endif %}
+                  </span>
+                </td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        {% if _collapse_ff %}</div></details>{% endif %}
+      </div>
+      {% endif %}
+    </section>
+    {% if ac.change_brief and (ac.change_brief.has_baseline or ac.change_brief.content_changes) %}
+      {% set cb = ac.change_brief %}
+      {% set brief_id = 'lib-change-brief' %}
+      {% set brief_sec_num = '02' %}
+      {% set brief_check_name = ac.check_name %}
+      {% set brief_compact = true %}
+      {% include "version_change_brief.html" %}
+    {% endif %}
+    {% else %}
+    <section class="card" aria-label="当前版本暂无单版报告">
+      <div class="empty-state">
+        <p class="empty-state-title"><span class="mono" translate="no">{{ revision or '—' }}</span> · {{ check_baseline_param|baseline_label }} · 尚未检查</p>
+        <p class="empty-state-desc">在上方「检查控制台」选择版本和对比方式后运行检查。</p>
+        {% if latest_check and latest_check.revision and latest_check.revision != revision %}
+        <div class="empty-state-action">
+          <a class="btn secondary btn-xs" href="{{ url_for('library_page',vendor=vendor,library=library,ip=business_ip,revision=latest_check.revision,_anchor='checks') }}">查看最近已检版本 {{ latest_check.revision }}</a>
+          <a class="btn ghost btn-xs" href="{{ url_for('check_view_page',vendor=vendor,library=library,name=latest_check.name) }}">打开 {{ latest_check.revision }} 完整报告</a>
+        </div>
+        {% endif %}
+      </div>
+    </section>
+    {% endif %}
+    {% if active_check_view and (active_check_view.macro_hint.lef_parsed or active_check_view.macro_hint.lib_parsed) %}
+    {% set _mh = active_check_view.macro_hint %}
+    <section class="card macro-summary-card scroll-anchor" id="lib-macro-summary-card"
+             data-macros-url="{{ url_for('api_check_macros') }}"
+             data-vendor="{{ vendor }}"
+             data-library="{{ library }}"
+             data-check-name="{{ active_check_view.check_name }}"
+             data-kind="effective"
+             aria-label="Macro 物理与接口速览">
+      <div class="card-head">
+        <div>
+          <h2><span class="sec-idx">03</span>Macro 物理与接口速览</h2>
+          <p class="num muted text-xs" data-macro-subtitle>聚合自本版已解析缓存（LEF {{ _mh.lef_parsed }} 份 · Liberty {{ _mh.lib_parsed }} 份）· 零 RAW 扫描</p>
+        </div>
+        <span class="muted text-xs" data-macro-status>读取缓存中…</span>
+      </div>
+      <div class="macro-summary-body" data-macro-body>
+        <div class="card-body muted text-xs">正在从已解析 FileFacts 缓存加载 Macro 尺寸与 Pin 概览…</div>
+      </div>
+    </section>
+    {% endif %}
+    {% set pvt_sec_num = '04' %}
+    {% include "pvt_inventory_panel.html" %}
+  </div>
+
+  <!-- 子视图 2：跨版演进与趋势（多版本 Macro/Cell/Corner 演进矩阵前置首屏 + 时间线总表 + View 趋势） -->
+  <div id="check-pane-overall" class="check-subpane" role="tabpanel" aria-labelledby="check-subtab-overall" hidden>
+    {% if timeline_model and timeline_model.columns %}
+    {% set evo_sec_num = '01' %}
+    {% include "evolution_matrix_panel.html" %}
+    <section id="inline-overall-dashboard" class="card mt-md" aria-label="合成有效版本横向演进时间线">
+      <div class="card-head">
+        <div>
+          <h2><span class="sec-idx">02</span>{{ '业务 IP 合成有效版本演进时间线' if business_ip else '本库合成有效版本演进时间线' }}{% if business_ip %} · <span translate="no">{{ business_ip }}</span>{% endif %}</h2>
+          <p>每版一列，列内显示实际对比方式、规则结论与真实交付来源。</p>
+        </div>
+        <div class="toolbar-group nowrap">
+          {% if timeline_excel_name %}
+          <a class="btn secondary btn-xs" href="{{ url_for('artifact',vendor=vendor,library=library,name=timeline_excel_name) }}">下载演进时间线 Excel</a>
+          {% endif %}
+          {% if active_overall_view %}
+          <a class="btn secondary btn-xs" href="{{ url_for('overall_view_page',vendor=vendor,library=library,name=active_overall_view.overall_name) }}">完整汇总页</a>
+          <a class="btn ghost btn-xs" href="{{ url_for('overall_export_html',vendor=vendor,library=library,name=active_overall_view.overall_name) }}">离线 HTML</a>
+          {% endif %}
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table id="timeline-matrix-table" aria-label="合成有效版本横向演进时间线总表">
+          <thead>
+            <tr>
+              <th scope="col" class="w-180">演进指标</th>
+              {% for col in timeline_model.columns %}
+              <th scope="col" class="w-180">
+                <div>
+                  <a href="{{ url_for('check_view_page',vendor=vendor,library=library,name=col.check_name) if col.check_name else url_for('library_page',vendor=vendor,library=library,ip=business_ip,revision=col.revision,_anchor='checks') }}" translate="no"><strong>{{ col.source_version if (col.source_version and col.source_version != '—') else col.header }}</strong></a>
+                  {% if col.is_accepted %}<span class="state-ok-quiet ml-xs"><span class="dot" aria-hidden="true"></span>已签核</span>{% endif %}
+                </div>
+                <span class="sub-text mono" translate="no">{{ col.header }}</span>
+              </th>
+              {% endfor %}
+            </tr>
+          </thead>
+          <tbody>
+            {% for mrow in timeline_model.metric_rows %}
+            <tr>
+              <td><strong>{{ mrow.label }}</strong></td>
+              {% for col in timeline_model.columns %}
+              {% set val = col[mrow.key] %}
+              <td class="text-xs num">
+                {% if mrow.key == 'quality_text' %}
+                  <span class="tag {{ col.quality_cls }} tag-sm"><span class="dot" aria-hidden="true"></span>{{ val|web_quality_label }}</span>
+                {% elif mrow.key == 'run_id' and col.check_name %}
+                  <a class="mono" href="{{ url_for('check_view_page',vendor=vendor,library=library,name=col.check_name) }}" translate="no">查看明细</a>
+                {% else %}
+                  <span translate="no">{{ val }}</span>
+                {% endif %}
+              </td>
+              {% endfor %}
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+    {% if view_trend_html %}
+    <div class="mt-md">{{ view_trend_html|safe }}</div>
+    {% endif %}
+    {% else %}
+    <section id="inline-overall-dashboard" class="card" aria-label="尚未建立合成有效版本">
+      <div class="empty-state">
+        <p class="empty-state-title">当前尚无合成有效版本时间线数据</p>
+        <p class="empty-state-desc">生成合成有效版本并执行质量检查后，将在此按版本自左向右自动生成横向时间线。</p>
+      </div>
+    </section>
+    {% endif %}
+  </div>
+
+  <!-- 子视图 3：Formal (NL) 正式库检查一等直显入口（独立于有效版与签核） -->
+  <div id="check-pane-formal" class="check-subpane" role="tabpanel" aria-labelledby="check-subtab-formal" hidden>
+    {% set _fh3 = formal_health %}
+    {% set _fa3 = _fh3.alignment if _fh3 else none %}
+    <section class="card" id="inline-formal-check-hub" aria-label="Formal (NL) 正式库快照检查">
+      <div class="card-head">
+        <div>
+          <h2><span class="sec-idx">01</span>Formal (NL) 正式库快照静态检查{% if business_ip %} · <span class="mono" translate="no">{{ business_ip }}</span>{% endif %}</h2>
+          <p class="muted text-xs">直接检查已归档的 Formal (NL) 正式库软链快照，独立于合成有效版本（rev_XXXX）与版本签核状态。</p>
+        </div>
+        <div class="toolbar-group">
+          {% if _fh3 and _fh3.snapshots %}
+          <form class="inline-form toolbar-group" method="post" action="{{ url_for('check') }}" data-async-url="{{ url_for('api_job_check') }}">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="vendor" value="{{ vendor }}">
+            <input type="hidden" name="library" value="{{ library }}">
+            {% if business_ip %}<input type="hidden" name="ip" value="{{ business_ip }}">{% endif %}
+            <input type="hidden" name="kind" value="formal">
+            <input type="hidden" name="lazy_excel" value="0">
+            <select name="snapshot_id" class="ctrl-sm" aria-label="选择 Formal (NL) 正式库快照">
+              {% for snap in _fh3.snapshots %}
+              <option value="{{ snap.snapshot_id }}" {% if loop.first %}selected{% endif %}>
+                {{ snap.nl_version }} · {{ snap.observed_at[:10] }} ({{ snap.link_count }} 链){% if snap.is_latest %} [最新]{% endif %}
+              </option>
+              {% endfor %}
+            </select>
+            <button type="submit" class="btn-sm">检查正式库快照</button>
+          </form>
+          {% endif %}
+          <button type="button" class="secondary btn-xs" onclick="switchLibTab('formal')">完整 Formal 对账 →</button>
+        </div>
+      </div>
+
+      {% if _fh3 and (_fh3.observation or _fa3) %}
+      {% set _fobs3 = _fh3.observation or {} %}
+      {% set _fobs3_zh = {'COMPLETE': '软链扫描完整（无断链）', 'PARTIAL': '存在断链或异常', 'NO_OBSERVATION': '暂无软链观察'} %}
+      <div class="macro-kpi-strip" aria-label="Formal NL 软链健康与对齐摘要">
+        <span class="macro-kpi-item">L1 软链观察<strong>{{ _fobs3_zh.get(_fobs3.status or 'NO_OBSERVATION', _fobs3.status or '暂无') }}</strong></span>
+        {% if _fa3 and _fa3.status not in ('NO_FORMAL', 'NO_EFFECTIVE') %}
+        <span class="macro-kpi-item">与当前有效版对齐<strong>{{ _fa3.status_text }}</strong></span>
+        <span class="macro-kpi-item">一致<strong>{{ _fa3.counts.aligned }}</strong> · 漂移<strong>{{ _fa3.counts.drifted }}</strong> · NL 缺失<strong>{{ _fa3.counts.missing_in_nl }}</strong></span>
+        {% endif %}
+        <span class="muted text-xs" style="margin-left:auto">此处专注 Formal 静态体检 · 深度软链差异与历史请点右上角「完整 Formal 对账 →」</span>
+      </div>
+      {% endif %}
+
+      {% if active_formal_check_view %}
+      {% set afc3 = active_formal_check_view %}
+      <div class="inline-check-summary-strip">
+        <div class="toolbar-group">
+          <span class="chip chip-accent mono" translate="no">{{ afc3.nl_version }}</span>
+          <span class="tag {{ afc3.quality.cls }} tag-sm"><span class="dot" aria-hidden="true"></span>{{ afc3.quality.text|web_quality_label }}</span>
+          <span class="text-xs num muted" title="快照 {{ afc3.snapshot_id }}">已解析 <strong>{{ afc3.parse_counts.get('PARSED',0) }}/{{ afc3.file_rows|length }}</strong> · 失败 <strong class="{{ 'stat-bad' if afc3.report.summary.failed_checks else '' }}">{{ afc3.report.summary.failed_checks }}</strong> · 无法判定 <strong>{{ afc3.report.summary.inconclusive_checks }}</strong></span>
+          {% if _fa3 and _fa3.status not in ('NO_FORMAL', 'NO_EFFECTIVE') %}
+          <span class="tag {{ _fa3.status_cls }} tag-sm">{{ _fa3.status_text }}</span>
+          {% endif %}
+        </div>
+        <div class="toolbar-group">
+          <a class="btn secondary btn-xs" href="{{ url_for('formal_check_view_page',vendor=vendor,library=library,name=afc3.check_name) }}">完整正式库报告 →</a>
+          <details class="action-menu">
+            <summary class="btn ghost btn-xs">导出 ▾</summary>
+            <div class="action-menu-pop">
+              <a class="action-menu-item" href="{{ url_for('formal_check_export_html',vendor=vendor,library=library,name=afc3.check_name) }}">导出离线 HTML</a>
+              <a class="action-menu-item" href="{{ url_for('artifact',vendor=vendor,library=library,name=afc3.excel_name) }}">导出 Excel</a>
+              <a class="action-menu-item" href="{{ url_for('artifact',vendor=vendor,library=library,name=afc3.check_name) }}">下载原始 JSON</a>
+            </div>
+          </details>
+        </div>
+      </div>
+      {% if afc3.view_coverage %}
+      <div class="view-cov-bar" aria-label="Formal (NL) 快照各 View 解析覆盖">
+        <span class="view-cov-bar-label">View</span>
+        {% for vc in afc3.view_coverage %}
+        <span class="view-cov-pill view-cov-pill-static {{ 'has-fail' if vc.failed else ('has-skip' if (vc.is_skipped_policy or vc.not_checked) else '') }}">
+          <strong class="mono" translate="no">{{ vc.view }}</strong>
+          <span class="num">{{ vc.parsed }}/{{ vc.total }}</span>
+          <span class="cov-mini-bar" aria-hidden="true"><span class="cov-mini-fill" style="width:{{ vc.parsed_pct }}%"></span></span>
+        </span>
+        {% endfor %}
+      </div>
+      {% endif %}
+      {% if afc3.checks %}
+      <div class="table-wrap scroll-box-sm">
+        <table class="table-dense" aria-label="Formal NL 正式库规则检查摘要">
+          <thead>
+            <tr>
+              <th scope="col" class="w-180">检查规则</th>
+              <th scope="col" class="w-100">状态</th>
+              <th scope="col">简要结论</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for c in afc3.checks[:15] %}
+            <tr>
+              <td class="mono text-xs" translate="no"><strong>{{ c.check_id }}</strong></td>
+              <td class="nowrap"><span class="tag {{ 'tag-new' if c.result == 'PASS' else ('tag-failed' if c.result == 'FAIL' else 'tag-partial') }} tag-sm">{{ '通过' if c.result == 'PASS' else ('失败' if c.result == 'FAIL' else '无法判定') }}</span></td>
+              <td class="text-xs">{{ (c.detail or '—')[:140] }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endif %}
+      {% elif _fh3 and _fh3.snapshots %}
+      <div class="empty-state">
+        <p class="empty-state-title">已归档 {{ _fh3.snapshots|length }} 份 Formal (NL) 正式库快照，尚未执行检查</p>
+        <p class="empty-state-desc">点击右上角「检查正式库快照」即可直接对正式库软链成员执行静态规则与 Macro/PVT 核查。</p>
+      </div>
+      {% else %}
+      <div class="empty-state">
+        <p class="empty-state-title">本库尚无 Formal (NL) 正式库快照记录</p>
+        <p class="empty-state-desc">在「工作区设置」配置 Formal (NL) 根目录并执行「扫描外部来源」后，可在此直接执行正式库静态检查与有效版对账。</p>
+      </div>
+      {% endif %}
+    </section>
+  </div>
+
+  <!-- 历史有效版检查记录（仅在 01 单版核查视角展示，减轻首屏压力并消除与 02/03 视角混淆） -->
+  <details id="lib-check-history" class="card panel" {% if not active_check_view %}open{% endif %} aria-label="检查执行与报告产物">
+    <summary>
+      <span><span class="sec-idx">05</span>历史检查与多版汇总{% if business_ip %} · <span translate="no">{{ business_ip }}</span>{% endif %}（共 <span class="num">{{ artifacts|length }}</span> 份不可变留痕）</span>
+      <svg class="ico ico-sm chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+    </summary>
+    <div class="panel-divider">
+      {% if artifacts %}
+      {% set _art_cnt = namespace(single=0, overall=0, fail=0, partial=0, ok=0) %}
+      {% for a in artifacts %}
+        {% if a.kind == 'SINGLE' %}{% set _art_cnt.single = _art_cnt.single + 1 %}{% else %}{% set _art_cnt.overall = _art_cnt.overall + 1 %}{% endif %}
+        {% if a.quality_code == 'FAIL' %}{% set _art_cnt.fail = _art_cnt.fail + 1 %}
+        {% elif a.quality_code == 'PARTIAL' %}{% set _art_cnt.partial = _art_cnt.partial + 1 %}
+        {% elif a.quality_code == 'SCOPE_PASS' %}{% set _art_cnt.ok = _art_cnt.ok + 1 %}{% endif %}
+      {% endfor %}
+      <div class="toolbar">
+        <div class="toolbar-group">
+          <div class="seg" id="art-kind-seg" role="group" aria-label="按报告类型筛选">
+            <button type="button" class="active" aria-pressed="true" onclick="setArtFilter('kind','all',this)">全部 <span class="seg-cnt num">{{ artifacts|length }}</span></button>
+            <button type="button" aria-pressed="false" onclick="setArtFilter('kind','SINGLE',this)">单版本 <span class="seg-cnt num">{{ _art_cnt.single }}</span></button>
+            <button type="button" aria-pressed="false" onclick="setArtFilter('kind','OVERALL',this)">多版本汇总 <span class="seg-cnt num">{{ _art_cnt.overall }}</span></button>
+          </div>
+          <div class="seg" id="art-quality-seg" role="group" aria-label="按检查结论筛选">
+            <button type="button" class="active" aria-pressed="true" onclick="setArtFilter('quality','',this)">全部结论</button>
+            <button type="button" aria-pressed="false" onclick="setArtFilter('quality','FAIL',this)">失败 <span class="seg-cnt num">{{ _art_cnt.fail }}</span></button>
+            <button type="button" aria-pressed="false" onclick="setArtFilter('quality','PARTIAL',this)">部分/无法判定 <span class="seg-cnt num">{{ _art_cnt.partial }}</span></button>
+            <button type="button" aria-pressed="false" onclick="setArtFilter('quality','SCOPE_PASS',this)">范围通过 <span class="seg-cnt num">{{ _art_cnt.ok }}</span></button>
+          </div>
+          <label class="check-inline">
+            <input type="checkbox" id="filter-current-rev-only" onchange="applyArtFilters()"> 仅看当前版本 (<span translate="no">{{ revision or '无' }}</span>)
+          </label>
+        </div>
+        <div class="toolbar-group">
+          <div class="search-wrap">
+            <svg class="ico ico-sm search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input type="search" id="art-search-input" class="search-input ctrl-sm" aria-label="搜索历史检查报告" placeholder="搜索版本、基线或文件名…" autocomplete="off" spellcheck="false" oninput="applyArtFilters()">
+          </div>
+          <div class="filter-feedback">
+            <span id="art-filter-count" class="muted text-xs num" aria-live="polite">共 {{ artifacts|length }} 份</span>
+            <button type="button" id="art-filter-reset" class="ghost btn-xs" hidden onclick="resetArtFilters()">重置</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="table-wrap scroll-box">
+        <table id="artifacts-table" class="table-dense">
+          <thead>
+            <tr>
+              <th scope="col" class="w-150">版本与基线</th>
+              <th scope="col" class="w-180">质量结论</th>
+              <th scope="col">执行时间</th>
+              <th scope="col" class="w-160 align-right">分析与导出</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% set _arts_inline = artifacts[:100] %}
+            {% for a in _arts_inline %}
+            {% set is_current_rev = (revision and a.revision == revision) %}
+            {% set _arm = (rev_meta or {}).get(a.revision) if a.revision else none %}
+            <tr data-kind="{{ a.kind }}" data-quality="{{ a.quality_code or '' }}" data-current="{{ '1' if is_current_rev else '0' }}" data-search="{{ ((a.revision or '') ~ ' ' ~ (_arm.source_version if _arm and _arm.source_version else '') ~ ' ' ~ (a.baseline or '') ~ ' ' ~ (a.name or '') ~ ' ' ~ (a.check or '') ~ ' ' ~ (a.quality_text or ''))|lower }}">
+              <td class="nowrap">
+                {% if a.kind == 'SINGLE' %}
+                  <span class="inline-cell-row">
+                    {% if _arm and _arm.source_version %}
+                    <strong class="mono text-xs" translate="no">{{ _arm.source_version }}</strong>
+                    <span class="chip mono" translate="no">{{ a.revision }}</span>
+                    {% else %}
+                    <strong class="mono text-xs" translate="no">{{ a.revision }}</strong>
+                    {% endif %}
+                    {% if a.baseline %}<span class="muted text-xs" translate="no">对比 {{ a.baseline|baseline_label }}</span>{% else %}<span class="muted text-xs">单版自检</span>{% endif %}
+                  </span>
+                {% else %}
+                  <span class="state-quiet">多版本汇总</span>
+                {% endif %}
+              </td>
+              <td class="nowrap">
+                {% if a.quality_code %}
+                  <span class="inline-cell-row">
+                    <span class="tag {{ a.quality_cls }} tag-sm"><span class="dot" aria-hidden="true"></span>{{ a.quality_text|web_quality_label }}</span>
+                    {% if a.failed_checks or a.inconclusive_checks or a.failed_files %}
+                      <span class="muted text-xs num">{% if a.failed_checks %}失败 {{ a.failed_checks }} {% endif %}{% if a.inconclusive_checks %}无法判定 {{ a.inconclusive_checks }}{% endif %}{% if a.failed_files %} 解析失败 {{ a.failed_files }}{% endif %}</span>
+                    {% endif %}
+                  </span>
+                {% else %}
+                  <span class="state-quiet">多版本汇总表</span>
+                {% endif %}
+              </td>
+              <td class="nowrap" title="{{ a.check or a.name }}">
+                {% if a.kind == 'SINGLE' and a.corrupt %}
+                  <strong class="text-danger text-xs">报告格式损坏</strong>
+                  {% if a.corrupt_reason %}<span class="muted text-xs ml-xs">{{ a.corrupt_reason[:80] }}</span>{% endif %}
+                {% elif a.kind == 'SINGLE' %}
+                  <span class="inline-cell-row">
+                    {% if a.run_at %}
+                    <span class="mono num text-xs js-local-ts" data-utc-iso="{{ a.run_at }}" data-fmt="short" title="UTC: {{ a.run_at }} · {{ a.check or a.name }}" translate="no">{{ a.run_at[5:16].replace('T',' ') }}</span>
+                    {% else %}
+                    <span class="mono text-xs" translate="no">{{ a.name }}</span>
+                    {% endif %}
+                    <span class="muted text-xs num">· {{ a.facts_files_count if a.facts_files_count is defined else (a.facts_files|length) }} 份解析</span>
+                  </span>
+                {% else %}
+                  <span class="mono text-xs muted" translate="no">{{ a.name }}</span>
+                {% endif %}
+              </td>
+              <td class="align-right">
+                {% if a.corrupt %}
+                  <span class="tag tag-removed tag-sm">已排除</span>
+                {% else %}
+                <div class="row-link-group artifacts-action-group">
+                  {% if a.check %}
+                    <a class="cell-link-muted" href="{{ url_for('check_view_page',vendor=vendor,library=library,name=a.check) }}">查看报告</a>
+                  {% elif a.overall_json %}
+                    <a class="cell-link-muted" href="{{ url_for('overall_view_page',vendor=vendor,library=library,name=a.overall_json) }}">汇总报告</a>
+                  {% endif %}
+                  <details class="action-menu">
+                    <summary class="btn ghost btn-xs">导出 ▾</summary>
+                    <div class="action-menu-pop">
+                      {% if a.check %}
+                      <a class="action-menu-item" href="{{ url_for('check_export_html',vendor=vendor,library=library,name=a.check) }}">导出离线 HTML</a>
+                      {% elif a.overall_json %}
+                      <a class="action-menu-item" href="{{ url_for('overall_export_html',vendor=vendor,library=library,name=a.overall_json) }}">导出离线 HTML</a>
+                      {% endif %}
+                      {% if a.available %}
+                      <a class="action-menu-item" href="{{ url_for('artifact',vendor=vendor,library=library,name=a.name) }}">导出 Excel</a>
+                      {% if a.overall_json %}<a class="action-menu-item" href="{{ url_for('artifact',vendor=vendor,library=library,name=a.overall_json) }}">下载汇总 JSON</a>{% endif %}
+                      {% if a.check %}<a class="action-menu-item" href="{{ url_for('artifact',vendor=vendor,library=library,name=a.check) }}">下载原始 JSON</a>{% endif %}
+                      {% endif %}
+                    </div>
+                  </details>
+                </div>
+                {% endif %}
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% if artifacts|length > 100 %}
+      <div class="toolbar toolbar-compact">
+        <span class="muted text-xs">为保证页面快速切换，当前仅展示最新 100 / 共 {{ artifacts|length }} 份历史报告；如需检索更早记录请前往「跨库检索」。</span>
+      </div>
+      {% endif %}
+      {% else %}
+      <div class="empty-state">
+        <p class="empty-state-title">尚无检查报告</p>
+        <p class="empty-state-desc">执行单版本检查后，系统将保存检查报告与可追溯的结构明细证据。</p>
+      </div>
+      {% endif %}
+    </div>
+  </details>
+</div>

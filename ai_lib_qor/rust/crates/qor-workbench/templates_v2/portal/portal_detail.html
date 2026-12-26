@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{ title_label }} · 静态库详情</title>
+<style>{{ load_shared_css('tokens.css', 'portal_shell.css') }}</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-in">
+    <div class="brand">
+      <div class="brand-mark">IQ</div>
+      <div>
+        <h1>{{ title_label }}</h1>
+        <div class="brand-sub">IP 类型：{{ ip_type }} · 静态详情快照 · 同步时间 <span class="mono">{{ generated_at }}</span></div>
+      </div>
+    </div>
+    <div class="top-actions">
+      <a class="btn" href="{{ back_href }}">← 返回静态总览门户</a>
+      {% for btn in download_buttons %}
+        {% if btn.href %}
+        <a class="btn {{ 'btn-primary' if btn.primary else '' }}" href="{{ btn.href }}">{{ btn.label }}</a>
+        {% else %}
+        <span class="btn btn-muted" title="尚未生成对应产物">{{ btn.label }}</span>
+        {% endif %}
+      {% endfor %}
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  <div class="gov-strip">
+    <div class="gov-card">
+      <div class="gov-k">当前最新有效版</div>
+      <div class="gov-v mono">{{ latest_rev }}</div>
+      <div class="gov-s">累计修订 {{ revision_count }} 版 · 有效成员 {{ mem_count }} 份</div>
+    </div>
+    <div class="gov-card">
+      <div class="gov-k">人工签核状态</div>
+      <div class="gov-v">
+        {% if accepted_rev and accepted_rev == latest_rev %}
+        <span class="tag tag-ok">{{ accepted_rev }} · 最新已签核</span>
+        {% elif accepted_rev %}
+        <span class="tag tag-warn">{{ accepted_rev }} · 旧版签核</span>
+        {% else %}
+        <span class="tag tag-muted">尚未签核</span>
+        {% endif %}
+      </div>
+      <div class="gov-s">签核操作请在 Web 工作台或 CLI 执行</div>
+    </div>
+    <div class="gov-card">
+      <div class="gov-k">最新质检结论</div>
+      <div class="gov-v"><span class="tag {{ quality_tag_cls }}">{{ quality_text }}</span></div>
+      <div class="gov-s">失败 {{ failed_cnt }} · 无法判定 {{ inc_cnt }}</div>
+    </div>
+    <div class="gov-card">
+      <div class="gov-k">本版变化摘要</div>
+      <div class="gov-v" style="font-size:13.5px;font-weight:600">{{ summary_line }}</div>
+      <div class="gov-s">数据与 Web / 离线检查报告严格同源</div>
+    </div>
+  </div>
+
+  <div style="margin-bottom:14px">
+    <div class="tabs" role="tablist" aria-label="库详情视图">
+      <button type="button" class="tab-btn active" data-tab="checks" role="tab" aria-selected="true">
+        质量检查结论<span class="tab-cnt">{{ checks_count }}</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="evolution" role="tab" aria-selected="false">
+        跨版演进 · Macro / Cell / Corner<span class="tab-cnt">{{ evo_count }}</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="members" role="tab" aria-selected="false">
+        有效成员与版本历史<span class="tab-cnt">{{ mem_count }}</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- Tab 1: Checks -->
+  <section id="dpanel-checks" class="panel-section">
+    <div class="card">
+      <div class="card-head">
+        <h2 class="card-title">规则检查明细（{{ latest_rev }}）</h2>
+        {% if check_html_href %}
+        <a class="btn btn-primary btn-sm" href="{{ check_html_href }}">打开完整离线检查报告 HTML</a>
+        {% endif %}
+      </div>
+      {% if not checks_count %}
+      <div class="empty">当前最新有效版本尚未运行质检，暂无规则明细。</div>
+      {% else %}
+        {% if attention_rules %}
+          {% for item in attention_rules %}
+          <div class="rule-row {{ item.row_cls }}">
+            <div class="rule-top">
+              <div><strong>{{ item.title }}</strong> <span class="mono muted">{{ item.check_id }}</span></div>
+              <span class="tag {{ item.tag_cls }}">{{ item.result_label }}</span>
+            </div>
+            <div class="rule-detail">{{ item.detail }}</div>
+          </div>
+          {% endfor %}
+        {% else %}
+        <div class="notice">全部已执行规则均已通过，无阻断或无法判定项。</div>
+        {% endif %}
+        {% if passed_rules %}
+        <details class="collapse-box">
+          <summary>已通过 / 不适用规则（{{ passed_rules|length }} 项，点击展开）</summary>
+          <div style="margin-top:10px">
+            {% for item in passed_rules %}
+            <div class="rule-row {{ item.row_cls }}">
+              <div class="rule-top">
+                <div><strong>{{ item.title }}</strong> <span class="mono muted">{{ item.check_id }}</span></div>
+                <span class="tag {{ item.tag_cls }}">{{ item.result_label }}</span>
+              </div>
+              <div class="rule-detail">{{ item.detail }}</div>
+            </div>
+            {% endfor %}
+          </div>
+        </details>
+        {% endif %}
+      {% endif %}
+    </div>
+  </section>
+
+  <!-- Tab 2: Cross-Revision Evolution Matrix (lazy + 50-row pagination) -->
+  <section id="dpanel-evolution" class="panel-section" hidden>
+    <div class="card">
+      <div class="card-head">
+        <h2 class="card-title">跨版本演进矩阵</h2>
+        <div class="tabs" id="evo-subtabs">
+          <button type="button" class="tab-btn active" data-ekind="macros">LEF Macro<span class="tab-cnt" id="ec-macros">0</span></button>
+          <button type="button" class="tab-btn" data-ekind="cells">Liberty Cell<span class="tab-cnt" id="ec-cells">0</span></button>
+          <button type="button" class="tab-btn" data-ekind="corners">PVT/RC Corner<span class="tab-cnt" id="ec-corners">0</span></button>
+        </div>
+      </div>
+      <div class="filters">
+        <input id="e-q" class="inp" type="search" placeholder="筛选对象名 / Corner 关键词…">
+        <label class="chk-lbl"><input id="e-chg" type="checkbox"> 仅看跨版有变化项</label>
+      </div>
+      <div class="tbl-wrap">
+        <table>
+          <thead id="evo-thead"></thead>
+          <tbody id="evo-tbody"></tbody>
+        </table>
+      </div>
+      <div class="pager" id="evo-pager"></div>
+    </div>
+  </section>
+
+  <!-- Tab 3: Effective Members & Revisions (lazy + 50-row pagination) -->
+  <section id="dpanel-members" class="panel-section" hidden>
+    <div class="card">
+      <div class="card-head"><h2 class="card-title">有效版本清单（{{ latest_rev }}）</h2></div>
+      <div class="filters">
+        <input id="m-q" class="inp" type="search" placeholder="搜索文件路径 / 来源交付版本…">
+        <select id="m-view" class="sel"><option value="">全部视图 View</option></select>
+      </div>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>视图</th><th>相对路径</th><th>来源交付版本</th></tr></thead>
+          <tbody id="mem-tbody"></tbody>
+        </table>
+      </div>
+      <div class="pager" id="mem-pager"></div>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2 class="card-title">修订版本历史</h2></div>
+      <div class="tbl-wrap">
+        <table>
+          <thead><tr><th>有效版本</th><th>成员数</th><th>质检结论</th><th>报告直达</th></tr></thead>
+          <tbody id="rev-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script type="application/json" id="evo-json">{{ evo_payload|safe_json_for_script }}</script>
+<script type="application/json" id="mem-json">{{ member_payload|safe_json_for_script }}</script>
+{% raw %}<script>
+(function(){
+  const PAGE_SIZE = 50;
+  let activeTab = 'checks';
+  let evoInited = false, memInited = false;
+  let evoKind = 'macros', evoPage = 1, memPage = 1;
+
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
+
+  function renderPager(el, total, page, onPage){
+    const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+    const cur = Math.min(Math.max(1, page), pages);
+    const start = total ? (cur - 1) * PAGE_SIZE + 1 : 0;
+    const end = Math.min(total, cur * PAGE_SIZE);
+    el.innerHTML = `<span>显示第 ${start}–${end} 条，共 ${total} 条</span>`
+      + (pages > 1
+        ? `<div class="pager-btns"><button type="button" class="btn btn-sm" data-p="${cur-1}" ${cur<=1?'disabled':''}>上一页</button>`
+          + `<span class="mono">${cur} / ${pages}</span>`
+          + `<button type="button" class="btn btn-sm" data-p="${cur+1}" ${cur>=pages?'disabled':''}>下一页</button></div>`
+        : '');
+    el.querySelectorAll('button[data-p]').forEach(b => b.addEventListener('click', () => onPage(Number(b.dataset.p))));
+  }
+
+  function initEvo(){
+    if (evoInited) return;
+    evoInited = true;
+    const EVO = JSON.parse(document.getElementById('evo-json').textContent || '{}');
+    const revs = EVO.revisions || [];
+    document.getElementById('ec-macros').textContent = String((EVO.macros || []).length);
+    document.getElementById('ec-cells').textContent = String((EVO.cells || []).length);
+    document.getElementById('ec-corners').textContent = String((EVO.corners || []).length);
+    const eQ = document.getElementById('e-q');
+    const eChg = document.getElementById('e-chg');
+
+    function renderEvo(){
+      const rows = (EVO[evoKind] || []).filter(r => {
+        if (eChg.checked && !r.has_change) return false;
+        const q = (eQ.value || '').trim().toLowerCase();
+        if (q && !String(r.name || '').toLowerCase().includes(q) && !String(r.change_summary || '').toLowerCase().includes(q)) return false;
+        return true;
+      });
+      const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+      if (evoPage > pages) evoPage = 1;
+      const slice = rows.slice((evoPage - 1) * PAGE_SIZE, evoPage * PAGE_SIZE);
+      const thead = document.getElementById('evo-thead');
+      const tbody = document.getElementById('evo-tbody');
+      thead.innerHTML = '<tr><th>对象 / Corner</th><th>演进状态</th>'
+        + revs.map(rv => `<th class="mono">${esc(rv)}</th>`).join('')
+        + '<th>变化摘要</th></tr>';
+      if (!slice.length) {
+        tbody.innerHTML = `<tr><td colspan="${revs.length + 3}" class="empty">暂无匹配演进记录</td></tr>`;
+      } else {
+        tbody.innerHTML = slice.map(r => {
+          const stCls = r.has_change ? 'tag-warn' : 'tag-ok';
+          const stTxt = r.status_label || (r.has_change ? '有变化' : '稳定');
+          const cells = revs.map(rv => `<td class="mono">${esc((r.by_rev && r.by_rev[rv]) || '—')}</td>`).join('');
+          return `<tr>
+            <td class="mono"><strong>${esc(r.name)}</strong></td>
+            <td><span class="tag ${stCls}">${esc(stTxt)}</span></td>
+            ${cells}
+            <td style="font-size:12px;color:var(--text-2)">${esc(r.change_summary || '—')}</td>
+          </tr>`;
+        }).join('');
+      }
+      renderPager(document.getElementById('evo-pager'), rows.length, evoPage, p => { evoPage = p; renderEvo(); });
+    }
+
+    document.querySelectorAll('#evo-subtabs .tab-btn').forEach(b => {
+      b.addEventListener('click', () => {
+        document.querySelectorAll('#evo-subtabs .tab-btn').forEach(x => x.classList.remove('active'));
+        b.classList.add('active');
+        evoKind = b.dataset.ekind;
+        evoPage = 1;
+        renderEvo();
+      });
+    });
+    eQ.addEventListener('input', debounce(() => { evoPage = 1; renderEvo(); }, 120));
+    eChg.addEventListener('change', () => { evoPage = 1; renderEvo(); });
+    renderEvo();
+  }
+
+  function initMem(){
+    if (memInited) return;
+    memInited = true;
+    const MEM = JSON.parse(document.getElementById('mem-json').textContent || '{}');
+    const mQ = document.getElementById('m-q');
+    const mView = document.getElementById('m-view');
+    (MEM.views || []).forEach(v => mView.insertAdjacentHTML('beforeend', `<option value="${esc(v)}">${esc(v)}</option>`));
+
+    function renderMem(){
+      const q = (mQ.value || '').trim().toLowerCase();
+      const fv = mView.value;
+      const rows = (MEM.members || []).filter(m => {
+        if (fv && m.view !== fv) return false;
+        if (q && !(`${m.view} ${m.path} ${m.version}`).toLowerCase().includes(q)) return false;
+        return true;
+      });
+      const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+      if (memPage > pages) memPage = 1;
+      const slice = rows.slice((memPage - 1) * PAGE_SIZE, memPage * PAGE_SIZE);
+      const tbody = document.getElementById('mem-tbody');
+      tbody.innerHTML = slice.length ? slice.map(m => `<tr>
+        <td><span class="tag tag-muted">${esc(m.view)}</span></td>
+        <td class="mono path-cell">${esc(m.path)}</td>
+        <td class="mono">${esc(m.version)}</td>
+      </tr>`).join('') : '<tr><td colspan="3" class="empty">无匹配成员</td></tr>';
+      renderPager(document.getElementById('mem-pager'), rows.length, memPage, p => { memPage = p; renderMem(); });
+    }
+
+    const revBody = document.getElementById('rev-tbody');
+    const revs = MEM.revisions || [];
+    revBody.innerHTML = revs.length ? revs.map(r => `<tr>
+      <td class="mono"><strong>${esc(r.revision)}</strong>${r.is_accepted ? ' <span class="tag tag-ok">已签核</span>' : ''}</td>
+      <td class="mono">${r.member_count || 0}</td>
+      <td><span class="tag ${r.quality_cls || 'tag-muted'}">${esc(r.quality_text || '待检查')}</span></td>
+      <td><div class="links-row">
+        ${r.check_html_href ? `<a class="btn btn-sm" href="${esc(r.check_html_href)}">检查HTML</a>` : '<span class="btn btn-sm btn-muted">检查HTML</span>'}
+        ${r.check_excel_href ? `<a class="btn btn-sm" href="${esc(r.check_excel_href)}">检查Excel</a>` : '<span class="btn btn-sm btn-muted">检查Excel</span>'}
+      </div></td>
+    </tr>`).join('') : '<tr><td colspan="4" class="empty">暂无有效版本历史</td></tr>';
+
+    mQ.addEventListener('input', debounce(() => { memPage = 1; renderMem(); }, 120));
+    mView.addEventListener('change', () => { memPage = 1; renderMem(); });
+    renderMem();
+  }
+
+  document.querySelectorAll('.tabs[aria-label="库详情视图"] .tab-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const next = btn.dataset.tab;
+      if (next === activeTab) return;
+      activeTab = next;
+      document.querySelectorAll('.tabs[aria-label="库详情视图"] .tab-btn').forEach(b => {
+        const on = b.dataset.tab === next;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+      document.querySelectorAll('.panel-section').forEach(p => { p.hidden = (p.id !== 'dpanel-' + next); });
+      if (next === 'evolution') initEvo();
+      if (next === 'members') initMem();
+    });
+  });
+})();
+</script>{% endraw %}
+</body>
+</html>

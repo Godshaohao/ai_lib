@@ -1,0 +1,262 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Library View Pairing Decision Slot",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "vendor",
+    "library",
+    "confirmed_pairs",
+    "ignored_pairs",
+    "needs_review"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "view_pairing.v1"
+    },
+    "vendor": {
+      "type": "string",
+      "minLength": 1
+    },
+    "library": {
+      "type": "string",
+      "minLength": 1
+    },
+    "updated_at": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "updated_by": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "confirmed_pairs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/confirmedPair"
+      }
+    },
+    "ignored_pairs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ignoredPair"
+      }
+    },
+    "needs_review": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/needsReviewItem"
+      }
+    }
+  },
+  "$defs": {
+    "libertySelector": {
+      "type": "object",
+      "required": [
+        "match_by",
+        "value"
+      ],
+      "properties": {
+        "match_by": {
+          "enum": [
+            "exact",
+            "glob",
+            "context_basename",
+            "dir_context",
+            "all_overlapping"
+          ]
+        },
+        "value": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "lefSelector": {
+      "type": "object",
+      "required": [
+        "match_by",
+        "value"
+      ],
+      "properties": {
+        "match_by": {
+          "enum": [
+            "exact",
+            "glob",
+            "context_basename",
+            "dir_context"
+          ]
+        },
+        "value": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "confirmedPair": {
+      "type": "object",
+      "required": [
+        "pair_id",
+        "pair_type",
+        "liberty",
+        "lef",
+        "source"
+      ],
+      "properties": {
+        "pair_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "pair_type": {
+          "enum": [
+            "LEF_LIBERTY"
+          ]
+        },
+        "business_ip": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "liberty": {
+          "$ref": "#/$defs/libertySelector"
+        },
+        "lef": {
+          "$ref": "#/$defs/lefSelector"
+        },
+        "source": {
+          "enum": [
+            "auto",
+            "manual",
+            "agent_confirmed"
+          ]
+        },
+        "confirmed_by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "confirmed_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "expected_macros": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "ignoredPair": {
+      "type": "object",
+      "required": [
+        "pair_id",
+        "pair_type",
+        "liberty",
+        "lef"
+      ],
+      "properties": {
+        "pair_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "pair_type": {
+          "enum": [
+            "LEF_LIBERTY"
+          ]
+        },
+        "business_ip": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "liberty": {
+          "$ref": "#/$defs/libertySelector"
+        },
+        "lef": {
+          "$ref": "#/$defs/lefSelector"
+        },
+        "confirmed_by": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "confirmed_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false
+    },
+    "needsReviewItem": {
+      "type": "object",
+      "required": [
+        "item_id",
+        "pair_type",
+        "liberty_path",
+        "candidate_lefs",
+        "reason"
+      ],
+      "properties": {
+        "item_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "pair_type": {
+          "enum": [
+            "LEF_LIBERTY"
+          ]
+        },
+        "business_ip": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "liberty_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "candidate_lefs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "reason": {
+          "type": "string"
+        },
+        "observed_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

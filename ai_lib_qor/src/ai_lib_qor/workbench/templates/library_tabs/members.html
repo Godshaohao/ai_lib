@@ -1,0 +1,180 @@
+<!-- TAB 1: 版本文件清单与对照（单排筛选 + 单行紧凑路径） -->
+<div id="tab-members" class="tab-panel active" role="tabpanel" aria-labelledby="tab-btn-members">
+  <section class="card" aria-label="版本文件清单">
+    {% if index.revisions %}
+    {% if members_page and members_page.total > 0 %}
+    {% set _mem_total = members_page.total %}
+    {% set _mv_views = members_page.view_counts %}
+    {% set _mv_content = members_page.content_counts %}
+    {% set _use_mv_chips = (member_views|length <= 6) %}
+    {% set _has_content_variety = members_page.has_content_variety %}
+    <div class="toolbar toolbar-compact">
+      <div class="toolbar-group">
+        {% if baseline_rev %}
+        <div class="seg" id="member-diff-seg" role="group" aria-label="按成员变化筛选">
+          <button type="button" class="active" aria-pressed="true" onclick="setMemberFilter('diff','all',this)">全部 <span class="seg-cnt num">{{ _mem_total }}</span></button>
+          {% if diff_counts.CHANGED %}<button type="button" aria-pressed="false" onclick="setMemberFilter('diff','changed',this)">仅变动 <span class="seg-cnt num">{{ diff_counts.CHANGED }}</span></button>{% endif %}
+          {% if diff_counts.NEW %}<button type="button" aria-pressed="false" onclick="setMemberFilter('diff','NEW',this)">新增 <span class="seg-cnt num">{{ diff_counts.NEW }}</span></button>{% endif %}
+          {% if diff_counts.UPDATED %}<button type="button" aria-pressed="false" onclick="setMemberFilter('diff','UPDATED',this)">更新 <span class="seg-cnt num">{{ diff_counts.UPDATED }}</span></button>{% endif %}
+          {% if diff_counts.INHERITED %}<button type="button" aria-pressed="false" onclick="setMemberFilter('diff','INHERITED',this)">继承 <span class="seg-cnt num">{{ diff_counts.INHERITED }}</span></button>{% endif %}
+          {% if diff_counts.REMOVED %}<button type="button" aria-pressed="false" onclick="setMemberFilter('diff','REMOVED',this)">已移除 <span class="seg-cnt num">{{ diff_counts.REMOVED }}</span></button>{% endif %}
+        </div>
+        {% endif %}
+        {% if _use_mv_chips and member_views|length > 1 %}
+        <div class="filter-chip-group" id="member-view-chips" role="group" aria-label="按 View 快捷切换">
+          <button type="button" class="filter-chip active" aria-pressed="true" data-val="" onclick="setMemberFilter('view','',this)">全部 View</button>
+          {% for v in member_views %}
+          <button type="button" class="filter-chip" aria-pressed="false" data-val="{{ v }}" onclick="setMemberFilter('view',{{ v|tojson|forceescape }},this)" translate="no">{{ v }} <span class="num">{{ _mv_views.get(v, 0) }}</span></button>
+          {% endfor %}
+        </div>
+        {% elif member_views|length > 1 %}
+        <select id="member-view-select" class="ctrl-sm" aria-label="按 View 筛选" onchange="setMemberFilter('view',this.value)">
+          <option value="">全部 View ({{ member_views|length }})</option>
+          {% for v in member_views %}
+          <option value="{{ v }}">{{ v }} ({{ _mv_views.get(v, 0) }})</option>
+          {% endfor %}
+        </select>
+        {% endif %}
+      </div>
+      <div class="toolbar-group">
+        <div class="search-wrap">
+          <svg class="ico ico-sm search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input type="search" id="member-search-input" class="search-input ctrl-sm" aria-label="过滤相对路径或来源版本" placeholder="搜索路径或来源版本…" value="{{ members_page.filters.q }}" autocomplete="off" spellcheck="false" oninput="applyMemberFilters()">
+        </div>
+        <div class="filter-feedback">
+          <span id="member-filter-count" class="muted text-xs num" aria-live="polite">{% if members_page.server_paged %}第 {{ members_page.page }}/{{ members_page.pages }} 页 · 共 {{ members_page.matched }} 项{% else %}共 {{ _mem_total }} 项{% endif %}</span>
+          <button type="button" id="member-filter-reset" class="ghost btn-xs" hidden onclick="resetMemberFilters()">重置</button>
+        </div>
+      </div>
+    </div>
+    {% if _has_content_variety %}
+    <div class="toolbar-subrow" aria-label="按内容检查状态筛选">
+      <div class="filter-chip-group" id="member-content-chips" role="group" aria-label="按内容检查状态切换">
+        <span class="filter-chip-label">检查状态</span>
+        <button type="button" class="filter-chip active" aria-pressed="true" data-val="" onclick="setMemberFilter('content','',this)">全部</button>
+        {% if _mv_content['DIFF'] %}<button type="button" class="filter-chip" aria-pressed="false" data-val="DIFF" onclick="setMemberFilter('content','DIFF',this)">内容有变 <span class="num">{{ _mv_content['DIFF'] }}</span></button>{% endif %}
+        {% if _mv_content['MATCH'] %}<button type="button" class="filter-chip" aria-pressed="false" data-val="MATCH" onclick="setMemberFilter('content','MATCH',this)">内容一致 <span class="num">{{ _mv_content['MATCH'] }}</span></button>{% endif %}
+        {% if _mv_content['PARSED'] %}<button type="button" class="filter-chip" aria-pressed="false" data-val="PARSED" onclick="setMemberFilter('content','PARSED',this)">已解析 <span class="num">{{ _mv_content['PARSED'] }}</span></button>{% endif %}
+        {% if _mv_content['UNCHECKED'] %}<button type="button" class="filter-chip" aria-pressed="false" data-val="UNCHECKED" onclick="setMemberFilter('content','UNCHECKED',this)">未解析 <span class="num">{{ _mv_content['UNCHECKED'] }}</span></button>{% endif %}
+      </div>
+    </div>
+    {% endif %}
+
+    {% set _is_latest_rev = (revision == index.revisions[-1]) %}
+    {% if _is_latest_rev %}
+    <form id="member-remove-form" method="post" action="{{ url_for('effective_preview') }}" hidden>
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="vendor" value="{{ vendor }}">
+      <input type="hidden" name="library" value="{{ library }}">
+      {% if business_ip %}<input type="hidden" name="ip" value="{{ business_ip }}">{% endif %}
+      <input type="hidden" name="action" value="remove">
+      <input type="hidden" name="view" id="mrf-view" value="">
+      <input type="hidden" name="path" id="mrf-path" value="">
+    </form>
+    {% endif %}
+
+    <div class="table-wrap scroll-box">
+      <table id="members-table" class="table-dense"
+             data-has-baseline="{{ '1' if baseline_rev else '0' }}"
+             data-server-paged="{{ '1' if members_page.server_paged else '0' }}"
+             data-api-url="{{ url_for('api_library_members') }}"
+             data-vendor="{{ vendor }}"
+             data-library="{{ library }}"
+             data-ip="{{ business_ip or '' }}"
+             data-revision="{{ revision or '' }}"
+             data-baseline="{{ request.args.get('baseline', '') }}"
+             data-baseline-label="{{ baseline_rev or '' }}"
+             data-is-latest="{{ '1' if _is_latest_rev else '0' }}"
+             data-page="{{ members_page.page }}"
+             data-pages="{{ members_page.pages }}"
+             data-page-size="{{ members_page.page_size }}"
+             data-total="{{ members_page.total }}"
+             data-matched="{{ members_page.matched }}">
+        <thead>
+          <tr>
+            {% if baseline_rev %}<th scope="col" class="w-80">变动</th>{% endif %}
+            <th scope="col" class="w-80">View</th>
+            <th scope="col">相对路径</th>
+            <th scope="col" class="w-150">来源版本</th>
+            <th scope="col" class="w-165">解析与明细</th>
+            {% if _is_latest_rev %}<th scope="col" class="w-70 align-right">操作</th>{% endif %}
+          </tr>
+        </thead>
+        <tbody>
+          {%- for m in members_page.rows -%}
+          {%- if not m.is_removed -%}
+          <tr data-view="{{ m.view }}" data-path="{{ m.relative_path }}" data-diff="{{ m.diff_status }}" data-content="{{ m.content_code }}" data-text="{{ (m.relative_path + ' ' + m.version + ' ' + m.view)|lower }}">
+            {%- if baseline_rev -%}
+            <td class="nowrap">{% if m.diff_status == 'NEW' %}<span class="tag tag-new tag-sm"><span class="dot" aria-hidden="true"></span>新增</span>{% elif m.diff_status == 'UPDATED' %}<span class="tag tag-updated tag-sm"><span class="dot" aria-hidden="true"></span>更新</span>{% else %}<span class="state-quiet">继承</span>{% endif %}</td>
+            {%- endif -%}
+            <td class="nowrap mono text-xs muted" translate="no">{{ m.view }}</td>
+            <td>{% set _mp = m.relative_path.rsplit('/', 1) %}<div class="path-cell"><div class="path-stack" title="{{ m.path }}" translate="no"><span class="path-file">{{ _mp[-1] }}</span>{% if _mp|length > 1 %}<span class="path-dir">{{ _mp[0] }}/</span>{% endif %}</div><button type="button" class="copy-icon-btn" aria-label="复制物理路径" title="复制物理路径" onclick="copyPath(this,{{ m.path|tojson|forceescape }})"><svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></div></td>
+            <td class="mono text-xs muted nowrap" translate="no">{{ m.version }}</td>
+            <td class="nowrap"><span class="inline-cell-row">
+                {%- if m.content_status == 'CURRENT_CONTENT_DIFF' -%}<span class="tag tag-partial tag-sm"><span class="dot" aria-hidden="true"></span>有变</span>
+                {%- elif m.content_status == 'CURRENT_CONTENT_MATCH' -%}<span class="state-ok-quiet"><span class="dot" aria-hidden="true"></span>一致</span>
+                {%- elif m.parse_status == 'PARSED' -%}<span class="state-ok-quiet"><span class="dot" aria-hidden="true"></span>已解析</span>
+                {% else %}
+                  <span class="state-quiet">未解析</span>
+                {% endif %}
+                {% if matched_check and m.fact_ref %}
+                  <a class="cell-link-muted" href="{{ url_for('facts_view_page',vendor=vendor,library=library,check=matched_check.check_name,ref=m.fact_ref) }}">明细</a>
+                  {% if m.compare_old and m.compare_new and m.compare_old != m.compare_new %}
+                    <a class="cell-link-muted" href="{{ url_for('facts_compare_page',vendor=vendor,library=library,check=matched_check.check_name,old=m.compare_old,new=m.compare_new) }}">差异</a>
+                  {% endif %}
+                {% endif %}
+              </span>
+            </td>
+            {% if _is_latest_rev %}
+            <td class="align-right">
+              <button type="button" class="row-remove-btn btn-xs" onclick="submitMemberRemove(this)">移除</button>
+            </td>
+            {% endif %}
+          </tr>
+          {% else %}
+          <tr class="row-removed" data-view="{{ m.view }}" data-diff="REMOVED" data-content="REMOVED" data-text="{{ (m.relative_path + ' ' + m.version + ' ' + m.view)|lower }}">
+            {% if baseline_rev %}<td><span class="tag tag-failed tag-sm"><span class="dot" aria-hidden="true"></span>已移除</span></td>{% endif %}
+            <td class="mono text-xs muted" translate="no">{{ m.view }}</td>
+            <td>
+              {% set _rmp = m.relative_path.rsplit('/', 1) %}
+              <div class="path-cell"><div class="path-stack" title="基线 {{ baseline_rev }} 中存在，当前 {{ revision }} 已移除" translate="no"><span class="path-file path-main">{{ _rmp[-1] }}</span>{% if _rmp|length > 1 %}<span class="path-dir">{{ _rmp[0] }}/</span>{% endif %}</div></div>
+            </td>
+            <td class="mono text-xs muted" translate="no">{{ m.version }}</td>
+            <td><span class="muted text-xs">—</span></td>
+            {% if _is_latest_rev %}<td class="align-right"><span class="muted text-xs">—</span></td>{% endif %}
+          </tr>
+          {% endif %}
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <nav id="members-pager" class="toolbar toolbar-group" aria-label="合成有效版本成员分页" {% if members_page.pages <= 1 %}hidden{% endif %}>
+      <span id="members-pager-info" class="muted num text-xs">显示第 {{ members_page.page }} / {{ members_page.pages }} 页 · 每页 {{ members_page.page_size }} 项（匹配 {{ members_page.matched }} / 共 {{ members_page.total }} 项）</span>
+      <div class="toolbar-group">
+        <button type="button" id="members-prev-btn" class="secondary btn-xs" onclick="stepMemberPage(-1)" {% if members_page.page <= 1 %}disabled{% endif %}>上一页</button>
+        <button type="button" id="members-next-btn" class="secondary btn-xs" onclick="stepMemberPage(1)" {% if members_page.page >= members_page.pages %}disabled{% endif %}>下一页</button>
+      </div>
+    </nav>
+    {% else %}
+    <div class="empty-state">
+      <p class="empty-state-title">当前合成有效版本暂无文件成员</p>
+      <p class="empty-state-desc">可前往文件索引页面查看 RAW 交付记录并选择需要纳入的文件。</p>
+      <div class="empty-state-action">
+        <a class="btn secondary btn-sm" href="{{ url_for('index_page',vendor=vendor,library=library,ip=business_ip,revision=revision) }}">查看文件索引</a>
+      </div>
+    </div>
+    {% endif %}
+    {% else %}
+    <div class="empty-state">
+      <p class="empty-state-title">{% if business_ip %}轨道 <span translate="no">{{ business_ip }}</span> 尚未建立合成有效版本{% else %}本库尚未建立合成有效版本{% endif %}</p>
+      <p class="empty-state-desc">{% if business_ip %}确认业务 IP 归属配置后，可直接更新生成该业务 IP 的合成有效版本。{% else %}若已归档 Formal (NL) 快照或 RAW 交付，可直接更新生成首个合成有效版本。{% endif %}</p>
+      <div class="empty-state-action">
+        <form class="inline-form" method="post" action="{{ url_for('refresh_layer') }}">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="vendor" value="{{ vendor }}"><input type="hidden" name="library" value="{{ library }}">{% if business_ip %}<input type="hidden" name="ip" value="{{ business_ip }}">{% endif %}<input type="hidden" name="layer" value="l2">
+          <button type="submit" class="btn-sm">初始化合成有效版本</button>
+        </form>
+      </div>
+    </div>
+    {% endif %}
+  </section>
+</div>

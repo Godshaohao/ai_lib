@@ -1,0 +1,127 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="960" viewBox="0 0 1200 960">
+
+  <defs>
+    <style>
+      text { font-family: 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif; }
+      .card-title { font-size: 27px; font-weight: 700; fill: #152838; }
+      .lane-teal { font-size: 20px; font-weight: 700; fill: #0C5F59; }
+      .lane-blue { font-size: 20px; font-weight: 700; fill: #224B7A; }
+      .lane-amber { font-size: 20px; font-weight: 700; fill: #91520C; }
+      .lane-rose { font-size: 20px; font-weight: 700; fill: #942F2A; }
+      .lane-slate { font-size: 20px; font-weight: 700; fill: #2C4154; }
+      .box-title { font-size: 20px; font-weight: 700; fill: #152838; }
+      .box-title-teal { font-size: 20px; font-weight: 700; fill: #0B554F; }
+      .box-title-blue { font-size: 20px; font-weight: 700; fill: #1C436E; }
+      .box-title-amber { font-size: 20px; font-weight: 700; fill: #854909; }
+      .box-title-rose { font-size: 20px; font-weight: 700; fill: #8A2924; }
+      .box-sub { font-size: 17.5px; font-weight: 500; fill: #3E5366; }
+      .box-sub-amber { font-size: 17.5px; font-weight: 500; fill: #73440E; }
+      .badge { font-size: 17px; font-weight: 700; fill: #FFFFFF; }
+      .banner { font-size: 18px; font-weight: 700; fill: #FFFFFF; }
+      .arr-lbl-teal { font-size: 17px; font-weight: 700; fill: #0C5F59; }
+      .arr-lbl-blue { font-size: 17px; font-weight: 700; fill: #224B7A; }
+      .arr-lbl-amber { font-size: 17px; font-weight: 700; fill: #91520C; }
+      .foot { font-size: 16.5px; font-weight: 500; fill: #4E6375; }
+    </style>
+    <marker id="arr-teal" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#0F766E"/>
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#34669C"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#B56812"/>
+    </marker>
+  </defs>
+
+  <rect x="6" y="6" width="1188" height="948" rx="20" ry="20" fill="#F3F7F9" stroke="#C8D7E0" stroke-width="2"/>
+
+  <text x="34" y="48" class="card-title">以 pd_lib_agent 为主控：双路库问答、多 Skill 与三级门禁</text>
+
+  <!-- Band 1: Dual-Path Evidence Engine -->
+  <rect x="34" y="70" width="1132" height="258" rx="16" fill="#EAF5F3" stroke="#0F766E" stroke-width="2.2"/>
+  <text x="56" y="104" class="lane-teal">双路取证引擎（拒绝把 GB 级原始库与百页 PDF 直接硬塞给大模型）</text>
+
+  <!-- Path A -->
+  <rect x="56" y="120" width="1088" height="82" rx="11" fill="#FFFFFF" stroke="#85BEB8" stroke-width="1.8"/>
+  <rect x="74" y="136" width="168" height="48" rx="8" fill="#0F766E"/>
+  <text x="158" y="167" text-anchor="middle" class="badge" style="font-size:18px;">路径 A · 结构化</text>
+  <text x="262" y="156" class="box-title-teal">官方只读 CLI、摘要脚本与 L1–L3 读模型</text>
+  <text x="262" y="186" class="box-sub">专答精确事实：跨版对象差异、Pin 一致性、Corner 覆盖、漏纳文件与 Formal 对齐</text>
+
+  <!-- Path B -->
+  <rect x="56" y="214" width="1088" height="98" rx="11" fill="#EDF3FA" stroke="#34669C" stroke-width="1.8"/>
+  <rect x="74" y="238" width="168" height="48" rx="8" fill="#34669C"/>
+  <text x="158" y="269" text-anchor="middle" class="badge" style="font-size:18px;">路径 B · 向量检索</text>
+
+  <rect x="262" y="228" width="242" height="70" rx="9" fill="#FFFFFF" stroke="#9AB8D8" stroke-width="1.5"/>
+  <text x="383" y="258" text-anchor="middle" class="box-title-blue" style="font-size:18.5px;">文档 &amp; 质检报告</text>
+  <text x="383" y="285" text-anchor="middle" class="box-sub" style="font-size:16.5px;">RN / PDF 手册 / 纪要</text>
+
+  <line x1="504" y1="263" x2="546" y2="263" stroke="#34669C" stroke-width="2.6" marker-end="url(#arr-blue)"/>
+
+  <rect x="554" y="228" width="252" height="70" rx="9" fill="#FFFFFF" stroke="#9AB8D8" stroke-width="1.5"/>
+  <text x="680" y="258" text-anchor="middle" class="box-title-blue" style="font-size:18.5px;">语义边界切片</text>
+  <text x="680" y="285" text-anchor="middle" class="box-sub" style="font-size:16.5px;">Chunking 保留章节出处</text>
+
+  <line x1="806" y1="263" x2="848" y2="263" stroke="#34669C" stroke-width="2.6" marker-end="url(#arr-blue)"/>
+
+  <rect x="856" y="228" width="268" height="70" rx="9" fill="#FFFFFF" stroke="#9AB8D8" stroke-width="1.5"/>
+  <text x="990" y="258" text-anchor="middle" class="box-title-blue" style="font-size:18.5px;">本地向量语义召回</text>
+  <text x="990" y="285" text-anchor="middle" class="box-sub" style="font-size:16.5px;">定位使用限制与豁免依据</text>
+
+  <line x1="600" y1="328" x2="600" y2="362" stroke="#0F766E" stroke-width="2.8" marker-end="url(#arr-teal)"/>
+
+  <!-- Band 2: pd_lib_agent + 4 Specialized Skills (2x2 BIG cards) -->
+  <rect x="34" y="370" width="1132" height="266" rx="16" fill="#EDF3FA" stroke="#34669C" stroke-width="2.2"/>
+  <rect x="56" y="388" width="1088" height="46" rx="10" fill="#0F766E"/>
+  <text x="600" y="418" text-anchor="middle" class="banner" style="font-size:19.5px;">pd_lib_agent（库平台主控 Agent · 按场景路由四大专精 Skill 与工具脚本）</text>
+
+  <rect x="56" y="448" width="532" height="82" rx="11" fill="#FFFFFF" stroke="#8BB0D6" stroke-width="1.8"/>
+  <text x="76" y="480" class="box-title-teal">ai-lib-qor-reviewer（质量评审）</text>
+  <text x="76" y="510" class="box-sub">QoR 差异归因、漏纳核验、Formal 对齐与问答</text>
+
+  <rect x="612" y="448" width="532" height="82" rx="11" fill="#FFFFFF" stroke="#8BB0D6" stroke-width="1.8"/>
+  <text x="632" y="480" class="box-title-blue">ai-lib-l-curator（数据层治理）</text>
+  <text x="632" y="510" class="box-sub">排序冲突修复、多代重影清理、IP 分轨与自愈</text>
+
+  <rect x="56" y="540" width="532" height="82" rx="11" fill="#FFFFFF" stroke="#8BB0D6" stroke-width="1.8"/>
+  <text x="76" y="572" class="box-title-blue">ai-lib-ops-publisher（刷新发布）</text>
+  <text x="76" y="602" class="box-sub">三层刷新、批量增量质检、静态门户与缓存清理</text>
+
+  <rect x="612" y="540" width="532" height="82" rx="11" fill="#FDF3E3" stroke="#D18120" stroke-width="1.8"/>
+  <text x="632" y="572" class="box-title-amber">ai-lib-check-extender（能力扩展）</text>
+  <text x="632" y="602" class="box-sub-amber">接入孤立脚本 / .csh.j2 模板与自动化门禁校验</text>
+
+  <line x1="600" y1="636" x2="600" y2="670" stroke="#B56812" stroke-width="2.8" marker-end="url(#arr-amber)"/>
+
+  <!-- Band 3: 3-Tier Harness Gate + Red-line -->
+  <rect x="34" y="678" width="1132" height="258" rx="16" fill="#FFFFFF" stroke="#34669C" stroke-width="2"/>
+  <text x="56" y="712" class="lane-blue">Harness 三级操作审批门禁与双阶段提案机制（高效编排而不越权）</text>
+
+  <rect x="56" y="728" width="346" height="126" rx="11" fill="#EAF5F3" stroke="#0F766E" stroke-width="2"/>
+  <rect x="74" y="742" width="170" height="30" rx="7" fill="#0F766E"/>
+  <text x="159" y="763" text-anchor="middle" class="badge" style="font-size:16.5px;">L0 · 只读诊断</text>
+  <text x="256" y="764" class="box-title-teal" style="font-size:18px;">直接执行</text>
+  <text x="74" y="802" class="box-sub">零写入、零扫 RAW；</text>
+  <text x="74" y="832" class="box-sub">查状态、双路问答并附出处</text>
+
+  <rect x="427" y="728" width="346" height="126" rx="11" fill="#EDF3FA" stroke="#34669C" stroke-width="2"/>
+  <rect x="445" y="742" width="170" height="30" rx="7" fill="#34669C"/>
+  <text x="530" y="763" text-anchor="middle" class="badge" style="font-size:16.5px;">L1 · 派生更新</text>
+  <text x="627" y="764" class="box-title-blue" style="font-size:18px;">说明后执行</text>
+  <text x="445" y="802" class="box-sub">补跑检查、刷新 L3 索引、</text>
+  <text x="445" y="832" class="box-sub">导出门户，不动 L1/L2 历史</text>
+
+  <rect x="798" y="728" width="346" height="126" rx="11" fill="#FDF3E3" stroke="#D18120" stroke-width="2"/>
+  <rect x="816" y="742" width="170" height="30" rx="7" fill="#D18120"/>
+  <text x="901" y="763" text-anchor="middle" class="badge" style="font-size:16.5px;">L2 · 权威变更</text>
+  <text x="998" y="764" class="box-title-amber" style="font-size:18px;">预览+确认</text>
+  <text x="816" y="802" class="box-sub-amber">先 Dry-Run 预览与指纹校验，</text>
+  <text x="816" y="832" class="box-sub-amber">获人工确认后落盘并留审计</text>
+
+  <!-- Red-line Footer -->
+  <rect x="56" y="868" width="1088" height="48" rx="9" fill="#FDF0EF" stroke="#D58E88" stroke-width="1.8"/>
+  <text x="600" y="899" text-anchor="middle" class="box-title-rose" style="font-size:17.8px;">不可越界红线：严禁裸改归档与 SQLite · 严禁直读大文件爆上下文 · 严禁代工程师签核</text>
+
+</svg>

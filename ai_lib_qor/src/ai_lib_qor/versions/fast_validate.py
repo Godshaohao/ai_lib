@@ -16,10 +16,12 @@ _RE_DATE = re.compile(r'^[0-9]{4}-[0-9]{2}-[0-9]{2}\Z')
 _RE_VIEW = re.compile(r'^[A-Z][A-Z0-9_]{1,31}\Z')
 
 _FI_TOP_KEYS = frozenset({'vendor', 'library', 'deliveries', 'nl_snapshots', 'revisions', 'views'})
-_FI_DELIV_KEYS = frozenset({'version', 'version_date', 'root'})
+_FI_DELIV_REQ = frozenset({'version', 'version_date', 'root'})
+_FI_DELIV_ALL = _FI_DELIV_REQ | frozenset({'strip_prefix'})
 _FI_NL_SNAP_REQ = frozenset({'nl_version', 'observed_at', 'root'})
 _FI_NL_SNAP_ALL = frozenset({'snapshot_id', 'nl_version', 'observed_at', 'root'})
-_FI_ROW_KEYS = frozenset({'raw', 'nl', 'effective'})
+_FI_ROW_REQ = frozenset({'raw', 'nl', 'effective'})
+_FI_ROW_ALL = _FI_ROW_REQ | frozenset({'canonical_path', 'logical_key'})
 _FI_RAW_KEYS = frozenset({'version', 'path'})
 _FI_EFF_KEYS = frozenset({'revision', 'version', 'path'})
 _FI_NL_REQ = frozenset({'version', 'observed_at', 'link_path', 'link_target', 'resolved_path', 'source_match'})
@@ -32,10 +34,20 @@ _CR_REQ = frozenset({
 })
 _CR_ALL = _CR_REQ | frozenset({
     'business_ip', 'ip_type', 'track_id', 'partial_comparisons',
-    'facts_evidence', 'tooling', 'report_context',
+    'facts_evidence', 'tooling', 'report_context', 'identity_summary',
 })
 _CR_STATES = frozenset({'SUCCEEDED', 'PARTIAL'})
-_CR_FILE_KEYS = frozenset({'view', 'path', 'version', 'absolute_path', 'status', 'facts', 'note'})
+_CR_FILE_REQ = frozenset({'view', 'path', 'version', 'absolute_path', 'status', 'facts', 'note'})
+_CR_FILE_ALL = _CR_FILE_REQ | frozenset({
+    'logical_key', 'relocated_from', 'baseline_version', 'identity_state',
+    'fingerprint_level', 'delivery_origin', 'not_checked_reason',
+})
+_CR_FILE_ID_STATES = frozenset({
+    'INITIAL', 'UNCHANGED', 'QUICK_MATCH', 'RELOCATED_UNCHANGED',
+    'RELOCATED_QUICK_MATCH', 'MODIFIED', 'TRULY_NEW', 'UNPAIRED_AMBIGUOUS',
+})
+_CR_FILE_ORIGINS = frozenset({'INITIAL_REV', 'INHERITED', 'DELIVERED_NEW', 'DELIVERED_UPDATED'})
+_CR_FILE_NC_REASONS = frozenset({'SKIPPED_VIEW', 'LIBERTY_SAMPLED_OUT', 'NON_PARSEABLE', None})
 _CR_FILE_STATUS = frozenset({'PARSED', 'NOT_CHECKED', 'FAILED'})
 _CR_CHK_REQ = frozenset({'check_id', 'scope_file_keys', 'result', 'coverage', 'facts_refs', 'detail'})
 _CR_CHK_ALL = _CR_CHK_REQ | frozenset({'severity', 'findings'})
@@ -43,24 +55,38 @@ _CR_CHK_RES = frozenset({'PASS', 'FAIL', 'INCONCLUSIVE'})
 _CR_CHK_SEV = frozenset({'ERROR', 'WARNING', 'INFO'})
 _CR_FINDING_ALL = frozenset({'view', 'path', 'object_type', 'object_name', 'diff_type', 'old_value', 'new_value', 'detail'})
 _CR_FINDING_STR = ('view', 'path', 'object_type', 'object_name', 'diff_type', 'detail')
-_CR_COMP_KEYS = frozenset({'view', 'path', 'baseline_version', 'version', 'content_status', 'facts_refs'})
+_CR_COMP_REQ = frozenset({'view', 'path', 'baseline_version', 'version', 'content_status', 'facts_refs'})
+_CR_COMP_ALL = _CR_COMP_REQ | frozenset({'baseline_path'})
 _CR_COMP_STATUS = frozenset({'CURRENT_CONTENT_MATCH', 'CURRENT_CONTENT_DIFF'})
-_CR_CHG_KEYS = frozenset({
+_CR_CHG_REQ = frozenset({
     'view', 'path', 'baseline_version', 'version', 'object_type',
     'object_name', 'attribute', 'old_value', 'new_value', 'unit', 'facts_refs',
 })
+_CR_CHG_ALL = _CR_CHG_REQ | frozenset({'baseline_path'})
 _CR_SUM_KEYS = frozenset({
     'failed_checks', 'inconclusive_checks', 'failed_files',
     'files_with_new_source', 'files_with_confirmed_content_change',
 })
-_CR_PCOMP_KEYS = frozenset({'view', 'path', 'baseline_version', 'version', 'coverage', 'differences', 'facts_refs', 'note'})
-_CR_TOOLING_ALL = frozenset({'parser_signatures', 'plugins', 'plugin_versions', 'plugin_coverage', 'liberty_filter', 'skipped_views'})
+_CR_PCOMP_REQ = frozenset({'view', 'path', 'baseline_version', 'version', 'coverage', 'differences', 'facts_refs', 'note'})
+_CR_PCOMP_ALL = _CR_PCOMP_REQ | frozenset({'baseline_path'})
+_CR_TOOLING_ALL = frozenset({
+    'parser_signatures', 'plugins', 'plugin_versions', 'plugin_coverage',
+    'liberty_filter', 'skipped_views', 'view_pairing_digest',
+    'plugin_params_digest', 'corner_acceptance_digest', 'pvt_rc_rules_digest',
+})
 _CR_PCOV = frozenset({'EXECUTED', 'NOT_EXECUTED', 'NOT_APPLICABLE'})
 _CR_LF_REQ = frozenset({'applied', 'total_liberty_files', 'selected_count', 'skipped_count'})
-_CR_LF_ALL = _CR_LF_REQ | frozenset({'threshold', 'keywords', 'exclude_keywords', 'max_selected', 'fallback', 'fallback_used'})
+_CR_LF_ALL = _CR_LF_REQ | frozenset({'threshold', 'keywords', 'exclude_keywords', 'max_selected', 'fallback', 'fallback_used', 'lef_context_covered', 'lef_context_total'})
 _CR_LF_FB = frozenset({'first_n', 'skip'})
 _CR_RC_REQ = frozenset({'deliveries', 'revisions', 'nl_observed_cutoff'})
 _CR_RC_ALL = _CR_RC_REQ | frozenset({'captured_at', 'formal_snapshots', 'partition_digest'})
+_CR_ID_SUM_KEYS = frozenset({
+    'initial_count', 'unchanged_count', 'quick_match_count',
+    'relocated_unchanged_count', 'relocated_quick_match_count',
+    'modified_count', 'truly_new_count', 'ambiguous_count',
+    'relocated_total', 'this_drop_count', 'inherited_count',
+    'delivered_unchanged_count', 'bytes_read', 'cache_hits', 'elapsed_ms',
+})
 
 _DM_BASE = frozenset({'vendor', 'library', 'version', 'version_date', 'root', 'views'})
 
@@ -114,9 +140,11 @@ def fast_validate_file_index_path(data) -> bool:
     if type(delivs) is not list:
         return False
     for d in delivs:
-        if type(d) is not dict or d.keys() != _FI_DELIV_KEYS:
+        if type(d) is not dict or not (_FI_DELIV_REQ <= d.keys() <= _FI_DELIV_ALL):
             return False
         if type(d['version']) is not str or not _opt_str(d['version_date']) or type(d['root']) is not str:
+            return False
+        if 'strip_prefix' in d and type(d['strip_prefix']) is not str:
             return False
 
     snaps = data['nl_snapshots']
@@ -144,7 +172,11 @@ def fast_validate_file_index_path(data) -> bool:
         if type(vk) is not str or type(group) is not dict:
             return False
         for pk, row in group.items():
-            if type(pk) is not str or type(row) is not dict or row.keys() != _FI_ROW_KEYS:
+            if type(pk) is not str or type(row) is not dict or not (_FI_ROW_REQ <= row.keys() <= _FI_ROW_ALL):
+                return False
+            if 'canonical_path' in row and not _ne_str(row['canonical_path']):
+                return False
+            if 'logical_key' in row and not _ne_str(row['logical_key']):
                 return False
             raws = row['raw']
             if type(raws) is not list:
@@ -212,7 +244,7 @@ def fast_validate_check_result_path(data) -> bool:
     if type(files) is not list:
         return False
     for f in files:
-        if type(f) is not dict or f.keys() != _CR_FILE_KEYS:
+        if type(f) is not dict or not (_CR_FILE_REQ <= f.keys() <= _CR_FILE_ALL):
             return False
         if (
             type(f['view']) is not str
@@ -223,6 +255,20 @@ def fast_validate_check_result_path(data) -> bool:
             or not _opt_str(f['facts'])
             or type(f['note']) is not str
         ):
+            return False
+        if 'logical_key' in f and not _ne_str(f['logical_key']):
+            return False
+        if 'relocated_from' in f and not _opt_str(f['relocated_from']):
+            return False
+        if 'baseline_version' in f and not _opt_str(f['baseline_version']):
+            return False
+        if 'identity_state' in f and f['identity_state'] not in _CR_FILE_ID_STATES:
+            return False
+        if 'fingerprint_level' in f and not _opt_str(f['fingerprint_level']):
+            return False
+        if 'delivery_origin' in f and f['delivery_origin'] not in _CR_FILE_ORIGINS:
+            return False
+        if 'not_checked_reason' in f and f['not_checked_reason'] not in _CR_FILE_NC_REASONS:
             return False
 
     checks = data['checks']
@@ -260,7 +306,9 @@ def fast_validate_check_result_path(data) -> bool:
     if type(comps) is not list:
         return False
     for cp in comps:
-        if type(cp) is not dict or cp.keys() != _CR_COMP_KEYS:
+        if type(cp) is not dict or not (_CR_COMP_REQ <= cp.keys() <= _CR_COMP_ALL):
+            return False
+        if 'baseline_path' in cp and not _ne_str(cp['baseline_path']):
             return False
         if not (
             _ne_str(cp['view'])
@@ -276,7 +324,9 @@ def fast_validate_check_result_path(data) -> bool:
     if type(chgs) is not list:
         return False
     for ch in chgs:
-        if type(ch) is not dict or ch.keys() != _CR_CHG_KEYS:
+        if type(ch) is not dict or not (_CR_CHG_REQ <= ch.keys() <= _CR_CHG_ALL):
+            return False
+        if 'baseline_path' in ch and not _ne_str(ch['baseline_path']):
             return False
         if not (
             _ne_str(ch['view'])
@@ -303,7 +353,9 @@ def fast_validate_check_result_path(data) -> bool:
         if type(pcomps) is not list:
             return False
         for pc in pcomps:
-            if type(pc) is not dict or pc.keys() != _CR_PCOMP_KEYS:
+            if type(pc) is not dict or not (_CR_PCOMP_REQ <= pc.keys() <= _CR_PCOMP_ALL):
+                return False
+            if 'baseline_path' in pc and not _ne_str(pc['baseline_path']):
                 return False
             pv = pc['view']
             if (
@@ -346,6 +398,14 @@ def fast_validate_check_result_path(data) -> bool:
                 return False
         if 'skipped_views' in tl and not _list_of_ne_str(tl['skipped_views']):
             return False
+        if 'view_pairing_digest' in tl and not _opt_str(tl['view_pairing_digest']):
+            return False
+        if 'plugin_params_digest' in tl and not _opt_str(tl['plugin_params_digest']):
+            return False
+        if 'corner_acceptance_digest' in tl and not _opt_str(tl['corner_acceptance_digest']):
+            return False
+        if 'pvt_rc_rules_digest' in tl and not _opt_str(tl['pvt_rc_rules_digest']):
+            return False
         if 'liberty_filter' in tl:
             lf = tl['liberty_filter']
             if type(lf) is not dict or not (_CR_LF_REQ <= lf.keys() <= _CR_LF_ALL):
@@ -368,6 +428,18 @@ def fast_validate_check_result_path(data) -> bool:
             if 'fallback' in lf and lf['fallback'] not in _CR_LF_FB:
                 return False
             if 'fallback_used' in lf and type(lf['fallback_used']) is not bool:
+                return False
+            if 'lef_context_covered' in lf and not _nn_int(lf['lef_context_covered']):
+                return False
+            if 'lef_context_total' in lf and not _nn_int(lf['lef_context_total']):
+                return False
+
+    if 'identity_summary' in data:
+        ids = data['identity_summary']
+        if type(ids) is not dict or not (ids.keys() <= _CR_ID_SUM_KEYS):
+            return False
+        for v in ids.values():
+            if not _nn_int(v):
                 return False
 
     if 'report_context' in data:

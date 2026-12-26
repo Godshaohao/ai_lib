@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}双版本对象对比 · {{ library }}{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <div class="muted" style="font-size:12px;margin-bottom:3px"><a href="/path/library?vendor={{ vendor }}&library={{ library }}">{{ vendor }} / {{ library }}</a> / 双版本对象对比</div>
+    <h1 class="page-title">{{ cmp.view }} 对象对比</h1>
+    <div class="page-sub">新增 {{ cmp.summary.added }} · 变化 {{ cmp.summary.changed }} · 移除 {{ cmp.summary.removed }} · 未变化 {{ cmp.summary.unchanged }}</div>
+  </div>
+  <div class="actions">
+    <a class="btn btn-sm" href="/path/library?vendor={{ vendor }}&library={{ library }}">返回库决策页</a>
+  </div>
+</div>
+
+<div class="card" data-qor-panel>
+  <div class="card-head">
+    <h2>对象级差异明细（{{ cmp.diffs|length }} 项）</h2>
+    <span class="qt-count" data-qt-count></span>
+  </div>
+  <div class="card-body">
+    {% if cmp.diffs %}
+    <div class="filter-bar">
+      <div class="filter-group">
+        <div class="seg" data-qt-chip-group="status">
+          <button type="button" class="active" data-val="all">全部</button>
+          <button type="button" data-val="REMOVED">移除</button>
+          <button type="button" data-val="CHANGED">变化</button>
+          <button type="button" data-val="ADDED">新增</button>
+        </div>
+      </div>
+      <div class="filter-group">
+        <input class="input" style="min-width:240px" data-qt-search placeholder="搜索对象名或差异内容…">
+        <button type="button" class="btn btn-xs" data-qt-reset hidden>重置</button>
+      </div>
+    </div>
+    <div class="table-frame">
+      <table>
+        <thead><tr><th data-sort="text">对象名</th><th data-sort="severity">变化</th><th data-sort="text">旧版摘要</th><th data-sort="text">新版摘要</th></tr></thead>
+        <tbody>
+          {% for d in cmp.diffs %}
+          <tr data-status="{{ d.status }}">
+            <td class="mono"><strong>{{ d.name }}</strong></td>
+            <td data-sort-val="{{ d.status }}"><span class="badge {{ 'b-FAIL' if d.status == 'REMOVED' else ('b-SCOPE_PASS' if d.status == 'CHANGED' else 'b-PASS') }}">{{ d.status }}</span></td>
+            <td class="mono muted">{{ d.old|tojson }}</td>
+            <td class="mono">{{ d.new|tojson }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="empty">两个版本的结构化对象完全一致。</div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

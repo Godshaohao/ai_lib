@@ -1,0 +1,161 @@
+<!-- 单库配置抽屉（双模式：检查策略 | 库属性与分轨，Effective-First 结构化表单，纯 /api/v1/config 驱动） -->
+<dialog id="lib-config-drawer" class="org-drawer lib-cfg-drawer lib-cfg-drawer-wide" aria-labelledby="lib-cfg-title"
+       data-vendor="{{ vendor }}" data-library="{{ library }}" data-csrf="{{ csrf }}"
+       data-global-policy-url="{{ url_for('overview', view='config', cfg_tab='policy') }}">
+  <div class="org-drawer-head">
+    <div>
+      <div class="org-drawer-eyebrow">单库配置 · <span translate="no">{{ vendor }}/{{ library }}</span></div>
+      <h3 id="lib-cfg-title">检查策略</h3>
+    </div>
+    <div class="toolbar-group">
+      <div class="seg seg-compact" id="lib-cfg-tab-seg" role="tablist" aria-label="单库配置分区">
+        <button type="button" class="active" data-lcfg-tab="policy" role="tab" aria-selected="true" onclick="switchLibraryConfigTab('policy')">检查策略</button>
+        <button type="button" data-lcfg-tab="identity" role="tab" aria-selected="false" onclick="switchLibraryConfigTab('identity')">库属性与分轨</button>
+      </div>
+      <button type="button" class="ghost btn-xs" onclick="closeLibraryConfigDrawer()" aria-label="关闭抽屉" autofocus>✕</button>
+    </div>
+  </div>
+  <div class="org-drawer-body" id="lib-cfg-body">
+    <p class="muted text-xs">正在加载单库配置…</p>
+  </div>
+  <div class="lib-cfg-footer" id="lib-cfg-footer">
+    <div id="lib-cfg-status" class="text-xs muted" aria-live="polite"></div>
+    <div class="toolbar-group">
+      <button type="button" class="secondary btn-sm" onclick="closeLibraryConfigDrawer()">关闭</button>
+      <button type="button" class="btn-sm" id="lib-cfg-save-btn" onclick="saveLibraryConfigDrawer()">保存当前更改</button>
+    </div>
+  </div>
+</dialog>
+
+{% if script_export_ctx and revision %}
+<script type="application/json" id="script-export-data">{{ {
+  'vendor': vendor,
+  'library': library,
+  'business_ip': business_ip or '',
+  'revision': revision,
+  'export_url': url_for('api_script_export'),
+  'files_url': url_for('api_script_files'),
+  'templates': script_export_ctx.templates,
+  'db_count': script_export_ctx.db_count,
+  'lef_count': script_export_ctx.lef_count,
+  'lib_count': script_export_ctx.lib_count
+}|tojson }}</script>
+<dialog id="script-export-modal" class="org-drawer script-export-modal" aria-labelledby="script-export-title">
+  <div class="org-drawer-head">
+    <div>
+      <div class="org-drawer-eyebrow">EDA 检查脚本导出 · <span translate="no">{{ library }}{% if business_ip %} / {{ business_ip }}{% endif %} · {{ revision }}</span></div>
+      <h3 id="script-export-title">选择 .db / .lef 生成 .csh 脚本</h3>
+    </div>
+    <button type="button" class="ghost btn-xs" onclick="closeScriptExportModal()" aria-label="关闭弹窗" autofocus>✕</button>
+  </div>
+  <div class="org-drawer-body" id="script-export-body">
+    <div class="form-grid-2 mb-sm">
+      <div class="field">
+        <label for="se-template">脚本模板</label>
+        <select id="se-template" class="ctrl-sm" onchange="onScriptTemplateChange()">
+          {% for t in script_export_ctx.templates %}
+          <option value="{{ t.name }}" data-req="{{ t.required_views|join(',') }}">{{ t.label }}</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="field">
+        <label for="se-output-dir">输出目录（可选，留空用默认路径）</label>
+        <input id="se-output-dir" type="text" class="ctrl-sm mono" placeholder="./run_pt_check_…" autocomplete="off" spellcheck="false">
+      </div>
+    </div>
+
+    <div class="script-file-grid">
+      <div class="script-file-col" id="se-col-db">
+        <div class="script-file-col-head">
+          <strong>.db 时序库（<span id="se-db-count" class="num">{{ script_export_ctx.db_count }}</span>）</strong>
+          <div class="toolbar-group">
+            <button type="button" class="ghost btn-xs" onclick="toggleScriptFileGroup('db', true)">全选</button>
+            <button type="button" class="ghost btn-xs" onclick="toggleScriptFileGroup('db', false)">清空</button>
+          </div>
+        </div>
+        <div class="script-quick-bar">
+          <div class="seg seg-compact" role="group" aria-label="按勾选状态筛选 .db">
+            <button type="button" class="active" aria-pressed="true" onclick="setScriptSelMode('db','all',this)">全部</button>
+            <button type="button" aria-pressed="false" onclick="setScriptSelMode('db','checked',this)">已勾选</button>
+            <button type="button" aria-pressed="false" onclick="setScriptSelMode('db','unchecked',this)">未勾选</button>
+          </div>
+          <div class="filter-chip-group" role="group" aria-label="快捷筛选 Corner">
+            <button type="button" class="filter-chip" aria-pressed="false" data-corner="ss" onclick="toggleScriptCorner('db','ss',this)" translate="no">ss</button>
+            <button type="button" class="filter-chip" aria-pressed="false" data-corner="tt" onclick="toggleScriptCorner('db','tt',this)" translate="no">tt</button>
+            <button type="button" class="filter-chip" aria-pressed="false" data-corner="ff" onclick="toggleScriptCorner('db','ff',this)" translate="no">ff</button>
+          </div>
+        </div>
+        <input type="search" id="se-q-db" class="ctrl-sm mb-xs" placeholder="筛选 .db 或 Corner…" oninput="applyScriptFileFilter('db')" autocomplete="off">
+        <div class="script-file-list" id="se-list-db">
+          <p class="muted text-xs">{% if script_export_ctx.db_count %}打开弹窗时按需加载 {{ script_export_ctx.db_count }} 个 .db 文件…{% else %}当前有效版无 .db 文件（若用 PT 检查，可在下方勾选 .lib 或补充 .db 交付）。{% endif %}</p>
+        </div>
+      </div>
+
+      <div class="script-file-col" id="se-col-lef">
+        <div class="script-file-col-head">
+          <strong>.lef 物理库（<span id="se-lef-count" class="num">{{ script_export_ctx.lef_count }}</span>）</strong>
+          <div class="toolbar-group">
+            <button type="button" class="ghost btn-xs" onclick="toggleScriptFileGroup('lef', true)">全选</button>
+            <button type="button" class="ghost btn-xs" onclick="toggleScriptFileGroup('lef', false)">清空</button>
+          </div>
+        </div>
+        <div class="script-quick-bar">
+          <div class="seg seg-compact" role="group" aria-label="按勾选状态筛选 .lef">
+            <button type="button" class="active" aria-pressed="true" onclick="setScriptSelMode('lef','all',this)">全部</button>
+            <button type="button" aria-pressed="false" onclick="setScriptSelMode('lef','checked',this)">已勾选</button>
+            <button type="button" aria-pressed="false" onclick="setScriptSelMode('lef','unchecked',this)">未勾选</button>
+          </div>
+        </div>
+        <input type="search" id="se-q-lef" class="ctrl-sm mb-xs" placeholder="筛选 .lef 路径…" oninput="applyScriptFileFilter('lef')" autocomplete="off">
+        <div class="script-file-list" id="se-list-lef">
+          <p class="muted text-xs">{% if script_export_ctx.lef_count %}打开弹窗时按需加载 {{ script_export_ctx.lef_count }} 个 .lef 文件…{% else %}当前有效版无 .lef 文件。{% endif %}</p>
+        </div>
+      </div>
+    </div>
+
+    {% if script_export_ctx.lib_count %}
+    <details class="mt-sm" id="se-lib-details" {% if not script_export_ctx.db_count %}open{% endif %}>
+      <summary class="text-xs"><strong>.lib 源文件（<span id="se-lib-count" class="num">{{ script_export_ctx.lib_count }}</span>）</strong> <span class="muted">— 选填，用于脚本内 .lib 注释/参考路径</span></summary>
+      <div class="mt-xs">
+        <div class="script-quick-bar">
+          <div class="seg seg-compact" role="group" aria-label="按勾选状态筛选 .lib">
+            <button type="button" class="active" aria-pressed="true" onclick="setScriptSelMode('lib','all',this)">全部</button>
+            <button type="button" aria-pressed="false" onclick="setScriptSelMode('lib','checked',this)">已勾选</button>
+            <button type="button" aria-pressed="false" onclick="setScriptSelMode('lib','unchecked',this)">未勾选</button>
+          </div>
+          <div class="filter-chip-group" role="group" aria-label="快捷筛选 Corner">
+            <button type="button" class="filter-chip" aria-pressed="false" data-corner="ss" onclick="toggleScriptCorner('lib','ss',this)" translate="no">ss</button>
+            <button type="button" class="filter-chip" aria-pressed="false" data-corner="tt" onclick="toggleScriptCorner('lib','tt',this)" translate="no">tt</button>
+            <button type="button" class="filter-chip" aria-pressed="false" data-corner="ff" onclick="toggleScriptCorner('lib','ff',this)" translate="no">ff</button>
+          </div>
+        </div>
+        <div class="toolbar-group mb-xs">
+          <input type="search" id="se-q-lib" class="ctrl-sm" style="flex:1" placeholder="筛选 .lib 或 Corner…" oninput="applyScriptFileFilter('lib')" autocomplete="off">
+          <button type="button" class="ghost btn-xs" onclick="toggleScriptFileGroup('lib', true)">全选</button>
+          <button type="button" class="ghost btn-xs" onclick="toggleScriptFileGroup('lib', false)">清空</button>
+        </div>
+        <div class="script-file-list script-file-list-sm" id="se-list-lib">
+          <p class="muted text-xs">打开弹窗时按需加载 {{ script_export_ctx.lib_count }} 个 .lib 文件…</p>
+        </div>
+      </div>
+    </details>
+    {% endif %}
+
+    <div id="se-warnings" class="notice warn mt-sm" hidden></div>
+    <div id="se-preview-wrap" class="mt-sm" hidden>
+      <div class="scope-subhead">
+        <strong class="text-xs">生成脚本预览</strong>
+        <button type="button" class="ghost btn-xs" onclick="copyScriptPreview(this)">复制内容</button>
+      </div>
+      <pre id="se-preview-code" class="script-preview-box mono text-xs"></pre>
+    </div>
+  </div>
+  <div class="lib-cfg-footer">
+    <div id="se-status" class="text-xs muted" aria-live="polite">将直接按当前勾选的有效版成员路径生成 .csh</div>
+    <div class="toolbar-group">
+      <button type="button" class="secondary btn-sm" onclick="previewEdaScript()">预览脚本</button>
+      <button type="button" class="btn-sm" onclick="downloadEdaScript()">下载 .csh 脚本</button>
+    </div>
+  </div>
+</dialog>
+{% endif %}

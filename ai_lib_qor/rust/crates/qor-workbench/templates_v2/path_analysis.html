@@ -1,0 +1,42 @@
+{% extends "path_base.html" %}
+{% from "check_rules.html" import rule_results %}
+{% block title %}{% if mode=='check' %}检查报告 · {{ data.source_version or data.report.revision }}{% elif mode=='formal_check' %}Formal (NL) 检查 · {{ data.nl_version }}{% elif mode=='overall' %}多版本质量汇总 · {{ library }}{% elif mode=='facts' %}解析明细 · {{ data.view }}{% else %}双版本对比 · {{ data.view }}{% endif %}{% endblock %}
+{% set report_ip = business_ip|default(none) %}
+{% set scope_report = data.report if mode in ('check', 'formal_check') else origin_report|default({}) %}
+{% set report_ip_type = (data.ip_type if mode in ('check', 'formal_check', 'overall') and data.ip_type else scope_report.get('ip_type')) %}
+{% set return_revision = scope_report.get('revision') %}
+{% set return_baseline = (scope_report.get('baseline') or '__none__') if return_revision else none %}
+{% set return_tab = 'formal' if (mode == 'formal_check' or (check_name and check_name.startswith('formal_check_'))) else ('checks-overall' if mode == 'overall' else ('checks' if return_revision else none)) %}
+{% set report_return_url = url_for('library_page',vendor=vendor,library=library,ip=report_ip,revision=return_revision,baseline=return_baseline,_anchor=return_tab) %}
+{% block breadcrumbs %}
+  {% if mode == 'formal_check' %}
+  <a href="{{ url_for('formal_portal_page', nl_version=data.nl_version) }}">正式库 (NL) 门户</a>
+  <span class="crumb-sep" aria-hidden="true">/</span>
+  <a href="{{ url_for('formal_library_page', vendor=vendor, library=library, nl_version=data.nl_version, snapshot=data.snapshot_id) }}" translate="no">{{ vendor }} · {{ library }}</a>
+  <span class="crumb-sep" aria-hidden="true">/</span>
+  <span class="crumb-curr"><span translate="no">{{ data.nl_version }}</span> Formal (NL) 检查</span>
+  {% else %}
+  <a href="{{ url_for('overview') }}">工作台总览</a>
+  <span class="crumb-sep" aria-hidden="true">/</span>
+  <a href="{{ report_return_url }}" translate="no">{{ vendor }} · {{ library }}{% if report_ip %} / {{ report_ip }}{% endif %}</a>
+  {% if check_name and mode not in ('check', 'formal_check', 'overall') %}
+  <span class="crumb-sep" aria-hidden="true">/</span>
+  <a href="{{ url_for('formal_check_view_page',vendor=vendor,library=library,name=check_name,_anchor='formal-check-rules') if check_name.startswith('formal_check_') else url_for('check_view_page',vendor=vendor,library=library,name=check_name,_anchor='check-rules') }}">{{ 'Formal (NL) 检查' if check_name.startswith('formal_check_') else '检查报告' }}</a>
+  {% endif %}
+  <span class="crumb-sep" aria-hidden="true">/</span>
+  <span class="crumb-curr">{% if mode=='check' %}<span translate="no">{{ data.source_version or data.report.revision }}</span> 检查报告{% elif mode=='overall' %}多版本质量汇总{% elif mode=='facts' %}解析明细{% else %}双版本差异{% endif %}</span>
+  {% endif %}
+{% endblock %}
+{% block content %}
+{% if mode == 'check' %}
+  {% include "analysis_modes/check.html" %}
+{% elif mode == 'formal_check' %}
+  {% include "analysis_modes/formal_check.html" %}
+{% elif mode == 'overall' %}
+  {% include "analysis_modes/overall.html" %}
+{% elif mode == 'facts' %}
+  {% include "analysis_modes/facts.html" %}
+{% else %}
+  {% include "analysis_modes/compare.html" %}
+{% endif %}
+{% endblock %}

@@ -1,0 +1,295 @@
+{% import "json_inventory_controls.html" as json_controls %}
+<!-- TAB 5: 版本签核与维护（精简 1 行签核证据条 + 人工签核留痕；低频维护合组折叠） -->
+<div id="tab-ops" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-ops" hidden>
+  {% if index.revisions %}
+  <section class="card" aria-label="版本签核管理">
+    <div class="card-head">
+      <div>
+        <h2>版本签核{% if business_ip %} · <span translate="no">{{ business_ip }}</span>{% endif %}</h2>
+        <p>检查通过不自动变更签核版本；人工签核后生效并写入审计记录。</p>
+      </div>
+      {% if acceptance and acceptance.accepted_revision %}
+        <span class="tag tag-new"><span class="dot" aria-hidden="true"></span>已签核 {{ acceptance.accepted_revision }}</span>
+      {% else %}
+        <span class="tag tag-partial"><span class="dot" aria-hidden="true"></span>待签核</span>
+      {% endif %}
+    </div>
+
+    <!-- 紧凑 1 行 4 项正交证据核对条（严格保留状态分离：版本 / 质量结论 / Formal 对齐 / 未纳入新交付） -->
+    <div class="accept-evidence-strip" aria-label="签核前只读证据核对">
+      <div class="accept-ev-item">
+        <span class="accept-ev-k">最新有效版</span>
+        <strong class="mono" translate="no">{{ acceptance.latest_revision or revision or '—' }}</strong>
+        {% if acceptance and acceptance.is_latest_accepted %}
+          <span class="state-ok-quiet"><span class="dot" aria-hidden="true"></span>已签核</span>
+        {% else %}
+          <span class="state-skip-quiet"><span class="dot" aria-hidden="true"></span>待签核</span>
+        {% endif %}
+      </div>
+      <div class="accept-ev-item">
+        <span class="accept-ev-k">质量结论</span>
+        {% if matched_check %}
+          <span class="tag {{ matched_check.quality_cls }} tag-sm"><span class="dot" aria-hidden="true"></span>{{ matched_check.quality_text|web_quality_label }}</span>
+          <a class="cell-link-muted" href="{{ url_for('check_view_page',vendor=vendor,library=library,name=matched_check.check_name) }}">报告</a>
+        {% else %}
+          <span class="state-skip-quiet"><span class="dot" aria-hidden="true"></span>尚未检查</span>
+          <button type="button" class="ghost btn-xs" onclick="switchLibTab('checks')">去检查</button>
+        {% endif %}
+      </div>
+      <div class="accept-ev-item">
+        <span class="accept-ev-k">Formal (NL) 对齐</span>
+        {% if formal_health and formal_health.alignment and formal_health.alignment.status not in ('NO_FORMAL', 'NO_EFFECTIVE') %}
+          {% if formal_health.alignment.status == 'ALIGNED' %}
+            <span class="state-ok-quiet"><span class="dot" aria-hidden="true"></span>已对齐</span>
+          {% else %}
+            <span class="tag {{ formal_health.alignment.status_cls }} tag-sm">{{ formal_health.alignment.status_text }}</span>
+          {% endif %}
+          <button type="button" class="ghost btn-xs" onclick="switchLibTab('formal')">明细</button>
+        {% else %}
+          <span class="state-quiet">无对照</span>
+        {% endif %}
+      </div>
+      <div class="accept-ev-item">
+        <span class="accept-ev-k">未纳入当前版文件</span>
+        {% if unadopted_new_files and unadopted_new_files.count > 0 %}
+          <span class="tag tag-partial tag-sm num">{{ unadopted_new_files.count }} 个未纳入</span>
+          <a class="cell-link-muted" href="{{ url_for('index_page',vendor=vendor,library=library,ip=business_ip,revision=revision,adoption='unadopted') }}">查看</a>
+        {% else %}
+          <span class="state-ok-quiet"><span class="dot" aria-hidden="true"></span>无</span>
+        {% endif %}
+      </div>
+    </div>
+
+    <div class="card-body">
+      <form method="post" action="{{ url_for('acceptance_action') }}" class="form-row-end" data-confirm-action="acceptance" data-confirm-title="确认回退签核版本" data-confirm-label="确认回退">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="vendor" value="{{ vendor }}">
+        <input type="hidden" name="library" value="{{ library }}">
+        {% if business_ip %}<input type="hidden" name="ip" value="{{ business_ip }}">{% endif %}
+        <div class="field min-w-140">
+          <label for="acc-action">操作类型</label>
+          <select id="acc-action" name="action">
+            <option value="accept">确认签核</option>
+            <option value="rollback">签核回退</option>
+          </select>
+        </div>
+        <div class="field min-w-140">
+          <label for="acc-revision">目标合成有效版本</label>
+          <select id="acc-revision" name="revision">
+            {% for rev in index.revisions|reverse %}
+            <option value="{{ rev }}" {% if rev==revision %}selected{% endif %}>{{ rev }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="field flex-1">
+          <label for="acc-reason">签核 / 回退原因（必填，写入审计记录）</label>
+          <input id="acc-reason" type="text" name="reason" required autocomplete="off" placeholder="例如：已复核 rev_0002 LEF/LIB 差异，确认签核用于生产…">
+        </div>
+        <button type="submit" class="btn-sm">提交签核变更</button>
+      </form>
+
+      {% if acceptance and acceptance.history %}
+      <div class="table-wrap mt-md">
+        <table class="table-dense">
+          <thead>
+            <tr>
+              <th scope="col" class="w-150">时间</th>
+              <th scope="col" class="w-80">动作</th>
+              <th scope="col" class="w-100">目标版本</th>
+              <th scope="col" class="w-100">原签核版</th>
+              <th scope="col" class="w-100">操作者</th>
+              <th scope="col">原因</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for ev in acceptance.history[:10] %}
+            <tr>
+              <td class="mono num nowrap muted js-local-ts" data-utc-iso="{{ ev.acted_at }}" data-fmt="short" title="UTC: {{ ev.acted_at }}" translate="no">{{ ev.acted_at[5:16].replace('T',' ') }}</td>
+              <td><span class="tag {{ 'tag-new' if ev.action=='ACCEPT' else 'tag-partial' }} tag-sm">{{ ev.action|acceptance_action_label }}</span></td>
+              <td class="mono" translate="no"><strong>{{ ev.revision }}</strong></td>
+              <td class="mono muted" translate="no">{{ ev.previous_accepted or '无' }}</td>
+              <td>{{ ev.actor|actor_label }}</td>
+              <td>{{ ev.reason }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endif %}
+    </div>
+  </section>
+  {% endif %}
+
+  <!-- 低频维护、存储边界与归档文件合组折叠，保持签核工作区干净专注 -->
+  <details class="ops-maint-group" aria-label="本库维护、存储边界与数据归档文件">
+    <summary>
+      <span>本库维护、存储边界与数据归档文件{% if library_storage %} · 合计 <span class="mono num" translate="no">{{ library_storage.total }}</span>{% endif %}{% if library_json_inventory %} · {{ library_json_inventory.counts.total }} 个归档文件{% endif %}</span>
+      <svg class="ico ico-sm chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+    </summary>
+    <div class="ops-maint-inner">
+  <details class="card panel" aria-label="本库维护与审计导出">
+    <summary>
+      <span>本库维护、历史版本恢复与审计导出</span>
+      <svg class="ico ico-sm chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+    </summary>
+    <div class="card-body ops-grid panel-divider">
+      <div class="layer-box">
+        <div>
+          <div class="layer-step"><span class="layer-num">版本</span>合成有效版本</div>
+          <div class="layer-title">更新本库合成有效版本</div>
+          <div class="layer-meta">基于已归档的 RAW 交付与 Formal (NL) 快照初始化或演进新版本。</div>
+        </div>
+        <form class="inline-form" method="post" action="{{ url_for('refresh_layer') }}">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="vendor" value="{{ vendor }}"><input type="hidden" name="library" value="{{ library }}">{% if business_ip %}<input type="hidden" name="ip" value="{{ business_ip }}">{% endif %}<input type="hidden" name="layer" value="l2">
+          <button type="submit" class="secondary btn-sm">更新合成有效版本</button>
+        </form>
+      </div>
+
+      <div class="layer-box">
+        <div>
+          <div class="layer-step"><span class="layer-num">索引</span>文件索引</div>
+          <div class="layer-title">更新本库文件索引</div>
+          <div class="layer-meta">校验索引一致性，仅在来源变更时重建。</div>
+        </div>
+        <form class="inline-form" method="post" action="{{ url_for('refresh_layer') }}">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="vendor" value="{{ vendor }}"><input type="hidden" name="library" value="{{ library }}">{% if business_ip %}<input type="hidden" name="ip" value="{{ business_ip }}">{% endif %}<input type="hidden" name="layer" value="l3">
+          <button type="submit" class="secondary btn-sm">更新文件索引</button>
+        </form>
+      </div>
+
+      {% if revision %}
+      <div class="layer-box">
+        <div>
+          <div class="layer-step"><span class="layer-num">恢复</span>版本恢复</div>
+          <div class="layer-title">恢复历史合成有效版本</div>
+          <div class="layer-meta">以最新合成有效版本为父版本，复制 <span translate="no">{{ revision }}</span> 文件清单发布新有效版。</div>
+        </div>
+        <form class="inline-form" method="post" action="{{ url_for('effective_preview') }}">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="vendor" value="{{ vendor }}"><input type="hidden" name="library" value="{{ library }}">{% if business_ip %}<input type="hidden" name="ip" value="{{ business_ip }}">{% endif %}<input type="hidden" name="action" value="restore"><input type="hidden" name="revision" value="{{ revision }}">
+          <button type="submit" class="secondary btn-sm">恢复为新有效版（预览）</button>
+        </form>
+      </div>
+      {% endif %}
+
+      {% if audit_available %}
+      <div class="layer-box">
+        <div>
+          <div class="layer-step"><span class="layer-num">审计</span>审计日志</div>
+          <div class="layer-title">合成有效版本操作记录</div>
+          <div class="layer-meta">导出本{% if business_ip %}业务 IP{% else %}库{% endif %}全部自动与人工发布记录 (TSV)。</div>
+        </div>
+        <div>
+          <a class="btn secondary btn-sm" href="{{ url_for('artifact',vendor=vendor,library=library,name=audit_filename) }}">导出审计 TSV</a>
+        </div>
+      </div>
+      {% endif %}
+    </div>
+  </details>
+
+  {% if library_storage %}
+  <details class="card panel" aria-label="存储与目录职责边界">
+    <summary>
+      <span>存储与目录职责边界 · 本库合计 <strong class="num" translate="no">{{ library_storage.total }}</strong>（权威 {{ library_storage.auth }} · 缓存 {{ library_storage.cache }}）</span>
+      <svg class="ico ico-sm chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+    </summary>
+    <div class="card-body ops-grid panel-divider">
+      <div class="layer-box">
+        <div>
+          <div class="layer-step"><span class="layer-num">权威</span>不可变历史（请勿手动删除）</div>
+          <div class="layer-title">含 <code>log/</code> 中的检查报告与审计日志</div>
+          <div class="layer-meta">
+            <code>deliveries/</code>、<code>formal/</code>、<code>effective/</code>、<code>ip_partition.json</code> 以及 <code>log/</code> 下的
+            <code>check_*.json</code> / <code>overall_*.json</code>（{{ library_storage.check_json_count }} 份，{{ library_storage.check_json }}）、
+            <code>runs.jsonl</code> 与 <code>*.tsv</code> 审计记录（{{ library_storage.audit_count }} 份，{{ library_storage.audit }}）均属权威记录，<strong>切勿整目录清理 <code>log/</code></strong>。
+          </div>
+        </div>
+      </div>
+      <div class="layer-box">
+        <div>
+          <div class="layer-step"><span class="layer-num layer-num-muted">缓存</span>可重建派生缓存（按需清理）</div>
+          <div class="layer-title">仅清理 Excel 渲染缓存与冗余解析缓存</div>
+          <div class="layer-meta">
+            Excel 缓存（{{ library_storage.excel_count }} 份，{{ library_storage.excel }}）、文件解析缓存（{{ library_storage.facts_count }} 份，{{ library_storage.facts }}）及 <code>file_index.json</code>（{{ library_storage.file_index }}）均可按需重建。清理请先运行只读演练命令（确认后加 <code>--apply</code>）：
+            <div class="cmd-code-wrap">
+              <pre class="cmd-code-pre" translate="no">{{ library_storage.clean_cmd }}</pre>
+              <button type="button" class="ghost btn-xs" onclick="copyPath(this,{{ library_storage.clean_cmd|tojson|forceescape }})">复制</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </details>
+  {% endif %}
+
+  {% if library_json_inventory %}
+  {% set json_scope = dict(vendor=vendor, library=library, ip=business_ip or '', revision=revision or '', baseline=request.args.get('baseline', '')) %}
+  <details class="card panel" aria-label="本库数据文件与更新时间">
+    <summary>
+      <span>本库数据文件（JSON）与更新时间（共 <strong class="num">{{ library_json_inventory.counts.total }}</strong> 项）</span>
+      <svg class="ico ico-sm chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+    </summary>
+    <div class="panel-divider">
+      <div class="toolbar toolbar-compact">
+        <div class="json-summary-pills">
+          {% set _ljq = library_json_inventory.query %}
+          <a class="summary-pill-btn {{ 'active' if not _ljq.json_status and not _ljq.json_layer else '' }}" href="{{ url_for('library_page', _anchor='ops', json_layer='', json_status='', json_q=_ljq.json_q, json_sort=_ljq.json_sort, **json_scope) }}">共 <strong>{{ library_json_inventory.counts.total }}</strong> 项</a>
+          <a class="summary-pill-btn stat-ok {{ 'active' if _ljq.json_status == 'updated' else '' }}" href="{{ url_for('library_page', _anchor='ops', json_layer=_ljq.json_layer, json_status=('' if _ljq.json_status == 'updated' else 'updated'), json_q=_ljq.json_q, json_sort=_ljq.json_sort, **json_scope) }}">本轮更新 <strong>{{ library_json_inventory.counts.updated }}</strong></a>
+          <a class="summary-pill-btn stat-warn {{ 'active' if _ljq.json_status == 'issue' else '' }}" href="{{ url_for('library_page', _anchor='ops', json_layer=_ljq.json_layer, json_status=('' if _ljq.json_status == 'issue' else 'issue'), json_q=_ljq.json_q, json_sort=_ljq.json_sort, **json_scope) }}">待刷新 / 未生成 <strong>{{ library_json_inventory.counts.issue }}</strong></a>
+        </div>
+      </div>
+      {{ json_controls.filters(library_json_inventory, 'library_page', 'ops', json_scope) }}
+      {% if library_json_inventory.rows %}
+      <div class="table-wrap scroll-box-md">
+        <table id="lib-json-table" class="table-dense" aria-label="本库 JSON 数据产物明细">
+          <thead>
+            <tr>
+              <th scope="col" class="w-96">层级</th>
+              <th scope="col">JSON 数据文件与类别</th>
+              <th scope="col" class="w-200">同步状态</th>
+              <th scope="col" class="w-150">更新时间</th>
+              <th scope="col" class="w-130 align-right">大小与操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for item in library_json_inventory.rows %}
+            <tr class="{{ 'row-missing' if not item.exists else '' }}">
+              <td class="nowrap"><span class="chip {{ 'chip-accent' if item.layer == 'L3' else '' }}" translate="no">{{ item.layer_label }}</span></td>
+              <td>
+                <div class="inline-cell-row">
+                  <span class="json-file-cat">{{ item.category }}</span>
+                  {% if item.pointer_badge %}<span class="tag tag-accent tag-sm">{{ item.pointer_badge }}</span>{% endif %}
+                  <span class="mono text-xs muted json-file-name" title="{{ item.rel_path }}" translate="no">{{ item.filename }}</span>
+                  <button type="button" class="copy-icon-btn" aria-label="复制文件路径 {{ item.rel_path }}" title="复制相对路径" onclick="copyPath(this,'{{ item.rel_path }}')">
+                    <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+                  </button>
+                </div>
+              </td>
+              <td class="nowrap" title="{{ item.status_note }}">
+                <span class="tag {{ item.tag_cls }} tag-sm"><span class="dot" aria-hidden="true"></span>{{ item.status_label }}</span>
+              </td>
+              <td class="mono num text-xs nowrap muted" translate="no">
+                {% if item.exists %}<span class="js-local-ts" data-utc-iso="{{ item.updated_at }}" data-fmt="short" title="UTC: {{ item.updated_at }}">{{ item.updated_at[5:16].replace('T',' ') }}</span>{% else %}<span>未生成</span>{% endif %}
+              </td>
+              <td class="align-right nowrap">
+                <span class="muted num text-xs mr-xs" translate="no">{{ item.size_text }}</span>
+                {% if item.action_kind == 'download_index' and item.exists %}
+                  <a class="cell-link-muted" href="{{ url_for('artifact',vendor=vendor,library=library,name='file_index.json') }}">下载</a>
+                {% elif item.action_kind == 'index' %}
+                  <a class="cell-link-muted" href="{{ url_for('index_page',vendor=vendor,library=library) }}">对照</a>
+                {% endif %}
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <div class="empty-state"><p class="empty-state-title">没有符合当前条件的 JSON 项</p></div>
+      {% endif %}
+      {{ json_controls.pagination(library_json_inventory, 'library_page', 'ops', json_scope) }}
+    </div>
+  </details>
+  {% endif %}
+    </div>
+  </details>
+</div>

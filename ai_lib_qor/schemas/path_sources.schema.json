@@ -19,7 +19,8 @@
           "items": {"type": "string", "minLength": 1}
         },
         "max_selected": {"type": ["integer", "null"], "minimum": 0},
-        "fallback": {"type": ["string", "null"], "enum": ["first_n", "skip", null]}
+        "fallback": {"type": ["string", "null"], "enum": ["first_n", "skip", null]},
+        "ensure_lef_context_coverage": {"type": ["boolean", "null"]}
       }
     },
     "check_plugins_policy": {
@@ -42,11 +43,80 @@
         "type": ["object", "null"]
       }
     },
+    "pvt_rc_custom_rules": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "vt_prefixes": {
+          "type": ["array", "null"],
+          "items": {"type": "string", "minLength": 1}
+        },
+        "enable_typical_rc": {
+          "type": ["boolean", "null"]
+        },
+        "process_aliases": {
+          "type": ["object", "null"],
+          "additionalProperties": {"type": "string", "minLength": 1}
+        },
+        "rc_base_aliases": {
+          "type": ["object", "null"],
+          "additionalProperties": {"type": "string", "minLength": 1}
+        },
+        "cc_axis_aliases": {
+          "type": ["object", "null"],
+          "additionalProperties": {"type": "string", "minLength": 1}
+        },
+        "rc_aliases": {
+          "type": ["object", "null"],
+          "additionalProperties": {"type": "string", "minLength": 1}
+        },
+        "rc_semantic_map": {
+          "type": ["object", "null"],
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "rc_base": {"type": ["string", "null"]},
+              "cc_axis": {"type": ["string", "null"]},
+              "temp_scaled": {"type": ["boolean", "null"]}
+            }
+          }
+        }
+      }
+    },
+    "accepted_finding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["check_id", "object_name"],
+      "properties": {
+        "check_id": {"type": "string", "minLength": 1},
+        "object_name": {"type": "string", "minLength": 1},
+        "category": {"type": "string"},
+        "reason": {"type": "string"},
+        "confirmed_by": {"type": "string"},
+        "confirmed_at": {"type": "string"}
+      }
+    },
+    "path_normalization": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "strip_prefixes": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1}
+        },
+        "strip_patterns": {
+          "type": "array",
+          "items": {"type": "string", "minLength": 1}
+        }
+      }
+    },
     "library_config": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
-        "ip_type": {"type": ["string", "null"]},
+        "ip_type": {"type": ["string", "null"], "minLength": 1},
         "ip_list": {
           "type": ["array", "null"],
           "items": {"type": "string", "minLength": 1}
@@ -60,6 +130,11 @@
           "items": {"type": "string", "minLength": 1},
           "uniqueItems": true
         },
+        "raw_ignore_patterns": {
+          "description": "Extra RAW file or subtree patterns for this library only, matched relative to each version directory.",
+          "type": "array",
+          "items": {"type": "string", "minLength": 1}
+        },
         "ignored_unadopted_files": {
           "type": "array",
           "items": {"type": "string", "minLength": 3},
@@ -69,10 +144,31 @@
           "type": ["array", "null"],
           "items": {"type": "string", "minLength": 1}
         },
+        "effective_init_policy": {
+          "description": "Effective initialization source policy: delivery_first (default, RAW deliveries first; Formal NL is reference only) or formal_seed (initialize from Formal NL subset when present).",
+          "type": ["string", "null"],
+          "enum": ["delivery_first", "formal_seed", null]
+        },
+        "effective_scope": {
+          "description": "Orthogonal L2 member scope policy: auto (default: formal_manifest when Formal NL exists else technical_only), formal_manifest (logical member list from Formal NL), technical_only (EDA technical files only), or all_files (entire RAW delivery).",
+          "type": ["string", "null"],
+          "enum": ["auto", "formal_manifest", "technical_only", "all_files", null]
+        },
+        "effective_exclude_patterns": {
+          "description": "Declarative L2-only exclusion glob patterns (matched against rel_path and canonical_path without mutating immutable L1).",
+          "type": ["array", "null"],
+          "items": {"type": "string", "minLength": 1}
+        },
         "initial_delivery_tail": {"type": ["integer", "null"], "minimum": 0},
         "liberty_parse_filter": {"$ref": "#/$defs/liberty_parse_filter"},
         "check_plugins": {"$ref": "#/$defs/check_plugins_policy"},
-        "check_plugin_params": {"$ref": "#/$defs/check_plugin_params_map"}
+        "check_plugin_params": {"$ref": "#/$defs/check_plugin_params_map"},
+        "pvt_rc_custom_rules": {"$ref": "#/$defs/pvt_rc_custom_rules"},
+        "path_normalization": {"$ref": "#/$defs/path_normalization"},
+        "accepted_findings": {
+          "type": ["array", "null"],
+          "items": {"$ref": "#/$defs/accepted_finding"}
+        }
       }
     }
   },
@@ -99,7 +195,23 @@
     "update_formal": {"type": "boolean"},
     "update_index": {"type": "boolean"},
     "auto_effective": {"type": "boolean"},
+    "trust_raw_stat_for_formal": {"type": "boolean"},
     "skip_parse_views": {
+      "type": ["array", "null"],
+      "items": {"type": "string", "minLength": 1}
+    },
+    "effective_init_policy": {
+      "description": "Global default effective initialization policy: delivery_first (default, RAW deliveries first; Formal NL is reference only) or formal_seed (initialize from Formal NL subset when present).",
+      "type": ["string", "null"],
+      "enum": ["delivery_first", "formal_seed", null]
+    },
+    "effective_scope": {
+      "description": "Global default L2 member scope policy: auto (default: formal_manifest when Formal NL exists else technical_only), formal_manifest, technical_only, or all_files.",
+      "type": ["string", "null"],
+      "enum": ["auto", "formal_manifest", "technical_only", "all_files", null]
+    },
+    "effective_exclude_patterns": {
+      "description": "Global declarative L2-only exclusion glob patterns (matched against rel_path and canonical_path without mutating immutable L1).",
       "type": ["array", "null"],
       "items": {"type": "string", "minLength": 1}
     },
@@ -119,8 +231,16 @@
       "type": "object",
       "additionalProperties": {"$ref": "#/$defs/check_plugin_params_map"}
     },
+    "pvt_rc_custom_rules": {"$ref": "#/$defs/pvt_rc_custom_rules"},
+    "path_normalization": {"$ref": "#/$defs/path_normalization"},
     "ignore_patterns": {
       "type": "array",
+      "items": {"type": "string", "minLength": 1}
+    },
+    "formal_excluded_paths": {
+      "description": "Exact paths relative to the Formal stage root, including IP/ where present. Listed directories and their contents are excluded.",
+      "type": "array",
+      "uniqueItems": true,
       "items": {"type": "string", "minLength": 1}
     },
     "view_extensions": {
@@ -144,8 +264,10 @@
         "max_workers": {"type": "integer", "minimum": 1, "maximum": 32},
         "index_page_size": {"type": "integer", "minimum": 10, "maximum": 500},
         "json_inventory_page_size": {"type": "integer", "minimum": 10, "maximum": 500},
+        "diff_command": {"type": ["string", "null"], "minLength": 1, "maxLength": 120},
         "catalog_sqlite": {"type": ["boolean", "null"]},
-        "catalog_db_path": {"type": ["string", "null"]}
+        "catalog_db_path": {"type": ["string", "null"]},
+        "subprocess_jobs": {"type": ["boolean", "null"]}
       }
     },
     "libraries": {

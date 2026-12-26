@@ -1,0 +1,24 @@
+[package]
+name = "qor-reporting"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Layer 5: Unified ReportViewModel, MiniJinja offline HTML & EDA script templates, and rust_xlsxwriter Excel workbooks."
+
+[dependencies]
+calamine.workspace = true
+minijinja.workspace = true
+once_cell.workspace = true
+qor-application.workspace = true
+qor-checks.workspace = true
+qor-facts.workspace = true
+qor-sources.workspace = true
+qor-versions.workspace = true
+regex.workspace = true
+rust_xlsxwriter.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

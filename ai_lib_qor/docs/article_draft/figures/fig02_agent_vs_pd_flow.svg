@@ -1,0 +1,139 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="520" viewBox="0 0 1200 520">
+
+  <defs>
+    <style>
+      text {
+        font-family: 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+      }
+      .card-title { font-size: 21px; font-weight: 700; fill: #182B3A; }
+      .lane-title-teal { font-size: 15px; font-weight: 700; fill: #0E6660; }
+      .lane-title-blue { font-size: 15px; font-weight: 700; fill: #28527F; }
+      .lane-title-amber { font-size: 15px; font-weight: 700; fill: #9A5B13; }
+      .lane-title-rose { font-size: 15px; font-weight: 700; fill: #9B3630; }
+      .lane-title-slate { font-size: 15px; font-weight: 700; fill: #33475B; }
+      .box-title { font-size: 15.5px; font-weight: 700; fill: #1A2D3D; }
+      .box-title-teal { font-size: 15.5px; font-weight: 700; fill: #0D5953; }
+      .box-title-blue { font-size: 15.5px; font-weight: 700; fill: #1F4773; }
+      .box-title-amber { font-size: 15.5px; font-weight: 700; fill: #8C4E0B; }
+      .box-title-rose { font-size: 15.5px; font-weight: 700; fill: #8E2C27; }
+      .box-sub { font-size: 12.5px; font-weight: 400; fill: #4E6375; }
+      .box-sub-dark { font-size: 12.5px; font-weight: 500; fill: #33485C; }
+      .badge-text { font-size: 12px; font-weight: 700; fill: #FFFFFF; }
+      .footnote { font-size: 12.5px; font-weight: 400; fill: #5A6F82; }
+      .small-label { font-size: 12px; font-weight: 600; fill: #4A6073; }
+      .arrow-label { font-size: 12px; font-weight: 600; fill: #0F6B66; }
+      .arrow-label-amber { font-size: 12px; font-weight: 600; fill: #9A5B13; }
+      .arrow-label-blue { font-size: 12px; font-weight: 600; fill: #2B598A; }
+    </style>
+    <marker id="arr-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#0F766E"/>
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#3B6EA5"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#B96E18"/>
+    </marker>
+    <marker id="arr-gray" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#7D93A5"/>
+    </marker>
+    <marker id="arr-rose" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#C4564F"/>
+    </marker>
+  </defs>
+
+  <!-- Outer Card -->
+  <rect x="6" y="6" width="1188" height="508" rx="18" ry="18" fill="#F3F7F9" stroke="#D5E1E8" stroke-width="1.5"/>
+
+  <text x="34" y="44" class="card-title">用熟悉的 PD Flow 理解 Agent：五要素映射与可控迭代闭环</text>
+  
+  <rect x="34.0" y="68" width="214" height="128" rx="12" fill="#FFFFFF" stroke="#CBD7E0" stroke-width="1.4"/>
+  <rect x="46.0" y="80" width="190" height="34" rx="8" fill="#EAF5F3" stroke="#0F766E" stroke-width="1.4"/>
+  <text x="141.0" y="102" text-anchor="middle" class="box-title-teal">Prompt</text>
+  <text x="141.0" y="131" text-anchor="middle" class="small-label" style="fill:#687E91;">≈ PD Flow 中的</text>
+  <text x="141.0" y="155" text-anchor="middle" class="box-title" style="font-size:15px;">工作指令</text>
+  <text x="141.0" y="179" text-anchor="middle" class="box-sub" style="font-size:12px;">角色、目标与输出规范</text>
+  <rect x="263.5" y="68" width="214" height="128" rx="12" fill="#FFFFFF" stroke="#CBD7E0" stroke-width="1.4"/>
+  <rect x="275.5" y="80" width="190" height="34" rx="8" fill="#EAF5F3" stroke="#0F766E" stroke-width="1.4"/>
+  <text x="370.5" y="102" text-anchor="middle" class="box-title-teal">Context</text>
+  <text x="370.5" y="131" text-anchor="middle" class="small-label" style="fill:#687E91;">≈ PD Flow 中的</text>
+  <text x="370.5" y="155" text-anchor="middle" class="box-title" style="font-size:15px;">本轮工程输入</text>
+  <text x="370.5" y="179" text-anchor="middle" class="box-sub" style="font-size:12px;">版本、规则、报告与证据</text>
+  <rect x="493.0" y="68" width="214" height="128" rx="12" fill="#FFFFFF" stroke="#CBD7E0" stroke-width="1.4"/>
+  <rect x="505.0" y="80" width="190" height="34" rx="8" fill="#EDF3FA" stroke="#3B6EA5" stroke-width="1.4"/>
+  <text x="600.0" y="102" text-anchor="middle" class="box-title-blue">Skill</text>
+  <text x="600.0" y="131" text-anchor="middle" class="small-label" style="fill:#687E91;">≈ PD Flow 中的</text>
+  <text x="600.0" y="155" text-anchor="middle" class="box-title" style="font-size:15px;">作业指导书</text>
+  <text x="600.0" y="179" text-anchor="middle" class="box-sub" style="font-size:12px;">专业方法、检查顺序与判据</text>
+  <rect x="722.5" y="68" width="214" height="128" rx="12" fill="#FFFFFF" stroke="#CBD7E0" stroke-width="1.4"/>
+  <rect x="734.5" y="80" width="190" height="34" rx="8" fill="#EDF3FA" stroke="#3B6EA5" stroke-width="1.4"/>
+  <text x="829.5" y="102" text-anchor="middle" class="box-title-blue">Harness</text>
+  <text x="829.5" y="131" text-anchor="middle" class="small-label" style="fill:#687E91;">≈ PD Flow 中的</text>
+  <text x="829.5" y="155" text-anchor="middle" class="box-title" style="font-size:15px;">Flow 环境与门禁</text>
+  <text x="829.5" y="179" text-anchor="middle" class="box-sub" style="font-size:12px;">工具、权限、状态与恢复</text>
+  <rect x="952.0" y="68" width="214" height="128" rx="12" fill="#FFFFFF" stroke="#CBD7E0" stroke-width="1.4"/>
+  <rect x="964.0" y="80" width="190" height="34" rx="8" fill="#FDF3E3" stroke="#D98A2B" stroke-width="1.4"/>
+  <text x="1059.0" y="102" text-anchor="middle" class="box-title-amber">Loop</text>
+  <text x="1059.0" y="131" text-anchor="middle" class="small-label" style="fill:#687E91;">≈ PD Flow 中的</text>
+  <text x="1059.0" y="155" text-anchor="middle" class="box-title" style="font-size:15px;">目标驱动迭代</text>
+  <text x="1059.0" y="179" text-anchor="middle" class="box-sub" style="font-size:12px;">执行、检查、修正与退出</text>
+
+  <!-- Bottom Section: Executable Loop inside Harness -->
+  <rect x="34" y="218" width="1132" height="248" rx="14" fill="#FFFFFF" stroke="#CBD7E0" stroke-width="1.4"/>
+  <text x="56" y="246" class="lane-title-blue">组装为可检查、可恢复、可交接的工作闭环</text>
+
+  <!-- Input stack on left -->
+  <rect x="56" y="268" width="186" height="122" rx="12" fill="#EAF5F3" stroke="#0F766E" stroke-width="1.5"/>
+  <text x="149" y="295" text-anchor="middle" class="box-title-teal">任务输入组装</text>
+  <rect x="72" y="308" width="154" height="22" rx="5" fill="#FFFFFF" stroke="#99C7C2" stroke-width="1"/>
+  <text x="149" y="323" text-anchor="middle" class="box-sub-dark" style="font-size:12px;">Prompt（明确目标）</text>
+  <rect x="72" y="334" width="154" height="22" rx="5" fill="#FFFFFF" stroke="#99C7C2" stroke-width="1"/>
+  <text x="149" y="349" text-anchor="middle" class="box-sub-dark" style="font-size:12px;">Context（精选证据）</text>
+  <rect x="72" y="360" width="154" height="22" rx="5" fill="#FFFFFF" stroke="#99C7C2" stroke-width="1"/>
+  <text x="149" y="375" text-anchor="middle" class="box-sub-dark" style="font-size:12px;">Skill（工作剧本）</text>
+
+  <line x1="242" y1="329" x2="286" y2="329" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arr-teal)"/>
+
+  <!-- Harness Frame -->
+  <rect x="292" y="260" width="622" height="186" rx="14" fill="#EDF3FA" stroke="#3B6EA5" stroke-width="1.6" stroke-dasharray="7,4"/>
+  <text x="312" y="284" class="lane-title-blue" style="font-size:13.5px;">Harness 受控运行环境与门禁（工具权限 · 执行状态 · 错误恢复 · 步数熔断）</text>
+
+  <!-- Step 1: Execute -->
+  <rect x="312" y="300" width="154" height="62" rx="10" fill="#FFFFFF" stroke="#3B6EA5" stroke-width="1.4"/>
+  <text x="389" y="326" text-anchor="middle" class="box-title-blue">1. 受控执行</text>
+  <text x="389" y="346" text-anchor="middle" class="box-sub">调用工具与确定性程序</text>
+
+  <line x1="466" y1="331" x2="504" y2="331" stroke="#3B6EA5" stroke-width="2.2" marker-end="url(#arr-blue)"/>
+
+  <!-- Step 2: Check -->
+  <rect x="510" y="300" width="164" height="62" rx="10" fill="#FFFFFF" stroke="#0F766E" stroke-width="1.4"/>
+  <text x="592" y="326" text-anchor="middle" class="box-title-teal">2. 验证与核查</text>
+  <text x="592" y="346" text-anchor="middle" class="box-sub">比对验收标准与测试结果</text>
+
+  <line x1="674" y1="331" x2="712" y2="331" stroke="#3B6EA5" stroke-width="2.2" marker-end="url(#arr-blue)"/>
+
+  <!-- Step 3: Gate / Decision -->
+  <rect x="718" y="300" width="176" height="62" rx="10" fill="#FDF3E3" stroke="#D98A2B" stroke-width="1.6"/>
+  <text x="806" y="326" text-anchor="middle" class="box-title-amber">3. 满足验收退出？</text>
+  <text x="806" y="346" text-anchor="middle" class="box-sub" style="fill:#8C4E0B;">达标停止 / 未达标修正</text>
+
+  <!-- Feedback Loop Arrow inside Harness -->
+  <path d="M 806 362 L 806 416 L 389 416 L 389 366" fill="none" stroke="#B96E18" stroke-width="2" stroke-dasharray="6,4" marker-end="url(#arr-amber)"/>
+  <rect x="456" y="396" width="290" height="34" rx="8" fill="#FFFFFF" stroke="#E0A85E" stroke-width="1.2"/>
+  <text x="601" y="418" text-anchor="middle" class="arrow-label-amber">未达标 → 写入进度 / 测试 / 工作记录进入下轮</text>
+
+  <!-- Exit Arrow to Human Review -->
+  <line x1="894" y1="331" x2="972" y2="331" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arr-teal)"/>
+  <rect x="922" y="306" width="42" height="20" rx="5" fill="#EAF5F3"/>
+  <text x="943" y="320" text-anchor="middle" class="arrow-label">达标</text>
+
+  <!-- Output / Human Confirmation Box -->
+  <rect x="978" y="286" width="168" height="90" rx="12" fill="#FDF3E3" stroke="#D98A2B" stroke-width="1.6"/>
+  <text x="1062" y="317" text-anchor="middle" class="box-title-amber">人工确认与交接</text>
+  <text x="1062" y="340" text-anchor="middle" class="box-sub" style="fill:#7A4910;">复核证据与变更</text>
+  <text x="1062" y="359" text-anchor="middle" class="box-sub" style="fill:#7A4910;">保留可追溯产物</text>
+
+  <!-- Footnote -->
+  <text x="34" y="494" class="footnote">要点：对跨多轮、长时间工作的 Agent 而言，保留结构化进度、测试与下一轮可读取的工作记录，比无限延长聊天记录更有价值。</text>
+
+</svg>

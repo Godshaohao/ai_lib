@@ -1,0 +1,108 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="810" viewBox="0 0 1200 810">
+
+  <defs>
+    <style>
+      text { font-family: 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif; }
+      .card-title { font-size: 27px; font-weight: 700; fill: #152838; }
+      .lane-teal { font-size: 20px; font-weight: 700; fill: #0C5F59; }
+      .lane-blue { font-size: 20px; font-weight: 700; fill: #224B7A; }
+      .lane-amber { font-size: 20px; font-weight: 700; fill: #91520C; }
+      .lane-rose { font-size: 20px; font-weight: 700; fill: #942F2A; }
+      .lane-slate { font-size: 20px; font-weight: 700; fill: #2C4154; }
+      .box-title { font-size: 20px; font-weight: 700; fill: #152838; }
+      .box-title-teal { font-size: 20px; font-weight: 700; fill: #0B554F; }
+      .box-title-blue { font-size: 20px; font-weight: 700; fill: #1C436E; }
+      .box-title-amber { font-size: 20px; font-weight: 700; fill: #854909; }
+      .box-title-rose { font-size: 20px; font-weight: 700; fill: #8A2924; }
+      .box-sub { font-size: 17.5px; font-weight: 500; fill: #3E5366; }
+      .box-sub-amber { font-size: 17.5px; font-weight: 500; fill: #73440E; }
+      .badge { font-size: 17px; font-weight: 700; fill: #FFFFFF; }
+      .banner { font-size: 18px; font-weight: 700; fill: #FFFFFF; }
+      .arr-lbl-teal { font-size: 17px; font-weight: 700; fill: #0C5F59; }
+      .arr-lbl-blue { font-size: 17px; font-weight: 700; fill: #224B7A; }
+      .arr-lbl-amber { font-size: 17px; font-weight: 700; fill: #91520C; }
+      .foot { font-size: 16.5px; font-weight: 500; fill: #4E6375; }
+    </style>
+    <marker id="arr-teal" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#0F766E"/>
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#34669C"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#B56812"/>
+    </marker>
+  </defs>
+
+  <rect x="6" y="6" width="1188" height="798" rx="20" ry="20" fill="#F3F7F9" stroke="#C8D7E0" stroke-width="2"/>
+
+  <text x="34" y="48" class="card-title">用熟悉的 PD Flow 理解 Agent：五要素映射与可控迭代闭环</text>
+
+  <!-- Row 1: 3 wide cards -->
+  <rect x="34" y="72" width="362" height="136" rx="14" fill="#FFFFFF" stroke="#BACAD5" stroke-width="1.8"/>
+  <rect x="52" y="88" width="326" height="40" rx="9" fill="#EAF5F3" stroke="#0F766E" stroke-width="1.8"/>
+  <text x="215" y="115" text-anchor="middle" class="box-title-teal">Prompt ≈ 工作指令</text>
+  <text x="215" y="158" text-anchor="middle" class="box-sub">设定角色、当前目标</text>
+  <text x="215" y="186" text-anchor="middle" class="box-sub">与明确的输出格式规范</text>
+
+  <rect x="419" y="72" width="362" height="136" rx="14" fill="#FFFFFF" stroke="#BACAD5" stroke-width="1.8"/>
+  <rect x="437" y="88" width="326" height="40" rx="9" fill="#EAF5F3" stroke="#0F766E" stroke-width="1.8"/>
+  <text x="600" y="115" text-anchor="middle" class="box-title-teal">Context ≈ 本轮工程输入</text>
+  <text x="600" y="158" text-anchor="middle" class="box-sub">精选版本、规则与报告证据</text>
+  <text x="600" y="186" text-anchor="middle" class="box-sub">不无差别塞进整库文件</text>
+
+  <rect x="804" y="72" width="362" height="136" rx="14" fill="#FFFFFF" stroke="#BACAD5" stroke-width="1.8"/>
+  <rect x="822" y="88" width="326" height="40" rx="9" fill="#EDF3FA" stroke="#34669C" stroke-width="1.8"/>
+  <text x="985" y="115" text-anchor="middle" class="box-title-blue">Skill ≈ 作业指导书</text>
+  <text x="985" y="158" text-anchor="middle" class="box-sub">封装可复用的专业方法</text>
+  <text x="985" y="186" text-anchor="middle" class="box-sub">检查顺序与判断准则</text>
+
+  <!-- Row 2: 2 extra-wide cards -->
+  <rect x="34" y="226" width="554" height="114" rx="14" fill="#FFFFFF" stroke="#BACAD5" stroke-width="1.8"/>
+  <rect x="52" y="242" width="518" height="40" rx="9" fill="#EDF3FA" stroke="#34669C" stroke-width="1.8"/>
+  <text x="311" y="269" text-anchor="middle" class="box-title-blue">Harness ≈ Flow 运行环境与门禁</text>
+  <text x="311" y="316" text-anchor="middle" class="box-sub">规定工具权限、执行状态、验证检查、错误恢复与人工确认</text>
+
+  <rect x="612" y="226" width="554" height="114" rx="14" fill="#FFFFFF" stroke="#BACAD5" stroke-width="1.8"/>
+  <rect x="630" y="242" width="518" height="40" rx="9" fill="#FDF3E3" stroke="#D18120" stroke-width="1.8"/>
+  <text x="889" y="269" text-anchor="middle" class="box-title-amber">Loop ≈ 目标驱动的迭代退出机制</text>
+  <text x="889" y="316" text-anchor="middle" class="box-sub">按目标推进执行、检查与修正，依验收标准决定继续或停止</text>
+
+  <!-- Arrow down into Loop Container -->
+  <line x1="600" y1="340" x2="600" y2="376" stroke="#0F766E" stroke-width="2.8" marker-end="url(#arr-teal)"/>
+
+  <!-- Bottom Half: Harness Controlled Loop -->
+  <rect x="34" y="384" width="1132" height="362" rx="16" fill="#EDF3FA" stroke="#34669C" stroke-width="2.2" stroke-dasharray="9,5"/>
+  <text x="58" y="420" class="lane-blue">Harness 受控运行环境（工具权限 · 执行状态 · 错误恢复 · 步数熔断）</text>
+
+  <!-- Input Banner inside top of loop -->
+  <rect x="58" y="438" width="1084" height="44" rx="10" fill="#EAF5F3" stroke="#0F766E" stroke-width="1.8"/>
+  <text x="600" y="467" text-anchor="middle" class="box-title-teal" style="font-size:19px;">本轮输入组装：Prompt（明确目标） + Context（精选证据） + Skill（标准工作剧本）</text>
+
+  <line x1="210" y1="482" x2="210" y2="516" stroke="#0F766E" stroke-width="2.6" marker-end="url(#arr-teal)"/>
+
+  <!-- 3 Main Steps across -->
+  <rect x="58" y="524" width="296" height="92" rx="12" fill="#FFFFFF" stroke="#34669C" stroke-width="2"/>
+  <text x="206" y="560" text-anchor="middle" class="box-title-blue">1. 受控执行</text>
+  <text x="206" y="592" text-anchor="middle" class="box-sub">调用受控工具与确定性代码</text>
+
+  <line x1="354" y1="570" x2="404" y2="570" stroke="#34669C" stroke-width="2.8" marker-end="url(#arr-blue)"/>
+
+  <rect x="412" y="524" width="308" height="92" rx="12" fill="#FFFFFF" stroke="#0F766E" stroke-width="2"/>
+  <text x="566" y="560" text-anchor="middle" class="box-title-teal">2. 验证与检查</text>
+  <text x="566" y="592" text-anchor="middle" class="box-sub">核对验收标准与自动测试</text>
+
+  <line x1="720" y1="570" x2="770" y2="570" stroke="#34669C" stroke-width="2.8" marker-end="url(#arr-blue)"/>
+
+  <rect x="778" y="524" width="364" height="92" rx="12" fill="#FDF3E3" stroke="#D18120" stroke-width="2.2"/>
+  <text x="960" y="560" text-anchor="middle" class="box-title-amber">3. 达标退出 → 人工确认</text>
+  <text x="960" y="592" text-anchor="middle" class="box-sub-amber">复核证据与变更，保留可追溯产物</text>
+
+  <!-- Feedback Loop Arrow -->
+  <path d="M 960 616 L 960 694 L 206 694 L 206 624" fill="none" stroke="#B56812" stroke-width="2.8" stroke-dasharray="8,5" marker-end="url(#arr-amber)"/>
+  <rect x="284" y="668" width="596" height="48" rx="10" fill="#FFFFFF" stroke="#DC9E4E" stroke-width="1.8"/>
+  <text x="582" y="699" text-anchor="middle" class="arr-lbl-amber" style="font-size:18px;">未达标 → 写入结构化进度、测试与工作记录，进入下一轮修正</text>
+
+  <text x="34" y="782" class="foot">要点：跨多轮任务保留可读取的进度与工作记录，比无限拉长聊天记录更有价值。</text>
+
+</svg>

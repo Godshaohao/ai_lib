@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="880" viewBox="0 0 1200 880">
+
+  <defs>
+    <style>
+      text { font-family: 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif; }
+      .card-title { font-size: 27px; font-weight: 700; fill: #152838; }
+      .lane-teal { font-size: 20px; font-weight: 700; fill: #0C5F59; }
+      .lane-blue { font-size: 20px; font-weight: 700; fill: #224B7A; }
+      .lane-amber { font-size: 20px; font-weight: 700; fill: #91520C; }
+      .lane-rose { font-size: 20px; font-weight: 700; fill: #942F2A; }
+      .lane-slate { font-size: 20px; font-weight: 700; fill: #2C4154; }
+      .box-title { font-size: 20px; font-weight: 700; fill: #152838; }
+      .box-title-teal { font-size: 20px; font-weight: 700; fill: #0B554F; }
+      .box-title-blue { font-size: 20px; font-weight: 700; fill: #1C436E; }
+      .box-title-amber { font-size: 20px; font-weight: 700; fill: #854909; }
+      .box-title-rose { font-size: 20px; font-weight: 700; fill: #8A2924; }
+      .box-sub { font-size: 17.5px; font-weight: 500; fill: #3E5366; }
+      .box-sub-amber { font-size: 17.5px; font-weight: 500; fill: #73440E; }
+      .badge { font-size: 17px; font-weight: 700; fill: #FFFFFF; }
+      .banner { font-size: 18px; font-weight: 700; fill: #FFFFFF; }
+      .arr-lbl-teal { font-size: 17px; font-weight: 700; fill: #0C5F59; }
+      .arr-lbl-blue { font-size: 17px; font-weight: 700; fill: #224B7A; }
+      .arr-lbl-amber { font-size: 17px; font-weight: 700; fill: #91520C; }
+      .foot { font-size: 16.5px; font-weight: 500; fill: #4E6375; }
+    </style>
+    <marker id="arr-teal" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#0F766E"/>
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#34669C"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#B56812"/>
+    </marker>
+  </defs>
+
+  <rect x="6" y="6" width="1188" height="868" rx="20" ry="20" fill="#F3F7F9" stroke="#C8D7E0" stroke-width="2"/>
+
+  <text x="34" y="48" class="card-title">真正能长期复利的不是换模型，而是把经验沉淀为工程资产</text>
+
+  <!-- Band 1: 4 Asset Transformation Cards (2x2 BIG cards) -->
+  <rect x="34" y="70" width="1132" height="340" rx="16" fill="#FFFFFF" stroke="#BACAD5" stroke-width="2"/>
+  <text x="56" y="104" class="lane-teal">把人脑经验、聊天记录与零散脚本，沉淀为四类机器可执行、人可验证的资产</text>
+
+  <!-- Card 1 -->
+  <rect x="56" y="122" width="532" height="126" rx="12" fill="#EAF5F3" stroke="#0F766E" stroke-width="2"/>
+  <text x="78" y="154" class="box-sub" style="font-weight:700; fill:#0C5F59;">可重复、可量化检查  ──→</text>
+  <text x="78" y="190" class="box-title-teal" style="font-size:21px;">脚本与确定性检查插件</text>
+  <text x="78" y="226" class="box-sub">确定性解析、一致性规则与自动化回归测试</text>
+
+  <!-- Card 2 -->
+  <rect x="612" y="122" width="532" height="126" rx="12" fill="#EDF3FA" stroke="#34669C" stroke-width="2"/>
+  <text x="634" y="154" class="box-sub" style="font-weight:700; fill:#224B7A;">版本状态与报告指标  ──→</text>
+  <text x="634" y="190" class="box-title-blue" style="font-size:21px;">数据契约与统一索引</text>
+  <text x="634" y="226" class="box-sub">不可变 JSON/JSONL 归档 + 可重建查询投影</text>
+
+  <!-- Card 3 -->
+  <rect x="56" y="264" width="532" height="126" rx="12" fill="#FDF3E3" stroke="#D18120" stroke-width="2"/>
+  <text x="78" y="296" class="box-sub-amber" style="font-weight:700;">经验步骤与规则例外  ──→</text>
+  <text x="78" y="332" class="box-title-amber" style="font-size:21px;">知识库与 Skill 工作剧本</text>
+  <text x="78" y="368" class="box-sub-amber">封装版本差异、PVT 审查与发布核验标准 SOP</text>
+
+  <!-- Card 4 -->
+  <rect x="612" y="264" width="532" height="126" rx="12" fill="#EAF5F3" stroke="#0F766E" stroke-width="2"/>
+  <text x="634" y="296" class="box-sub" style="font-weight:700; fill:#0C5F59;">人工复核与处置案例  ──→</text>
+  <text x="634" y="332" class="box-title-teal" style="font-size:21px;">审计素材与规则持续演进</text>
+  <text x="634" y="368" class="box-sub">经验证的典型问题反哺后续检索与检查规则</text>
+
+  <!-- Band 2: Safe Data Evolution -->
+  <rect x="34" y="430" width="1132" height="184" rx="16" fill="#EDF3FA" stroke="#34669C" stroke-width="2"/>
+  <text x="56" y="464" class="lane-blue">“让数据成为 AI 的养料”——安全边界内的两阶段演进路径</text>
+
+  <rect x="56" y="482" width="510" height="58" rx="10" fill="#EAF5F3" stroke="#0F766E" stroke-width="1.8"/>
+  <text x="311" y="518" text-anchor="middle" class="box-title-teal" style="font-size:18.5px;">阶段 1（当前务实）：检索 + 工具调用 + 结构化上下文</text>
+
+  <line x1="566" y1="511" x2="618" y2="511" stroke="#34669C" stroke-width="2.8" marker-end="url(#arr-blue)"/>
+
+  <rect x="626" y="482" width="518" height="58" rx="10" fill="#FFFFFF" stroke="#34669C" stroke-width="1.8"/>
+  <text x="885" y="518" text-anchor="middle" class="box-title-blue" style="font-size:18.5px;">阶段 2（远期审慎）：积累高质量授权样本后再评估微调</text>
+
+  <rect x="56" y="554" width="1088" height="44" rx="9" fill="#FDF0EF" stroke="#D58E88" stroke-width="1.6"/>
+  <text x="600" y="582" text-anchor="middle" class="box-title-rose" style="font-size:18px;">合规前提：先进工艺数据、第三方 IP 与供应商文档始终严守保密及授权规则</text>
+
+  <!-- Band 3: 5 Verifiable Metrics (3 + 2 BIG pills) -->
+  <rect x="34" y="634" width="1132" height="218" rx="16" fill="#EAF5F3" stroke="#0F766E" stroke-width="2.2"/>
+  <text x="56" y="668" class="lane-teal">真实项目上的 5 项可复查验收指标（拒绝用代码量或 Agent 调用次数衡量）</text>
+
+  <rect x="56" y="688" width="346" height="62" rx="10" fill="#FFFFFF" stroke="#85BEB8" stroke-width="1.8"/>
+  <text x="229" y="726" text-anchor="middle" class="box-title-teal" style="font-size:19px;">① 新交付自动识别覆盖率</text>
+
+  <rect x="427" y="688" width="346" height="62" rx="10" fill="#FFFFFF" stroke="#85BEB8" stroke-width="1.8"/>
+  <text x="600" y="726" text-anchor="middle" class="box-title-teal" style="font-size:19px;">② 无法归属 / 判定对象数</text>
+
+  <rect x="798" y="688" width="346" height="62" rx="10" fill="#FFFFFF" stroke="#85BEB8" stroke-width="1.8"/>
+  <text x="971" y="726" text-anchor="middle" class="box-title-teal" style="font-size:19px;">③ 检查与人工复核一致性</text>
+
+  <rect x="166" y="766" width="414" height="62" rx="10" fill="#FFFFFF" stroke="#85BEB8" stroke-width="1.8"/>
+  <text x="373" y="804" text-anchor="middle" class="box-title-teal" style="font-size:19px;">④ 单次版本审查耗时变化</text>
+
+  <rect x="620" y="766" width="414" height="62" rx="10" fill="#FFFFFF" stroke="#85BEB8" stroke-width="1.8"/>
+  <text x="827" y="804" text-anchor="middle" class="box-title-teal" style="font-size:19px;">⑤ 重复问题沉淀为规则数</text>
+
+</svg>

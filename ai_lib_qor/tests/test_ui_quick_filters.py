@@ -1,3 +1,4 @@
+from datetime import date, timedelta
 import json
 import tempfile
 import unittest
@@ -45,9 +46,14 @@ class UiQuickFiltersP0P2Tests(unittest.TestCase):
         lib_tt = 'library(tt_corner) { cell(CELL_A) { pin(A) { direction : input; } } }\n'
 
         # Library 1: V1/PHY_COMBO (multi-track with DDR5_PHY & PCIE5_PHY)
-        v1 = '20261120_ddr5_phy_r1'
-        v2 = '20261124_ddr5_phy_r2'
-        v3 = '20261125_pcie5_phy_r1'
+        today = date.today()
+        d1 = (today - timedelta(days=4)).strftime('%Y%m%d')
+        d2 = (today - timedelta(days=2)).strftime('%Y%m%d')
+        d3 = (today - timedelta(days=1)).strftime('%Y%m%d')
+        d_sram = (today - timedelta(days=3)).strftime('%Y%m%d')
+        v1 = f'{d1}_ddr5_phy_r1'
+        v2 = f'{d2}_ddr5_phy_r2'
+        v3 = f'{d3}_pcie5_phy_r1'
         for ver, lef_txt in ((v1, lef_v1), (v2, lef_v2)):
             lp = self.raw / 'V1/PHY_COMBO' / ver / 'LEF/ddr5_phy.lef'
             lp.parent.mkdir(parents=True, exist_ok=True)
@@ -65,7 +71,7 @@ class UiQuickFiltersP0P2Tests(unittest.TestCase):
         (self.nl / 'pcie5_phy.lef').symlink_to(p3)
 
         # Library 2: V2/SRAM_STD (single-track for vendor/IP-type chips)
-        s1 = self.raw / 'V2/SRAM_STD/20261121_sram_r1/LEF/sram.lef'
+        s1 = self.raw / f'V2/SRAM_STD/{d_sram}_sram_r1/LEF/sram.lef'
         s1.parent.mkdir(parents=True, exist_ok=True)
         s1.write_text(lef_v1, encoding='utf-8')
         (self.nl / 'sram.lef').symlink_to(s1)
@@ -81,7 +87,7 @@ class UiQuickFiltersP0P2Tests(unittest.TestCase):
                 'update_index': True,
                 'auto_effective': True,
                 'libraries': {
-                    'V1': {'PHY_COMBO': {'ip_type': 'PHY', 'ip_list': ['DDR5_PHY', 'PCIE5_PHY']}},
+                    'V1': {'PHY_COMBO': {'ip_type': 'PHY', 'ip_list': ['DDR5_PHY', 'PCIE5_PHY'], 'effective_scope': 'technical_only'}},
                     'V2': {'SRAM_STD': {'ip_type': 'SRAM'}},
                 },
             }, ensure_ascii=False, indent=2),

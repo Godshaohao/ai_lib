@@ -5,7 +5,7 @@ import re
 
 from flask import redirect, render_template, request, session, url_for
 
-from ai_lib_qor.versions.store import locked, write_atomic
+from ai_lib_qor.versions.store import locked
 from .refresh_forms import refresh_form, run_refresh_form
 
 
@@ -146,7 +146,11 @@ def register_action_routes(app, ctx):
                     'details': (
                         '本次 Formal (NL) 检查与已保存结果一致，已直接复用既有报告。'
                         if result.get('reused')
-                        else f"已完成 {result['nl_version']} ({result['snapshot_id']}) 静态检查（独立于有效版本与版本签核）。"
+                        else (
+                            f"已完成 {result['nl_version']} ({result['snapshot_id']}) 跨快照对比体检（基线：{result['baseline_snapshot_id']}；独立于合成有效版本与签核）。"
+                            if result.get('baseline_snapshot_id')
+                            else f"已完成 {result['nl_version']} ({result['snapshot_id']}) 静态体检（独立于合成有效版本与签核）。"
+                        )
                     ),
                     'warnings': [],
                 }
@@ -216,9 +220,8 @@ def register_action_routes(app, ctx):
 
     @app.post('/path/effective/preview')
     def effective_preview():
-        from ai_lib_qor.application.minimal_effective import _history, preview_update, restore_issues
+        from ai_lib_qor.application.minimal_effective import preview_update
         from ai_lib_qor.application.path_config import library_ip_config
-        from ai_lib_qor.application.path_query import PathDataQuery, build_track_index_view
         vendor, library, folder = scope()
         action = request.form.get('action')
         business_ip = (request.form.get('ip') or request.form.get('business_ip') or '').strip() or None
@@ -266,25 +269,11 @@ def register_action_routes(app, ctx):
                 changes = preview['changes']
                 issues = []
             elif action == 'restore':
+                from ai_lib_qor.application.minimal_effective import preview_restore
                 revision = request.form.get('revision', '')
-                query = PathDataQuery(work)
-                index = query.index(vendor, library)
-                if business_ip:
-                    index, _, _ = build_track_index_view(folder, vendor, library, index, business_ip)
-                if not index['revisions'] or revision not in index['revisions']:
-                    raise ValueError('有效版本不存在')
-                parent = index['revisions'][-1]
-                before = query.get_check_context(vendor, library, parent, business_ip=business_ip)['members']
-                after = query.get_check_context(vendor, library, revision, business_ip=business_ip)['members']
-                a = {(x['view'], x['path']): x for x in before}
-                b = {(x['view'], x['path']): x for x in after}
-                changes = [
-                    {'view': v, 'path': p, 'before': a.get((v, p), {}).get('version'), 'after': b.get((v, p), {}).get('version')}
-                    for v, p in sorted(a.keys() | b.keys())
-                    if a.get((v, p), {}).get('version') != b.get((v, p), {}).get('version')
-                ]
-                target = next(row for _, _, row in _history(folder, library, business_ip=business_ip) if row['revision'] == revision)
-                issues = restore_issues(work, vendor, library, target['views'])
+                res_prev = preview_restore(work, vendor, library, revision, business_ip=business_ip)
+                changes = res_prev['changes']
+                issues = res_prev['issues']
                 draft = {
                     'vendor': vendor,
                     'library': library,
@@ -292,7 +281,7 @@ def register_action_routes(app, ctx):
                     'ip_type': ip_cfg.get('ip_type'),
                     'action': action,
                     'revision': revision,
-                    'parent': parent,
+                    'parent': res_prev['parent'],
                     'issues': issues,
                 }
             else:
@@ -385,3 +374,32 @@ def register_action_routes(app, ctx):
         except (OSError, ValueError, KeyError, TypeError) as exc:
             session['path_notice'] = {'title': '操作未完成', 'details': str(exc), 'warnings': []}
         return redirect(url_for('library_page', vendor=vendor, library=library))
+
+    @app.post('/path/formal/check/stage')
+    def run_formal_stage_check_action():
+        from ai_lib_qor.application.formal_checks import run_formal_stage_checks
+        from ai_lib_qor.reporting.check_renderer import render_excel_from_formal_check
+        nl_ver = (request.form.get('nl_version') or '').strip() or None
+        baseline_mode = (request.form.get('baseline_mode') or 'auto').strip()
+        only_pending = (request.form.get('only_pending') or '1').strip().lower() not in ('0', 'false', 'no')
+        try:
+            res = run_formal_stage_checks(
+                work,
+                nl_version=nl_ver,
+                baseline_mode=baseline_mode,
+                only_pending=only_pending,
+                render=False,
+                single_renderer=render_excel_from_formal_check,
+            )
+            session['path_notice'] = {
+                'title': f"Formal (NL) 阶段 {res.get('nl_version') or ''} {'增量' if only_pending else '全量'}体检完成",
+                'details': (
+                    f"共 {res['total_libraries']} 个正式库：实际体检 {res.get('checked', 0)} · "
+                    f"跳过未变 {res.get('skipped_fresh', 0)} · 失败 {res['failed']} · 异常 {res['errors']}。"
+                ),
+                'warnings': [],
+            }
+            return redirect(url_for('formal_portal_page', nl_version=res.get('nl_version')))
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            session['path_notice'] = {'title': 'Formal 阶段批量体检未完成', 'details': str(exc), 'warnings': []}
+            return redirect(url_for('formal_portal_page', nl_version=nl_ver))

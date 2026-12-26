@@ -1,0 +1,140 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="480" viewBox="0 0 1200 480">
+
+  <defs>
+    <style>
+      text {
+        font-family: 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+      }
+      .card-title { font-size: 21px; font-weight: 700; fill: #182B3A; }
+      .lane-title-teal { font-size: 15px; font-weight: 700; fill: #0E6660; }
+      .lane-title-blue { font-size: 15px; font-weight: 700; fill: #28527F; }
+      .lane-title-amber { font-size: 15px; font-weight: 700; fill: #9A5B13; }
+      .lane-title-rose { font-size: 15px; font-weight: 700; fill: #9B3630; }
+      .lane-title-slate { font-size: 15px; font-weight: 700; fill: #33475B; }
+      .box-title { font-size: 15.5px; font-weight: 700; fill: #1A2D3D; }
+      .box-title-teal { font-size: 15.5px; font-weight: 700; fill: #0D5953; }
+      .box-title-blue { font-size: 15.5px; font-weight: 700; fill: #1F4773; }
+      .box-title-amber { font-size: 15.5px; font-weight: 700; fill: #8C4E0B; }
+      .box-title-rose { font-size: 15.5px; font-weight: 700; fill: #8E2C27; }
+      .box-sub { font-size: 12.5px; font-weight: 400; fill: #4E6375; }
+      .box-sub-dark { font-size: 12.5px; font-weight: 500; fill: #33485C; }
+      .badge-text { font-size: 12px; font-weight: 700; fill: #FFFFFF; }
+      .footnote { font-size: 12.5px; font-weight: 400; fill: #5A6F82; }
+      .small-label { font-size: 12px; font-weight: 600; fill: #4A6073; }
+      .arrow-label { font-size: 12px; font-weight: 600; fill: #0F6B66; }
+      .arrow-label-amber { font-size: 12px; font-weight: 600; fill: #9A5B13; }
+      .arrow-label-blue { font-size: 12px; font-weight: 600; fill: #2B598A; }
+    </style>
+    <marker id="arr-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#0F766E"/>
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#3B6EA5"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#B96E18"/>
+    </marker>
+    <marker id="arr-gray" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#7D93A5"/>
+    </marker>
+    <marker id="arr-rose" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#C4564F"/>
+    </marker>
+  </defs>
+
+  <!-- Outer Card -->
+  <rect x="6" y="6" width="1188" height="468" rx="18" ry="18" fill="#F3F7F9" stroke="#D5E1E8" stroke-width="1.5"/>
+
+  <text x="34" y="44" class="card-title">AI 擅长边界明确的子问题，芯片后端的难点在于全局约束相容</text>
+
+  <!-- Left Panel: AI 擅长区 -->
+  <rect x="34" y="66" width="388" height="302" rx="14" fill="#EAF5F3" stroke="#0F766E" stroke-width="1.5"/>
+  <text x="54" y="96" class="lane-title-teal">AI 擅长区：边界清晰 · 目标可量化子问题</text>
+
+  <rect x="52" y="112" width="352" height="52" rx="10" fill="#FFFFFF" stroke="#99C7C2" stroke-width="1.2"/>
+  <text x="70" y="135" class="box-title-teal">脚本与工具开发辅助</text>
+  <text x="70" y="154" class="box-sub">写自动化脚本、分析报告、补齐接口与测试</text>
+
+  <rect x="52" y="174" width="352" height="52" rx="10" fill="#FFFFFF" stroke="#99C7C2" stroke-width="1.2"/>
+  <text x="70" y="197" class="box-title-teal">局部设计空间探索</text>
+  <text x="70" y="216" class="box-sub">如 AlphaChip Floorplanning（评价函数可定义）</text>
+
+  <rect x="52" y="236" width="352" height="52" rx="10" fill="#FFFFFF" stroke="#99C7C2" stroke-width="1.2"/>
+  <text x="70" y="259" class="box-title-teal">规则与约束核对</text>
+  <text x="70" y="278" class="box-sub">版本差异盘点、一致性验证、异常定位归类</text>
+
+  <rect x="52" y="298" width="352" height="52" rx="10" fill="#FFFFFF" stroke="#99C7C2" stroke-width="1.2"/>
+  <text x="70" y="321" class="box-title-teal">时序诊断与 ECO 候选辅助</text>
+  <text x="70" y="340" class="box-sub">聚合多源证据、提出局部候选，交由真实流程验证</text>
+
+  <!-- Connector Arrow Left to Right -->
+  <line x1="422" y1="217" x2="462" y2="217" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arr-teal)"/>
+
+  <!-- Right Panel: 多目标耦合约束 -->
+  <rect x="468" y="66" width="698" height="302" rx="14" fill="#E8F0F4" stroke="#9BB2C2" stroke-width="1.5"/>
+  <text x="488" y="96" class="lane-title-blue">芯片后端全局难题：多目标强耦合（局部最优 ≠ 全局可签核）</text>
+
+  <!-- Coupling lines (drawn behind nodes) -->
+  <!-- Top to Left / Right -->
+  <line x1="740" y1="145" x2="615" y2="194" stroke="#6E8BA0" stroke-width="1.6" stroke-dasharray="5,4"/>
+  <line x1="894" y1="145" x2="1018" y2="194" stroke="#6E8BA0" stroke-width="1.6" stroke-dasharray="5,4"/>
+  <!-- Left to Bottom-Left / Right to Bottom-Right -->
+  <line x1="590" y1="252" x2="640" y2="294" stroke="#6E8BA0" stroke-width="1.6" stroke-dasharray="5,4"/>
+  <line x1="1044" y1="252" x2="994" y2="294" stroke="#6E8BA0" stroke-width="1.6" stroke-dasharray="5,4"/>
+  <!-- Bottom-Left to Bottom-Right -->
+  <line x1="774" y1="322" x2="860" y2="322" stroke="#6E8BA0" stroke-width="1.6" stroke-dasharray="5,4"/>
+  <!-- Cross tension lines through center -->
+  <line x1="688" y1="224" x2="730" y2="224" stroke="#B96E18" stroke-width="1.8" marker-end="url(#arr-amber)"/>
+  <line x1="946" y1="224" x2="904" y2="224" stroke="#B96E18" stroke-width="1.8" marker-end="url(#arr-amber)"/>
+  <line x1="817" y1="168" x2="817" y2="196" stroke="#B96E18" stroke-width="1.8" marker-end="url(#arr-amber)"/>
+  <line x1="726" y1="292" x2="764" y2="254" stroke="#B96E18" stroke-width="1.8" marker-end="url(#arr-amber)"/>
+  <line x1="908" y1="292" x2="870" y2="254" stroke="#B96E18" stroke-width="1.8" marker-end="url(#arr-amber)"/>
+
+  <!-- Node 1: Timing (Top Center) -->
+  <rect x="716" y="112" width="202" height="54" rx="10" fill="#FFFFFF" stroke="#3B6EA5" stroke-width="1.4"/>
+  <text x="817" y="135" text-anchor="middle" class="box-title-blue">Timing（时序）</text>
+  <text x="817" y="154" text-anchor="middle" class="box-sub">要更强 Cell、更短连线</text>
+
+  <!-- Node 2: Congestion (Mid Left) -->
+  <rect x="490" y="196" width="198" height="56" rx="10" fill="#FFFFFF" stroke="#3B6EA5" stroke-width="1.4"/>
+  <text x="589" y="220" text-anchor="middle" class="box-title-blue">Congestion（拥塞）</text>
+  <text x="589" y="239" text-anchor="middle" class="box-sub">要留布线空间、避免堆积</text>
+
+  <!-- Node 3: Power / IR / EM (Mid Right) -->
+  <rect x="946" y="196" width="198" height="56" rx="10" fill="#FFFFFF" stroke="#3B6EA5" stroke-width="1.4"/>
+  <text x="1045" y="220" text-anchor="middle" class="box-title-blue">Power / IR / EM</text>
+  <text x="1045" y="239" text-anchor="middle" class="box-sub">功耗密度与供电网络约束</text>
+
+  <!-- Center Tension Badge -->
+  <rect x="733" y="199" width="168" height="50" rx="25" fill="#FDF3E3" stroke="#D98A2B" stroke-width="1.6"/>
+  <text x="817" y="220" text-anchor="middle" class="box-title-amber" style="font-size:13.5px;">多约束互相牵制</text>
+  <text x="817" y="238" text-anchor="middle" class="box-sub" style="font-size:11.5px; fill:#8C4E0B;">局部优化易给下阶段留坑</text>
+
+  <!-- Node 4: DFM (Bottom Left) -->
+  <rect x="556" y="294" width="218" height="54" rx="10" fill="#FFFFFF" stroke="#3B6EA5" stroke-width="1.4"/>
+  <text x="665" y="317" text-anchor="middle" class="box-title-blue">DFM / 可制造性</text>
+  <text x="665" y="336" text-anchor="middle" class="box-sub">版图规则、物理验证与良率</text>
+
+  <!-- Node 5: Cross-team Interface (Bottom Right) -->
+  <rect x="860" y="294" width="224" height="54" rx="10" fill="#FFFFFF" stroke="#3B6EA5" stroke-width="1.4"/>
+  <text x="972" y="317" text-anchor="middle" class="box-title-blue">跨团队与系统接口</text>
+  <text x="972" y="336" text-anchor="middle" class="box-sub">RTL / IP / 封装与顶层集成对齐</text>
+
+  <!-- Bottom Banner: 工程师的不可替代价值 -->
+  <rect x="34" y="390" width="1132" height="62" rx="12" fill="#FDF3E3" stroke="#D98A2B" stroke-width="1.6"/>
+  <text x="56" y="416" class="lane-title-amber">工程师的核心责任边界</text>
+  <text x="56" y="438" class="box-sub" style="fill:#7A4910;">要的不是无所不知的 AI，而是有边界、懂查证据、知何时找人的助手</text>
+
+  <rect x="520" y="403" width="142" height="36" rx="8" fill="#FFFFFF" stroke="#E0A85E" stroke-width="1.2"/>
+  <text x="591" y="426" text-anchor="middle" class="box-title-amber" style="font-size:14px;">理解设计意图</text>
+
+  <rect x="676" y="403" width="142" height="36" rx="8" fill="#FFFFFF" stroke="#E0A85E" stroke-width="1.2"/>
+  <text x="747" y="426" text-anchor="middle" class="box-title-amber" style="font-size:14px;">确定优化目标</text>
+
+  <rect x="832" y="403" width="154" height="36" rx="8" fill="#FFFFFF" stroke="#E0A85E" stroke-width="1.2"/>
+  <text x="909" y="426" text-anchor="middle" class="box-title-amber" style="font-size:14px;">协调跨约束取舍</text>
+
+  <rect x="1000" y="403" width="146" height="36" rx="8" fill="#FFFFFF" stroke="#E0A85E" stroke-width="1.2"/>
+  <text x="1073" y="426" text-anchor="middle" class="box-title-amber" style="font-size:14px;">承担签核结果</text>
+
+</svg>

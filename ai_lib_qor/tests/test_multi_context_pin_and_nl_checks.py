@@ -113,7 +113,7 @@ class MultiContextPinAndFormalChecksTests(unittest.TestCase):
             self.assertEqual(r_fv.status_code, 200)
             fv_html = r_fv.get_data(as_text=True)
             self.assertIn('fc-files-table', fv_html)
-            self.assertIn('与最新有效版本对齐参考', fv_html)
+            self.assertIn('与最新合成有效版本对齐参考', fv_html)
             self.assertIn('Pin 方向不一致', fv_html)
 
             r_lib = client.get('/path/library?vendor=SYNOPSYS&library=dwc_128g_phy')

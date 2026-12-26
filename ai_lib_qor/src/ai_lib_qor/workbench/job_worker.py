@@ -77,10 +77,27 @@ def _run_spec(spec: dict) -> dict:
             res['_worker_pid'] = os.getpid()
         return res
 
+    lazy_excel = bool(spec.get('lazy_excel', True))
+    if task == 'check_formal_stage':
+        from ai_lib_qor.application.formal_checks import run_formal_stage_checks
+        res = run_formal_stage_checks(
+            work,
+            nl_version=spec.get('nl_version'),
+            baseline_mode=spec.get('baseline_mode') or 'auto',
+            only_pending=bool(spec.get('only_pending', True)),
+            reuse_raw=bool(spec.get('reuse_raw', True)),
+            trust_raw_stat=spec.get('trust_raw_stat'),
+            render=not lazy_excel,
+            single_renderer=render_excel_from_formal_check,
+            progress_cb=report_progress,
+            cancel_event=cancel_event,
+        )
+        res['_worker_pid'] = os.getpid()
+        return res
+
     vendor = spec['vendor']
     library = spec['library']
     business_ip = spec.get('business_ip')
-    lazy_excel = bool(spec.get('lazy_excel', True))
     update_timeline = bool(spec.get('update_timeline', True))
     report_page = spec.get('report_page', '')
 
@@ -139,6 +156,8 @@ def _run_spec(spec: dict) -> dict:
             snapshot_id=spec.get('snapshot_id'),
             baseline_snapshot_id=spec.get('baseline_snapshot_id'),
             business_ip=business_ip,
+            reuse_raw=bool(spec.get('reuse_raw', True)),
+            trust_raw_stat=spec.get('trust_raw_stat'),
             render=not lazy_excel,
             single_renderer=render_excel_from_formal_check,
             progress_cb=report_progress,

@@ -1,11 +1,14 @@
 import json
 from io import BytesIO
 from pathlib import Path
+import runpy
+import stat
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import time
 import unittest
+from unittest.mock import patch
 from xml.etree import ElementTree
 from zipfile import ZipFile
 
@@ -46,6 +49,96 @@ class ReviewRegressionsTests(unittest.TestCase):
         app = create_path_app(self.work)
         self.addCleanup(app.extensions['jobs'].shutdown)
         return app.test_client()
+
+    def test_acceptance_failure_leaves_pointer_and_history_at_previous_commit(self):
+        from ai_lib_qor.application.path_acceptance import acceptance_status
+
+        self.delivery('L', '20261001_v1', {'a.lef': _lef(10)})
+        self.delivery('L', '20261002_v2', {'a.lef': _lef(12)})
+        self.save_config()
+        refresh_all(self.work)
+        with patch('ai_lib_qor.application.path_acceptance.update_pointer', side_effect=OSError('pointer failure')):
+            with self.assertRaises(OSError):
+                accept_revision(self.work, 'V', 'L', 'rev_0001', reason='确认初版')
+        status = acceptance_status(self.work, 'V', 'L')
+        self.assertIsNone(status['accepted_revision'])
+        self.assertEqual(status['history'], [])
+        accept_revision(self.work, 'V', 'L', 'rev_0001', reason='确认初版')
+        events = self.work / 'libraries/V/L/log/acceptance_events.jsonl'
+        events.chmod(0o640)
+        with patch('ai_lib_qor.application.path_acceptance._append_event', side_effect=OSError('audit failure')):
+            with self.assertRaises(OSError):
+                accept_revision(self.work, 'V', 'L', 'rev_0002', reason='确认新版')
+        status = acceptance_status(self.work, 'V', 'L')
+        self.assertEqual(status['accepted_revision'], 'rev_0001')
+        self.assertEqual([event['revision'] for event in status['history']], ['rev_0001'])
+
+        # A process can stop between publishing the pointer and committing its event.
+        with patch('ai_lib_qor.application.path_acceptance._append_event', side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                accept_revision(self.work, 'V', 'L', 'rev_0002', reason='确认新版')
+        self.assertEqual(acceptance_status(self.work, 'V', 'L')['accepted_revision'], 'rev_0001')
+        accept_revision(self.work, 'V', 'L', 'rev_0002', reason='重试确认新版')
+        status = acceptance_status(self.work, 'V', 'L')
+        self.assertEqual(status['accepted_revision'], 'rev_0002')
+        self.assertEqual([event['revision'] for event in status['history']], ['rev_0002', 'rev_0001'])
+        self.assertEqual(stat.S_IMODE(events.stat().st_mode), 0o640)
+
+    def test_architecture_guard_detects_long_cycle(self):
+        root = Path(__file__).resolve().parents[1]
+        script = root / '.agents/skills/ai-lib-check-extender/scripts/verify_extension.py'
+        check = runpy.run_path(str(script))['check_dag_and_bom']
+        self.assertEqual(check(), [])
+        code_root = self.root / 'ai_lib_qor'
+        app = code_root / 'application'
+        app.mkdir(parents=True)
+        (app / 'a.py').write_text('from . import b\n')
+        (app / 'b.py').write_text('import ai_lib_qor.application.nested.c\n')
+        (app / 'nested').mkdir()
+        (app / 'nested/c.py').write_text('def read():\n    from ..a import get\n')
+        with patch.dict(check.__globals__, {'REPO_ROOT': self.root, 'SRC_ROOT': code_root}):
+            errors = check()
+        self.assertTrue(any('cycle' in error.lower() for error in errors), errors)
+
+    def test_force_refresh_recovers_truncated_index_and_keeps_evidence(self):
+        from ai_lib_qor.application.minimal_file_index import index_manifest_matches, refresh_index
+
+        self.delivery('L', '20261001_v1', {'a.lef': _lef(10)})
+        self.save_config()
+        refresh_all(self.work)
+        folder = self.work / 'libraries/V/L'
+        path = folder / 'file_index.json'
+        path.write_bytes(b'{"vendor":')
+        with self.assertRaises(ValueError):
+            refresh_index(self.work, 'V', 'L')
+        result = refresh_index(self.work, 'V', 'L', force_verify=True)
+        self.assertEqual(result['state'], 'UPDATED')
+        self.assertTrue(index_manifest_matches(self.work, 'V', 'L', strict_hash=True)[0])
+        self.assertEqual(Path(result['recovered_from']).read_bytes(), b'{"vendor":')
+        self.assertEqual(len(list((folder / 'delivery').glob('delivery_*.json'))), 1)
+
+    def test_catalog_cleanup_leaves_neighbor_files_alone(self):
+        from ai_lib_qor.application.path_storage import clean_cache
+
+        cat = self.work / '.catalog'
+        cat.mkdir()
+        owned = {'projection.sqlite', 'projection.sqlite-wal', 'projection.sqlite-shm', 'projection.sqlite-journal'}
+        neighbors = {'projection.sqlite.notes', 'projection.sqlite.backup'}
+        for name in owned | neighbors:
+            (cat / name).write_text(name)
+        result = clean_cache(self.work, clean_excel=False, clean_catalog=True, dry_run=False)
+        self.assertEqual({Path(row['file']).name for row in result['removed']}, owned)
+        self.assertTrue(all((cat / name).is_file() for name in neighbors))
+
+    def test_formal_verilog_specs_accept_legacy_ports_mapping(self):
+        from ai_lib_qor.application.formal_catalog import _extract_specs_from_pool_blob
+
+        for ports in ({'a': {'direction': 'input'}, 'y': {'direction': 'output'}}, [{'name': 'a'}, {'name': 'y'}]):
+            spec = _extract_specs_from_pool_blob({
+                'view': 'VERILOG', 'objects': {'modules': [{'name': 'cell', 'ports': ports}]},
+            }, 'cell.v')
+            self.assertEqual(spec['pin_count'], 2)
+            self.assertEqual(spec['pins_sample'], ['a', 'y'])
 
     def test_l2_failure_changes_pipeline_exit_and_background_state(self):
         self.delivery('L', '20261001_v1', {'a.lef': _lef(10)})

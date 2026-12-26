@@ -1,0 +1,126 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="540" viewBox="0 0 1200 540">
+
+  <defs>
+    <style>
+      text {
+        font-family: 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+      }
+      .card-title { font-size: 21px; font-weight: 700; fill: #182B3A; }
+      .lane-title-teal { font-size: 15px; font-weight: 700; fill: #0E6660; }
+      .lane-title-blue { font-size: 15px; font-weight: 700; fill: #28527F; }
+      .lane-title-amber { font-size: 15px; font-weight: 700; fill: #9A5B13; }
+      .lane-title-rose { font-size: 15px; font-weight: 700; fill: #9B3630; }
+      .lane-title-slate { font-size: 15px; font-weight: 700; fill: #33475B; }
+      .box-title { font-size: 15.5px; font-weight: 700; fill: #1A2D3D; }
+      .box-title-teal { font-size: 15.5px; font-weight: 700; fill: #0D5953; }
+      .box-title-blue { font-size: 15.5px; font-weight: 700; fill: #1F4773; }
+      .box-title-amber { font-size: 15.5px; font-weight: 700; fill: #8C4E0B; }
+      .box-title-rose { font-size: 15.5px; font-weight: 700; fill: #8E2C27; }
+      .box-sub { font-size: 12.5px; font-weight: 400; fill: #4E6375; }
+      .box-sub-dark { font-size: 12.5px; font-weight: 500; fill: #33485C; }
+      .badge-text { font-size: 12px; font-weight: 700; fill: #FFFFFF; }
+      .footnote { font-size: 12.5px; font-weight: 400; fill: #5A6F82; }
+      .small-label { font-size: 12px; font-weight: 600; fill: #4A6073; }
+      .arrow-label { font-size: 12px; font-weight: 600; fill: #0F6B66; }
+      .arrow-label-amber { font-size: 12px; font-weight: 600; fill: #9A5B13; }
+      .arrow-label-blue { font-size: 12px; font-weight: 600; fill: #2B598A; }
+    </style>
+    <marker id="arr-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#0F766E"/>
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#3B6EA5"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#B96E18"/>
+    </marker>
+    <marker id="arr-gray" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#7D93A5"/>
+    </marker>
+    <marker id="arr-rose" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#C4564F"/>
+    </marker>
+  </defs>
+
+  <!-- Outer Card -->
+  <rect x="6" y="6" width="1188" height="528" rx="18" ry="18" fill="#F3F7F9" stroke="#D5E1E8" stroke-width="1.5"/>
+
+  <text x="34" y="44" class="card-title">为什么不让 AI 直接读原始库文件？确定性分工与双阶段受控提案</text>
+
+  <!-- Top Left: Anti-pattern -->
+  <rect x="34" y="68" width="548" height="218" rx="14" fill="#FDF0EF" stroke="#C85A53" stroke-width="1.5"/>
+  <text x="54" y="96" class="lane-title-rose">反模式：让大模型直接读取海量原始文件并猜测差异</text>
+
+  <rect x="54" y="110" width="188" height="44" rx="8" fill="#FFFFFF" stroke="#DDA39E" stroke-width="1.2"/>
+  <text x="148" y="137" text-anchor="middle" class="box-title-rose" style="font-size:13.5px;">海量 LEF / Liberty / 日志</text>
+  <line x1="242" y1="132" x2="282" y2="132" stroke="#C4564F" stroke-width="2" marker-end="url(#arr-rose)"/>
+  <rect x="288" y="110" width="274" height="44" rx="8" fill="#FFFFFF" stroke="#DDA39E" stroke-width="1.2"/>
+  <text x="425" y="137" text-anchor="middle" class="box-title-rose" style="font-size:13.5px;">直接塞进 LLM 猜测差异与结论</text>
+
+  <circle cx="64" cy="180" r="4" fill="#C85A53"/>
+  <text x="78" y="185" class="box-sub-dark">文件体积大、格式复杂：成本高、易截断，难以证明“确实看全”</text>
+  <circle cx="64" cy="212" r="4" fill="#C85A53"/>
+  <text x="78" y="217" class="box-sub-dark">精确核对（Pin 一致性 / Corner 缺失）交给概率模型极不稳定</text>
+  <circle cx="64" cy="244" r="4" fill="#C85A53"/>
+  <text x="78" y="249" class="box-sub-dark">无权限护栏时，幻觉与误判可能直接污染业务结论或历史状态</text>
+
+  <!-- Top Right: ai_lib Pattern -->
+  <rect x="612" y="68" width="554" height="218" rx="14" fill="#EAF5F3" stroke="#0F766E" stroke-width="1.6"/>
+  <text x="632" y="96" class="lane-title-teal">ai_lib 实践：确定性程序取证 + 受控 Agent 综合审查</text>
+
+  <rect x="632" y="110" width="152" height="44" rx="8" fill="#FFFFFF" stroke="#8AC2BC" stroke-width="1.2"/>
+  <text x="708" y="137" text-anchor="middle" class="box-title-teal" style="font-size:13.5px;">确定性 Parser/Check</text>
+  <line x1="784" y1="132" x2="812" y2="132" stroke="#0F766E" stroke-width="2" marker-end="url(#arr-teal)"/>
+  <rect x="818" y="110" width="144" height="44" rx="8" fill="#FFFFFF" stroke="#8AC2BC" stroke-width="1.2"/>
+  <text x="890" y="137" text-anchor="middle" class="box-title-teal" style="font-size:13.5px;">结构化证据与引用</text>
+  <line x1="962" y1="132" x2="990" y2="132" stroke="#0F766E" stroke-width="2" marker-end="url(#arr-teal)"/>
+  <rect x="996" y="110" width="150" height="44" rx="8" fill="#EDF3FA" stroke="#3B6EA5" stroke-width="1.3"/>
+  <text x="1071" y="137" text-anchor="middle" class="box-title-blue" style="font-size:13.5px;">Agent + Skill 研判</text>
+
+  <circle cx="642" cy="180" r="4" fill="#0F766E"/>
+  <text x="656" y="185" class="box-sub-dark">有明确判据的事交给确定性代码：速度快、可回归测试、可复核</text>
+  <circle cx="642" cy="212" r="4" fill="#0F766E"/>
+  <text x="656" y="217" class="box-sub-dark">Agent 专注跨异常综合、检索 Release Note 与整理问题清单</text>
+  <circle cx="642" cy="244" r="4" fill="#0F766E"/>
+  <text x="656" y="249" class="box-sub-dark">只读已保存读模型，强制附证据引用与分页/截断提示，不臆测</text>
+
+  <!-- Bottom Half: Concrete SRAM Case + Two-Phase Proposal Harness -->
+  <rect x="34" y="308" width="1132" height="202" rx="14" fill="#FFFFFF" stroke="#3B6EA5" stroke-width="1.5"/>
+  <text x="54" y="336" class="lane-title-blue">Harness 双阶段提案与权限边界（虚构 SRAM 更新审查走读）</text>
+
+  <!-- Step 1 -->
+  <rect x="54" y="352" width="234" height="84" rx="10" fill="#EAF5F3" stroke="#0F766E" stroke-width="1.4"/>
+  <text x="171" y="376" text-anchor="middle" class="box-title-teal" style="font-size:14px;">1. 确定性程序检出异常</text>
+  <text x="171" y="398" text-anchor="middle" class="box-sub">某 PVT Corner 文件减少</text>
+  <text x="171" y="418" text-anchor="middle" class="box-sub">另一 Corner LIB/DB 不成对</text>
+
+  <line x1="288" y1="394" x2="322" y2="394" stroke="#0F766E" stroke-width="2" marker-end="url(#arr-teal)"/>
+
+  <!-- Step 2 -->
+  <rect x="328" y="352" width="256" height="84" rx="10" fill="#EDF3FA" stroke="#3B6EA5" stroke-width="1.4"/>
+  <text x="456" y="376" text-anchor="middle" class="box-title-blue" style="font-size:14px;">2. Agent 汇总证据与提案草案</text>
+  <text x="456" y="398" text-anchor="middle" class="box-sub">说明缺项位置、适用规则与无证据项</text>
+  <text x="456" y="418" text-anchor="middle" class="box-sub">整理供应商/STA 核对单 + 预览提案</text>
+
+  <line x1="584" y1="394" x2="618" y2="394" stroke="#3B6EA5" stroke-width="2" marker-end="url(#arr-blue)"/>
+
+  <!-- Step 3 -->
+  <rect x="624" y="352" width="252" height="84" rx="10" fill="#FDF3E3" stroke="#D98A2B" stroke-width="1.6"/>
+  <text x="750" y="376" text-anchor="middle" class="box-title-amber" style="font-size:14px;">3. 工程师确认 + 指纹校验</text>
+  <text x="750" y="398" text-anchor="middle" class="box-sub" style="fill:#7A4910;">人工判断能否接受缺项或调整规则</text>
+  <text x="750" y="418" text-anchor="middle" class="box-sub" style="fill:#7A4910;">CAS 校验文件指纹，拦截并发冲突</text>
+
+  <line x1="876" y1="394" x2="910" y2="394" stroke="#B96E18" stroke-width="2" marker-end="url(#arr-amber)"/>
+
+  <!-- Step 4 -->
+  <rect x="916" y="352" width="230" height="84" rx="10" fill="#EAF5F3" stroke="#0F766E" stroke-width="1.4"/>
+  <text x="1031" y="376" text-anchor="middle" class="box-title-teal" style="font-size:14px;">4. 白名单生效 + 审计留痕</text>
+  <text x="1031" y="398" text-anchor="middle" class="box-sub">仅写入白名单配置或知识资产</text>
+  <text x="1031" y="418" text-anchor="middle" class="box-sub">写入审计事件并触发受控复检</text>
+
+  <!-- Security Red-line Strip -->
+  <rect x="54" y="452" width="1092" height="40" rx="8" fill="#FDF0EF" stroke="#DDA39E" stroke-width="1.2"/>
+  <text x="72" y="477" class="lane-title-rose" style="font-size:13px;">不可越界红线：</text>
+  <text x="176" y="477" class="box-sub-dark" style="font-size:13px;">Agent 绝不能自行改写权威历史归档（Delivery / Effective / CheckResult）、源码或人工采纳指针；错误绝不在未经验证授权下传播。</text>
+
+</svg>

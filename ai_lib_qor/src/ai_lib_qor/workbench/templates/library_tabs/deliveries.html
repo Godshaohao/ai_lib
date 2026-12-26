@@ -1,0 +1,16 @@
+<!-- TAB 4: 交付顺序与分组 -->
+<div id="tab-deliveries" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-deliveries" hidden>
+  {% if track_info and track_info.is_multi_track %}
+  <div class="boundary-strip boundary-strip-neutral mb-sm">
+    <div><strong>多业务 IP 交付分组</strong> · 共 <span class="num">{{ available_tracks|length }}</span> 个业务 IP，重新识别不覆盖已人工确认项。</div>
+    <form class="inline-form" method="post" action="{{ url_for('partition_action') }}">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="vendor" value="{{ vendor }}">
+      <input type="hidden" name="library" value="{{ library }}">
+      {% if business_ip %}<input type="hidden" name="ip" value="{{ business_ip }}">{% endif %}
+      <button type="submit" class="secondary btn-xs">重新识别 IP 归属</button>
+    </form>
+  </div>
+  {% endif %}
+  {% include "sequence_organizer_panel.html" %}
+</div>

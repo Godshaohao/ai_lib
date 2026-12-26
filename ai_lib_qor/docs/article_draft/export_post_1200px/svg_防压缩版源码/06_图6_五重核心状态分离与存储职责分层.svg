@@ -1,0 +1,137 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="910" viewBox="0 0 1200 910">
+
+  <defs>
+    <style>
+      text { font-family: 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif; }
+      .card-title { font-size: 27px; font-weight: 700; fill: #152838; }
+      .lane-teal { font-size: 20px; font-weight: 700; fill: #0C5F59; }
+      .lane-blue { font-size: 20px; font-weight: 700; fill: #224B7A; }
+      .lane-amber { font-size: 20px; font-weight: 700; fill: #91520C; }
+      .lane-rose { font-size: 20px; font-weight: 700; fill: #942F2A; }
+      .lane-slate { font-size: 20px; font-weight: 700; fill: #2C4154; }
+      .box-title { font-size: 20px; font-weight: 700; fill: #152838; }
+      .box-title-teal { font-size: 20px; font-weight: 700; fill: #0B554F; }
+      .box-title-blue { font-size: 20px; font-weight: 700; fill: #1C436E; }
+      .box-title-amber { font-size: 20px; font-weight: 700; fill: #854909; }
+      .box-title-rose { font-size: 20px; font-weight: 700; fill: #8A2924; }
+      .box-sub { font-size: 17.5px; font-weight: 500; fill: #3E5366; }
+      .box-sub-amber { font-size: 17.5px; font-weight: 500; fill: #73440E; }
+      .badge { font-size: 17px; font-weight: 700; fill: #FFFFFF; }
+      .banner { font-size: 18px; font-weight: 700; fill: #FFFFFF; }
+      .arr-lbl-teal { font-size: 17px; font-weight: 700; fill: #0C5F59; }
+      .arr-lbl-blue { font-size: 17px; font-weight: 700; fill: #224B7A; }
+      .arr-lbl-amber { font-size: 17px; font-weight: 700; fill: #91520C; }
+      .foot { font-size: 16.5px; font-weight: 500; fill: #4E6375; }
+    </style>
+    <marker id="arr-teal" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#0F766E"/>
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#34669C"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#B56812"/>
+    </marker>
+  </defs>
+
+  <rect x="6" y="6" width="1188" height="898" rx="20" ry="20" fill="#F3F7F9" stroke="#C8D7E0" stroke-width="2"/>
+
+  <text x="34" y="48" class="card-title">核心状态红线与存储职责分层：让多入口共享同一份可信事实</text>
+
+  <!-- Band 1: 5 Core States Strictly Separated (3 on top + 2 on bottom) -->
+  <rect x="34" y="70" width="1132" height="222" rx="16" fill="#FFFFFF" stroke="#D5A6A2" stroke-width="2"/>
+  <text x="56" y="104" class="lane-rose">五重核心状态严格分离（绝不把“扫描到”“检查通过”等同于“已正式合入”）</text>
+
+  <!-- Row 1: 3 states -->
+  <rect x="56" y="122" width="320" height="68" rx="11" fill="#EAF5F3" stroke="#0F766E" stroke-width="2"/>
+  <text x="216" y="152" text-anchor="middle" class="box-title-teal">RAW 扫描观察</text>
+  <text x="216" y="178" text-anchor="middle" class="box-sub">外部目录原始交付事实</text>
+
+  <circle cx="408" cy="156" r="18" fill="#FDF0EF" stroke="#C4564F" stroke-width="2"/>
+  <text x="408" y="163" text-anchor="middle" style="font-size:21px; font-weight:800; fill:#942F2A;">≠</text>
+
+  <rect x="440" y="122" width="320" height="68" rx="11" fill="#EAF5F3" stroke="#0F766E" stroke-width="2"/>
+  <text x="600" y="152" text-anchor="middle" class="box-title-teal">有效版本 Rev</text>
+  <text x="600" y="178" text-anchor="middle" class="box-sub">按业务 IP 独立分轨组装</text>
+
+  <circle cx="792" cy="156" r="18" fill="#FDF0EF" stroke="#C4564F" stroke-width="2"/>
+  <text x="792" y="163" text-anchor="middle" style="font-size:21px; font-weight:800; fill:#942F2A;">≠</text>
+
+  <rect x="824" y="122" width="320" height="68" rx="11" fill="#EAF5F3" stroke="#0F766E" stroke-width="2"/>
+  <text x="984" y="152" text-anchor="middle" class="box-title-teal">CheckResult PASS</text>
+  <text x="984" y="178" text-anchor="middle" class="box-sub">已覆盖检查项无异常</text>
+
+  <!-- Row 2: 2 states centered -->
+  <circle cx="196" cy="242" r="18" fill="#FDF0EF" stroke="#C4564F" stroke-width="2"/>
+  <text x="196" y="249" text-anchor="middle" style="font-size:21px; font-weight:800; fill:#942F2A;">≠</text>
+
+  <rect x="230" y="208" width="356" height="68" rx="11" fill="#FDF3E3" stroke="#D18120" stroke-width="2"/>
+  <text x="408" y="238" text-anchor="middle" class="box-title-amber">人工采纳指针</text>
+  <text x="408" y="264" text-anchor="middle" class="box-sub-amber">工程师显式签核记录（与计算最新分离）</text>
+
+  <circle cx="624" cy="242" r="18" fill="#FDF0EF" stroke="#C4564F" stroke-width="2"/>
+  <text x="624" y="249" text-anchor="middle" style="font-size:21px; font-weight:800; fill:#942F2A;">≠</text>
+
+  <rect x="658" y="208" width="376" height="68" rx="11" fill="#EDF3FA" stroke="#34669C" stroke-width="2"/>
+  <text x="846" y="238" text-anchor="middle" class="box-title-blue">NL 正式实际合入</text>
+  <text x="846" y="264" text-anchor="middle" class="box-sub">以正式目录再盘点快照为准</text>
+
+  <!-- Band 2: Two-column Storage Architecture -->
+  <!-- Left: Authoritative -->
+  <rect x="34" y="314" width="538" height="366" rx="16" fill="#EAF5F3" stroke="#0F766E" stroke-width="2.2"/>
+  <text x="56" y="350" class="lane-teal">权威归档与配置层（严禁自动覆写）</text>
+
+  <rect x="56" y="368" width="494" height="88" rx="11" fill="#FFFFFF" stroke="#85BEB8" stroke-width="1.8"/>
+  <text x="76" y="400" class="box-title-teal">不可变历史归档（JSON）</text>
+  <text x="76" y="432" class="box-sub">Delivery / Formal 快照 / 多 IP 分轨 Effective Rev</text>
+
+  <rect x="56" y="470" width="494" height="88" rx="11" fill="#FFFFFF" stroke="#85BEB8" stroke-width="1.8"/>
+  <text x="76" y="502" class="box-title-teal">人工决策配置与状态指针</text>
+  <text x="76" y="534" class="box-sub">业务分轨 tracks、Corner 验收、配对与采纳指针</text>
+
+  <rect x="56" y="572" width="494" height="88" rx="11" fill="#FFFFFF" stroke="#85BEB8" stroke-width="1.8"/>
+  <text x="76" y="604" class="box-title-teal">权威检查结论与审计（JSONL）</text>
+  <text x="76" y="636" class="box-sub">RAW/Formal CheckResult、决策事件与审查纪要</text>
+
+  <!-- Middle Arrow -->
+  <line x1="572" y1="497" x2="622" y2="497" stroke="#34669C" stroke-width="2.8" marker-end="url(#arr-blue)"/>
+  <text x="598" y="476" text-anchor="middle" class="arr-lbl-blue" style="font-size:15.5px;">派生</text>
+  <text x="598" y="528" text-anchor="middle" class="arr-lbl-blue" style="font-size:15.5px;">重建</text>
+
+  <!-- Right: Rebuildable -->
+  <rect x="628" y="314" width="538" height="366" rx="16" fill="#EDF3FA" stroke="#34669C" stroke-width="2.2"/>
+  <text x="650" y="350" class="lane-blue">可重建投影与缓存层（随时可重建）</text>
+
+  <rect x="650" y="368" width="494" height="88" rx="11" fill="#FFFFFF" stroke="#9AB8D8" stroke-width="1.8"/>
+  <text x="670" y="400" class="box-title-blue">L3 统一文件索引（FileIndex）</text>
+  <text x="670" y="432" class="box-sub">串联交付与版本来源，按指纹跳过未变库</text>
+
+  <rect x="650" y="470" width="494" height="88" rx="11" fill="#FFFFFF" stroke="#9AB8D8" stroke-width="1.8"/>
+  <text x="670" y="502" class="box-title-blue">跨版本共享解析事实池（FileFacts）</text>
+  <text x="670" y="534" class="box-sub">按文件内容哈希共享解析结果，免重复解析</text>
+
+  <rect x="650" y="572" width="494" height="88" rx="11" fill="#FFFFFF" stroke="#9AB8D8" stroke-width="1.8"/>
+  <text x="670" y="604" class="box-title-blue">可选 SQLite 查询投影 + 报表缓存</text>
+  <text x="670" y="636" class="box-sub">支撑快速检索；故障或禁用时回退纯文件读取</text>
+
+  <!-- Arrows down -->
+  <line x1="303" y1="680" x2="303" y2="718" stroke="#0F766E" stroke-width="2.6" marker-end="url(#arr-teal)"/>
+  <line x1="897" y1="680" x2="897" y2="718" stroke="#34669C" stroke-width="2.6" marker-end="url(#arr-blue)"/>
+
+  <!-- Band 3: Unified ReadModel Consumers -->
+  <rect x="34" y="726" width="1132" height="154" rx="16" fill="#FFFFFF" stroke="#8CA6BA" stroke-width="2"/>
+  <text x="56" y="760" class="lane-slate">统一只读查询语义（打开页面不扫描 RAW、不改写版本、不各自重算）</text>
+
+  <rect x="56" y="776" width="346" height="42" rx="9" fill="#EDF3FA" stroke="#34669C" stroke-width="1.6"/>
+  <text x="229" y="804" text-anchor="middle" class="box-title-blue" style="font-size:18.5px;">Web 工作台 &amp; 静态门户</text>
+
+  <rect x="427" y="776" width="346" height="42" rx="9" fill="#EDF3FA" stroke="#34669C" stroke-width="1.6"/>
+  <text x="600" y="804" text-anchor="middle" class="box-title-blue" style="font-size:18.5px;">CLI 命令行 &amp; 只读 API</text>
+
+  <rect x="798" y="776" width="346" height="42" rx="9" fill="#EAF5F3" stroke="#0F766E" stroke-width="1.6"/>
+  <text x="971" y="804" text-anchor="middle" class="box-title-teal" style="font-size:18.5px;">Excel / 离线 HTML 报告</text>
+
+  <rect x="270" y="828" width="660" height="38" rx="9" fill="#FDF3E3" stroke="#D18120" stroke-width="1.6"/>
+  <text x="600" y="854" text-anchor="middle" class="box-title-amber" style="font-size:18.5px;">pd_lib_agent 只读查询工具 &amp; 库问答引擎</text>
+
+</svg>

@@ -1,0 +1,20 @@
+[package]
+name = "qor-checks"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Layer 3: Pluggable QoR check plugins, linear PVT/RC lexer, Union-Find LEF pairing, and external subprocess JSON plugin protocol."
+
+[dependencies]
+once_cell.workspace = true
+qor-facts.workspace = true
+qor-sources.workspace = true
+qor-versions.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

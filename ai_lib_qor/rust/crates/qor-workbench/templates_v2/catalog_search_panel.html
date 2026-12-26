@@ -1,0 +1,185 @@
+<section id="catalog-section" class="card scroll-anchor" aria-label="跨库检索面板"
+         data-api-summary="{{ url_for('api_catalog_summary') }}"
+         data-api-check-items="{{ url_for('api_catalog_check_items') }}"
+         data-api-changes="{{ url_for('api_catalog_changes') }}"
+         data-api-objects="{{ url_for('api_catalog_objects') }}"
+         data-api-corners="{{ url_for('api_catalog_corners') }}"
+         data-api-rebuild="{{ url_for('api_catalog_rebuild') }}"
+         data-library-url="{{ url_for('library_page') }}"
+         data-index-url="{{ url_for('index_page') }}"
+         data-check-view-url="{{ url_for('check_view_page') }}"
+         data-csrf="{{ csrf }}"
+         {% if cur_domain != 'catalog' %}hidden{% endif %}>
+  <!-- 第 1 层：搜索前置主轴 + 供应商范围 + 最新版口径 -->
+  <div class="catalog-hero-bar">
+    <div class="search-wrap catalog-search-primary">
+      <svg class="ico ico-sm search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+      <input type="search" id="cat-q" class="search-input" aria-label="跨库关键词搜索" placeholder="搜索规则 ID、库名、Macro / Cell 或 Corner（如 slow+125c）…" autocomplete="off" spellcheck="false" oninput="scheduleCatalogQuery()">
+    </div>
+    <div class="toolbar-group catalog-hero-controls">
+      {% if vendor_summary|length <= 4 and vendor_summary|length > 1 %}
+      <input type="hidden" id="cat-vendor" value="">
+      <div class="filter-chip-group" id="cat-vendor-chips" role="group" aria-label="按供应商切换">
+        <button type="button" class="filter-chip active" aria-pressed="true" data-val="" onclick="setCatalogSegFilter('vendor','',this)">全部供应商</button>
+        {% for vname, vcnt in vendor_summary %}
+        <button type="button" class="filter-chip" aria-pressed="false" data-val="{{ vname }}" title="按供应商 {{ vname }} 筛选（共 {{ vcnt }} 个来源库）" onclick="setCatalogSegFilter('vendor',{{ vname|tojson|forceescape }},this)" translate="no">{{ vname }} <span class="num">{{ vcnt }}库</span></button>
+        {% endfor %}
+      </div>
+      {% else %}
+      <select id="cat-vendor" class="ctrl-sm" aria-label="按供应商筛选" onchange="runCatalogQuery(0)">
+        <option value="">全部供应商</option>
+        {% for vname, vcnt in vendor_summary %}
+        <option value="{{ vname }}">{{ vname }} ({{ vcnt }})</option>
+        {% endfor %}
+      </select>
+      {% endif %}
+      <label class="catalog-latest-toggle">
+        <input type="checkbox" id="cat-latest-only" checked onchange="runCatalogQuery(0)">
+        <span>仅最新有效版</span>
+      </label>
+      <span id="catalog-match-count" class="muted text-xs num" aria-live="polite">加载中…</span>
+      <button type="button" id="cat-reset-btn" class="ghost btn-xs" hidden onclick="resetCatalogFilters()">重置</button>
+    </div>
+  </div>
+
+  <!-- 4 个业务检索维度切换 -->
+  <div class="catalog-kpi-bar" role="tablist" aria-label="跨库检索维度切换">
+    <button type="button" class="catalog-kpi-btn active" data-cat-tab="check-items" role="tab" aria-selected="true" onclick="switchCatalogTab('check-items', this)">
+      <span class="catalog-kpi-label">规则检查结果</span>
+      <strong class="catalog-kpi-num num" id="cat-count-check-items">—</strong>
+      <span class="catalog-kpi-sub" id="cat-sub-check-items">跨库排查失败与风险规则</span>
+    </button>
+    <button type="button" class="catalog-kpi-btn" data-cat-tab="changes" role="tab" aria-selected="false" tabindex="-1" onclick="switchCatalogTab('changes', this)">
+      <span class="catalog-kpi-label">Macro / Cell 跨版本变更</span>
+      <strong class="catalog-kpi-num num" id="cat-count-changes">—</strong>
+      <span class="catalog-kpi-sub">跨版本尺寸 / Pin / 模块变化</span>
+    </button>
+    <button type="button" class="catalog-kpi-btn" data-cat-tab="objects" role="tab" aria-selected="false" tabindex="-1" onclick="switchCatalogTab('objects', this)">
+      <span class="catalog-kpi-label">Cell / Macro 目录</span>
+      <strong class="catalog-kpi-num num" id="cat-count-objects">—</strong>
+      <span class="catalog-kpi-sub">按对象名跨库定位归属</span>
+    </button>
+    <button type="button" class="catalog-kpi-btn" data-cat-tab="corners" role="tab" aria-selected="false" tabindex="-1" onclick="switchCatalogTab('corners', this)">
+      <span class="catalog-kpi-label">Corner / View 清单</span>
+      <strong class="catalog-kpi-num num" id="cat-count-corners">—</strong>
+      <span class="catalog-kpi-sub">RAW 有效版文件 · 支持 slow+125c</span>
+    </button>
+  </div>
+
+  <!-- 禁用/状态提示条 -->
+  <div id="catalog-notice" class="alert-strip alert-strip-warn" role="status" hidden></div>
+
+  <!-- 第 2 层：当前维度单一精筛条（无重复下拉与重复芯片） -->
+  <div class="catalog-subfilter-bar">
+    <div class="toolbar-group catalog-subfilter-controls">
+      <!-- 规则风险：结论分段切换（规则 ID 由右侧快捷风险芯片承载，不重复下拉） -->
+      <input type="hidden" id="cat-result" value="">
+      <input type="hidden" id="cat-check-id" value="">
+      <div class="seg" id="cat-result-seg" data-cat-filter="check-items" role="group" aria-label="按规则结论切换">
+        <button type="button" class="active" aria-pressed="true" data-val="" onclick="setCatalogSegFilter('result','',this)">全部</button>
+        <button type="button" aria-pressed="false" data-val="FAIL" onclick="setCatalogSegFilter('result','FAIL',this)">失败</button>
+        <button type="button" aria-pressed="false" data-val="INCONCLUSIVE" onclick="setCatalogSegFilter('result','INCONCLUSIVE',this)">无法判定</button>
+        <button type="button" aria-pressed="false" data-val="PASS" onclick="setCatalogSegFilter('result','PASS',this)">通过</button>
+      </div>
+
+      <!-- 对象目录：4 项固定枚举分段切换（带实时计数，不再重复渲染下方芯片） -->
+      <input type="hidden" id="cat-object-type" value="">
+      <div class="seg" id="cat-object-type-seg" data-cat-filter="objects" role="group" aria-label="按对象类型切换" hidden>
+        <button type="button" class="active" aria-pressed="true" data-val="" onclick="setCatalogSegFilter('object-type','',this)">全部类型</button>
+        <button type="button" aria-pressed="false" data-val="MACRO" onclick="setCatalogSegFilter('object-type','MACRO',this)">MACRO</button>
+        <button type="button" aria-pressed="false" data-val="CELL" onclick="setCatalogSegFilter('object-type','CELL',this)">CELL</button>
+        <button type="button" aria-pressed="false" data-val="MODULE" onclick="setCatalogSegFilter('object-type','MODULE',this)">MODULE</button>
+        <button type="button" aria-pressed="false" data-val="SUBCKT" onclick="setCatalogSegFilter('object-type','SUBCKT',this)">SUBCKT</button>
+      </div>
+
+      <!-- 变更专属类型下拉（单一入口，不重复渲染芯片） -->
+      <select id="cat-change-kind" class="ctrl-sm" data-cat-filter="changes" aria-label="按变更类型筛选" onchange="runCatalogQuery(0)" hidden>
+        <option value="">全部变更类型</option>
+      </select>
+
+      <!-- 对象变更 / 对象目录共用 View 下拉（Corner 页由右侧 View 快捷芯片承载） -->
+      <select id="cat-view" class="ctrl-sm" data-cat-filter="changes,objects" aria-label="按 View 筛选" onchange="runCatalogQuery(0)" hidden>
+        <option value="">全部 View</option>
+        <option value="LIBERTY">LIBERTY</option>
+        <option value="LEF">LEF</option>
+        <option value="DB">DB</option>
+        <option value="VERILOG">VERILOG</option>
+        <option value="CDL">CDL</option>
+        <option value="SPICE">SPICE</option>
+        <option value="GDS">GDS</option>
+      </select>
+    </div>
+
+    <!-- 动态快捷芯片：仅在 check-items（规则风险）与 corners（View 分布）展示，零重复 -->
+    <div id="catalog-summary-strip" class="catalog-summary-strip" aria-label="当前维度快捷筛选"></div>
+    <button type="button" id="cat-group-toggle" class="secondary btn-xs" data-cat-filter="check-items" onclick="toggleCatRuleGrouping(this)" title="按规则 ID 分组折叠，避免万条规则平铺">按规则分组折叠</button>
+  </div>
+
+  <!-- 分组折叠容器（按规则 ID 规整，万条不卡顿） -->
+  <div id="catalog-grouped-wrap" hidden style="padding:10px 14px"></div>
+
+  <!-- 结果表格 -->
+  <div class="table-wrap catalog-table-wrap" id="catalog-flat-wrap">
+    <table class="data-table table-dense catalog-table" id="catalog-result-table">
+      <thead id="catalog-thead"></thead>
+      <tbody id="catalog-tbody">
+        <tr><td class="muted">正在加载跨库检索数据…</td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <!-- 分页条 -->
+  <div class="toolbar catalog-pager-bar" id="catalog-pager" hidden>
+    <span id="catalog-page-info" class="muted text-xs num"></span>
+    <div class="toolbar-group">
+      <button type="button" id="cat-prev-btn" class="ghost btn-xs" onclick="stepCatalogPage(-1)">← 上一页</button>
+      <button type="button" id="cat-next-btn" class="secondary btn-xs" onclick="stepCatalogPage(1)">下一页 →</button>
+    </div>
+  </div>
+  <script>
+  let _catGroupedOn = false;
+  async function toggleCatRuleGrouping(btn) {
+    _catGroupedOn = !_catGroupedOn;
+    const gWrap = document.getElementById('catalog-grouped-wrap');
+    const fWrap = document.getElementById('catalog-flat-wrap');
+    if (btn) btn.textContent = _catGroupedOn ? '切回平铺分页' : '按规则分组折叠';
+    gWrap.hidden = !_catGroupedOn;
+    fWrap.hidden = _catGroupedOn;
+    if (!_catGroupedOn) return;
+    gWrap.innerHTML = '<div class="muted text-xs">正在按规则 ID 分组聚合…</div>';
+    try {
+      const q = document.getElementById('cat-q')?.value || '';
+      const vendor = document.getElementById('cat-vendor')?.value || '';
+      const result = document.getElementById('cat-result')?.value || '';
+      const qs = new URLSearchParams({ q, vendor, result, limit: '500' });
+      const r = await fetch('/api/v1/catalog/check-items?' + qs.toString());
+      const d = await r.json();
+      const groups = d.rule_groups || [];
+      if (!groups.length) { gWrap.innerHTML = '<div class="muted text-xs">无匹配规则结果。</div>'; return; }
+      gWrap.innerHTML = groups.map(g => {
+        const rows = (g.entries || []).slice(0, 50).map(e => `
+          <tr>
+            <td><a href="/path/check/view?vendor=${encodeURIComponent(e.vendor)}&library=${encodeURIComponent(e.library)}&name=${encodeURIComponent(e.check_name||'')}"><strong>${e.library}</strong></a> <span class="muted text-xs">${e.vendor} · ${e.revision||''}</span></td>
+            <td><span class="tag ${e.result==='FAIL'?'tag-failed':(e.result==='PASS'?'tag-new':'tag-partial')} tag-sm">${e.result}</span></td>
+            <td class="text-xs muted">${e.coverage||''}</td>
+            <td class="num text-xs">${e.findings_count||0}</td>
+            <td class="text-xs">${e.detail||''}</td>
+          </tr>`).join('');
+        const more = (g.entries || []).length > 50 ? `<div class="muted text-xs" style="padding:6px 10px">仅展示组内前 50 / ${g.entries.length} 条，请通过上方筛选缩小范围或切回平铺分页。</div>` : '';
+        return `<details class="check-rule" ${g.priority===2?'open':''}>
+          <summary>
+            <span class="check-rule-title"><strong>${g.title}</strong> <code class="mono text-xs muted">${g.check_id}</code></span>
+            <span class="check-rule-tags">
+              ${g.fail_count?`<span class="tag tag-failed tag-sm">失败 ${g.fail_count}</span>`:''}
+              ${g.inconclusive_count?`<span class="tag tag-partial tag-sm">无法判定 ${g.inconclusive_count}</span>`:''}
+              ${g.pass_count?`<span class="tag tag-new tag-sm">通过 ${g.pass_count}</span>`:''}
+              <span class="muted text-xs">共 ${g.total_count} 条 ▾</span>
+            </span>
+          </summary>
+          <div style="padding:8px 12px"><div class="table-wrap"><table class="table-dense"><thead><tr><th>供应商 / 库</th><th>结论</th><th>覆盖度</th><th>差异数</th><th>说明</th></tr></thead><tbody>${rows}</tbody></table></div>${more}</div>
+        </details>`;
+      }).join('');
+    } catch (e) { gWrap.innerHTML = '<div class="muted text-xs">分组加载失败：' + e.message + '</div>'; }
+  }
+  </script>
+</section>

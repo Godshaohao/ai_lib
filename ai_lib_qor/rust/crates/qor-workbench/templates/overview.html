@@ -1,0 +1,537 @@
+{% extends "base.html" %}
+{% block title %}{% if active_tab == 'libraries' %}全部 IP 库{% elif active_tab == 'search' %}跨库多维检索{% else %}待办总览{% endif %}{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1 class="page-title">
+      {% if active_tab == 'libraries' %}全部 IP 库{% elif active_tab == 'search' %}跨库多维检索{% else %}待办分诊总览{% endif %}
+    </h1>
+    <div class="page-sub">只读查看已归档交付、多业务 IP 轨道、质检结论与签核状态（打开页面不扫描外部 RAW；全表支持多维筛选、列排序与万级自动分页）</div>
+  </div>
+  <div class="actions">
+    <button type="button" class="btn btn-sm" onclick="toggleAgentFloat(true)">✦ 打开 pd_lib_agent 浮窗</button>
+    <a class="btn btn-sm" href="/path/overview/export.xlsx">导出总览 Excel</a>
+    <div class="dropdown">
+      <button type="button" class="btn btn-sm" onclick="toggleDropdown(this)">更多操作 ▾</button>
+      <div class="dropdown-menu">
+        <a href="/system">系统与运维（数据源 / LLM 配置）</a>
+        <a href="/path/formal">查看 Formal 正式资产 (NL)</a>
+        <button type="button" onclick="rebuildCatalog()">重建本地查询缓存</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Pure Business KPI Bar -->
+<div class="kpis">
+  <div class="kpi {{ 'kpi-alert' if triage.fail_count > 0 else ('kpi-warn' if triage.inconclusive_count > 0 else 'kpi-brand') }}" onclick="quickFilterOv('issue')">
+    <div class="kpi-num">{{ triage.fail_count + triage.inconclusive_count }}</div>
+    <div class="kpi-label">质检阻断 / 无法判定</div>
+    <div class="kpi-detail">{{ triage.fail_count }} 阻断 · {{ triage.inconclusive_count }} 无法判定</div>
+  </div>
+  <div class="kpi {{ 'kpi-warn' if triage.unchecked_count > 0 else '' }}" onclick="quickFilterOv('unchecked')">
+    <div class="kpi-num">{{ triage.unchecked_count }}</div>
+    <div class="kpi-label">待建版 / 尚未检查</div>
+    <div class="kpi-detail">新交付或尚无质量证据</div>
+  </div>
+  <div class="kpi kpi-brand" onclick="quickFilterOv('unaccepted')">
+    <div class="kpi-num">{{ triage.pending_accept_count }}</div>
+    <div class="kpi-label">已检待人工签核</div>
+    <div class="kpi-detail">已签核 {{ triage.accepted_count }} / {{ triage.total_libraries }} 库</div>
+  </div>
+  <div class="kpi" onclick="quickFilterOv('all')">
+    <div class="kpi-num">{{ triage.total_libraries }}</div>
+    <div class="kpi-label">已归档 IP 库总数</div>
+    <div class="kpi-detail">{{ triage.vendor_count }} 供应商 · {{ triage.delivery_count }} 批交付</div>
+  </div>
+</div>
+
+<!-- Single-level Workspace Tabs -->
+<div class="tabs" role="tablist">
+  <a class="tab {{ 'active' if active_tab == 'triage' else '' }}" href="/">需要处理的库 ({{ triage.actionable_count }})</a>
+  <a class="tab {{ 'active' if active_tab == 'libraries' else '' }}" href="/?tab=libraries">全部 IP 库 ({{ triage.total_libraries }})</a>
+  <a class="tab {{ 'active' if active_tab == 'search' else '' }}" href="/?tab=search">跨库多维检索 (4 维度)</a>
+</div>
+
+{% if active_tab == 'search' %}
+<!-- 4-Dimension Cross-Library Catalog Search with Grouped Folding + Pagination -->
+<div class="kpis" style="margin-bottom:14px">
+  <div class="kpi kpi-brand" onclick="switchCatDim('check_items', this)">
+    <div class="kpi-num">{{ catalog_4dim.rule_groups|length }} 规则 / {{ catalog_4dim.check_items|length }} 条</div>
+    <div class="kpi-label">规则检查结果（按规则折叠）</div>
+    <div class="kpi-detail">自动按规则规整与分页，万条不卡顿</div>
+  </div>
+  <div class="kpi" onclick="switchCatDim('changes', this)">
+    <div class="kpi-num">{{ catalog_4dim.changes|length }}</div>
+    <div class="kpi-label">Macro / Cell 跨版变更</div>
+    <div class="kpi-detail">尺寸、引脚与工作条件变化</div>
+  </div>
+  <div class="kpi" onclick="switchCatDim('objects', this)">
+    <div class="kpi-num">{{ catalog_4dim.objects|length }}</div>
+    <div class="kpi-label">Cell / Macro 对象目录</div>
+    <div class="kpi-detail">按对象名跨库定位归属</div>
+  </div>
+  <div class="kpi" onclick="switchCatDim('corners', this)">
+    <div class="kpi-num">{{ catalog_4dim.corners|length }}</div>
+    <div class="kpi-label">Corner / View 文件清单</div>
+    <div class="kpi-detail">支持 PVT / RC 多维筛选排序</div>
+  </div>
+</div>
+
+<!-- Dim 1: Check Items (Default Grouped & Collapsible by Rule ID + Optional Paginated Flat Mode) -->
+<div class="card cat-pane" id="cat-pane-check_items">
+  <div class="card-head">
+    <h2>跨库规则检查结果（{{ catalog_4dim.rule_groups|length }} 项规则 · {{ catalog_4dim.check_items|length }} 条结论）</h2>
+    <div class="actions">
+      <div class="seg" role="group" aria-label="规则展示方式">
+        <button type="button" class="active" id="btn-cat-grouped" onclick="switchRuleMode('grouped')">按规则分组折叠</button>
+        <button type="button" id="btn-cat-flat" onclick="switchRuleMode('flat')">平铺分页视图</button>
+      </div>
+      <button type="button" class="btn btn-xs" onclick="toggleAllRuleGroups('#cat-rule-grouped', true)">全部展开</button>
+      <button type="button" class="btn btn-xs" onclick="toggleAllRuleGroups('#cat-rule-grouped', false)">全部折叠</button>
+    </div>
+  </div>
+  <div class="card-body">
+    <!-- Grouped View (Default: prevents 10,000-row flat scroll wall) -->
+    <div id="cat-rule-grouped">
+      <div class="filter-bar">
+        <div class="filter-group">
+          <div class="seg" id="cat-grp-status">
+            <button type="button" class="active" onclick="filterRuleGroups('all', this)">全部规则 ({{ catalog_4dim.rule_groups|length }})</button>
+            <button type="button" onclick="filterRuleGroups('FAIL', this)">含阻断 FAIL</button>
+            <button type="button" onclick="filterRuleGroups('INCONCLUSIVE', this)">含无法判定</button>
+            <button type="button" onclick="filterRuleGroups('PASS', this)">全通过</button>
+          </div>
+        </div>
+        <div class="filter-group">
+          <input id="cat-grp-search" class="input" style="min-width:240px" placeholder="按规则 ID、库名或供应商筛选分组…" oninput="filterRuleGroups()">
+          <span id="cat-grp-count" class="qt-count">共 {{ catalog_4dim.rule_groups|length }} 项规则</span>
+        </div>
+      </div>
+
+      {% for g in catalog_4dim.rule_groups %}
+      <details class="rule-group prio-{{ g.priority }}"
+               data-rule-group
+               data-has-fail="{{ '1' if g.fail_count > 0 else '0' }}"
+               data-has-inc="{{ '1' if g.inconclusive_count > 0 else '0' }}"
+               data-hay="{{ (g.check_id ~ ' ' ~ (g.check_id | short_rule_title(g.check_id)))|lower }}"
+               {% if g.priority == 2 %}open{% endif %}>
+        <summary>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span>{{ g.check_id | short_rule_title(g.check_id) }}</span>
+            <code class="mono muted">{{ g.check_id }}</code>
+            <span class="muted" style="font-size:12px;font-weight:500">覆盖 {{ g.libraries_count }} 库 · 共 {{ g.total_count }} 条</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            {% if g.fail_count %}<span class="badge b-FAIL">阻断 {{ g.fail_count }}</span>{% endif %}
+            {% if g.inconclusive_count %}<span class="badge b-INCONCLUSIVE">无法判定 {{ g.inconclusive_count }}</span>{% endif %}
+            {% if g.pass_count %}<span class="badge b-PASS">通过 {{ g.pass_count }}</span>{% endif %}
+            {% if g.findings_total %}<span class="badge b-QUIET">{{ g.findings_total }} 差异</span>{% endif %}
+            <span class="muted" style="font-size:11.5px">展开/收起 ▾</span>
+          </div>
+        </summary>
+        <div class="rule-group-body" data-qor-panel data-page-size="25">
+          <div class="filter-bar">
+            <div class="filter-group">
+              <div class="seg" data-qt-chip-group="result">
+                <button type="button" class="active" data-val="all">全部 ({{ g.total_count }})</button>
+                <button type="button" data-val="FAIL">FAIL ({{ g.fail_count }})</button>
+                <button type="button" data-val="INCONCLUSIVE">无法判定 ({{ g.inconclusive_count }})</button>
+                <button type="button" data-val="PASS">PASS ({{ g.pass_count }})</button>
+              </div>
+              <select class="input" data-qt-filter="vendor">
+                <option value="">全部供应商</option>
+                {% for vname, _ in vendor_summary %}<option value="{{ vname }}">{{ vname }}</option>{% endfor %}
+              </select>
+            </div>
+            <div class="filter-group">
+              <input class="input" style="min-width:210px" data-qt-search placeholder="组内搜索库名或说明…">
+              <span class="qt-count" data-qt-count></span>
+              <button type="button" class="btn btn-xs" data-qt-reset hidden>重置</button>
+            </div>
+          </div>
+          <div class="table-frame">
+            <table>
+              <thead>
+                <tr>
+                  <th data-sort="text">供应商 / 库</th>
+                  <th data-sort="severity">结论</th>
+                  <th data-sort="text">覆盖度</th>
+                  <th data-sort="num">差异数</th>
+                  <th data-sort="text">说明</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for c in g.items %}
+                <tr data-vendor="{{ c.vendor }}" data-result="{{ c.result }}">
+                  <td><a href="/path/check/view?vendor={{ c.vendor }}&library={{ c.library }}&name={{ c.check_name }}"><strong>{{ c.library }}</strong></a><span class="sub">{{ c.vendor }} · {{ c.revision }}</span></td>
+                  <td data-sort-val="{{ c.result }}"><span class="badge b-{{ c.result }}">{{ c.result }}</span></td>
+                  <td class="muted">{{ c.coverage }}</td>
+                  <td class="mono">{{ c.findings_count }}</td>
+                  <td>{{ c.detail }}</td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </details>
+      {% else %}
+      <div class="empty">暂无跨库规则检查记录。</div>
+      {% endfor %}
+    </div>
+
+    <!-- Optional Flat Paginated View -->
+    <div id="cat-rule-flat" style="display:none" data-qor-panel data-page-size="25">
+      <div class="filter-bar">
+        <div class="filter-group">
+          <div class="seg" data-qt-chip-group="result">
+            <button type="button" class="active" data-val="all">全部</button>
+            <button type="button" data-val="FAIL">阻断 FAIL</button>
+            <button type="button" data-val="INCONCLUSIVE">无法判定</button>
+            <button type="button" data-val="PASS">通过</button>
+          </div>
+          <select class="input" data-qt-filter="vendor">
+            <option value="">全部供应商</option>
+            {% for vname, _ in vendor_summary %}<option value="{{ vname }}">{{ vname }}</option>{% endfor %}
+          </select>
+        </div>
+        <div class="filter-group">
+          <input class="input" style="min-width:240px" data-qt-search placeholder="搜索规则 ID、库名或说明…">
+          <span class="qt-count" data-qt-count></span>
+          <button type="button" class="btn btn-xs" data-qt-reset hidden>重置</button>
+        </div>
+      </div>
+      <div class="table-frame">
+        <table>
+          <thead>
+            <tr>
+              <th data-sort="text">供应商 / 库</th>
+              <th data-sort="text">规则 ID</th>
+              <th data-sort="severity">结论</th>
+              <th data-sort="text">覆盖度</th>
+              <th data-sort="num">差异数</th>
+              <th data-sort="text">说明</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for c in catalog_4dim.check_items %}
+            <tr data-vendor="{{ c.vendor }}" data-result="{{ c.result }}">
+              <td><a href="/path/check/view?vendor={{ c.vendor }}&library={{ c.library }}&name={{ c.check_name }}"><strong>{{ c.library }}</strong></a><span class="sub">{{ c.vendor }} · {{ c.revision }}</span></td>
+              <td class="mono">{{ c.check_id }}</td>
+              <td data-sort-val="{{ c.result }}"><span class="badge b-{{ c.result }}">{{ c.result }}</span></td>
+              <td class="muted">{{ c.coverage }}</td>
+              <td class="mono">{{ c.findings_count }}</td>
+              <td>{{ c.detail }}</td>
+            </tr>
+            {% else %}
+            <tr><td colspan="6" class="empty">暂无跨库规则检查记录。</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Dim 2: Object Changes -->
+<div class="card cat-pane" id="cat-pane-changes" style="display:none" data-qor-panel data-page-size="25">
+  <div class="card-head">
+    <h2>Macro / Cell 跨版本变更</h2>
+    <span class="qt-count" data-qt-count></span>
+  </div>
+  <div class="card-body">
+    <div class="filter-bar">
+      <div class="filter-group">
+        <select class="input" data-qt-filter="vendor">
+          <option value="">全部供应商</option>
+          {% for vname, _ in vendor_summary %}<option value="{{ vname }}">{{ vname }}</option>{% endfor %}
+        </select>
+        <select class="input" data-qt-filter="view">
+          <option value="">全部视图</option>
+          <option value="LEF">LEF</option><option value="LIBERTY">LIBERTY</option><option value="VERILOG">VERILOG</option><option value="CDL">CDL</option>
+        </select>
+      </div>
+      <div class="filter-group">
+        <input class="input" style="min-width:240px" data-qt-search placeholder="搜索对象名、属性或库名…">
+        <button type="button" class="btn btn-xs" data-qt-reset hidden>重置</button>
+      </div>
+    </div>
+    <div class="table-frame">
+      <table>
+        <thead><tr><th data-sort="text">库 / 版本</th><th data-sort="text">视图</th><th data-sort="text">对象名</th><th data-sort="text">属性</th><th data-sort="text">旧值</th><th data-sort="text">新值</th></tr></thead>
+        <tbody>
+          {% for ch in catalog_4dim.changes %}
+          <tr data-vendor="{{ ch.vendor }}" data-view="{{ ch.view }}">
+            <td><a href="/path/library?vendor={{ ch.vendor }}&library={{ ch.library }}"><strong>{{ ch.library }}</strong></a><span class="sub">{{ ch.vendor }} · {{ ch.revision }}</span></td>
+            <td class="mono">{{ ch.view }}</td>
+            <td class="mono"><strong>{{ ch.object_name }}</strong></td>
+            <td class="mono">{{ ch.attribute }}</td>
+            <td class="mono muted">{{ ch.old_value }}</td>
+            <td class="mono">{{ ch.new_value }}</td>
+          </tr>
+          {% else %}
+          <tr><td colspan="6" class="empty">当前最新检查报告暂无跨版本对象变更记录。</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<!-- Dim 3: Objects Directory -->
+<div class="card cat-pane" id="cat-pane-objects" style="display:none" data-qor-panel data-page-size="25">
+  <div class="card-head">
+    <h2>Cell / Macro / Module 对象目录</h2>
+    <span class="qt-count" data-qt-count></span>
+  </div>
+  <div class="card-body">
+    <div class="filter-bar">
+      <div class="filter-group">
+        <div class="seg" data-qt-chip-group="otype">
+          <button type="button" class="active" data-val="all">全部类型</button>
+          <button type="button" data-val="MACRO">MACRO</button>
+          <button type="button" data-val="CELL">CELL</button>
+          <button type="button" data-val="MODULE">MODULE</button>
+          <button type="button" data-val="SUBCKT">SUBCKT</button>
+        </div>
+        <select class="input" data-qt-filter="vendor">
+          <option value="">全部供应商</option>
+          {% for vname, _ in vendor_summary %}<option value="{{ vname }}">{{ vname }}</option>{% endfor %}
+        </select>
+      </div>
+      <div class="filter-group">
+        <input class="input" style="min-width:240px" data-qt-search placeholder="搜索 Macro / Cell 名称或库名…">
+        <button type="button" class="btn btn-xs" data-qt-reset hidden>重置</button>
+      </div>
+    </div>
+    <div class="table-frame">
+      <table>
+        <thead><tr><th data-sort="text">对象名</th><th data-sort="text">类型</th><th data-sort="text">所属库</th><th data-sort="num">信号引脚</th><th data-sort="num">PG 引脚</th><th>明细</th></tr></thead>
+        <tbody>
+          {% for o in catalog_4dim.objects %}
+          <tr data-vendor="{{ o.vendor }}" data-otype="{{ o.object_type }}">
+            <td class="mono"><strong>{{ o.name }}</strong></td>
+            <td class="mono">{{ o.object_type }}</td>
+            <td><a href="/path/library?vendor={{ o.vendor }}&library={{ o.library }}">{{ o.vendor }} / {{ o.library }}</a></td>
+            <td class="mono">{{ o.pins_count }}</td>
+            <td class="mono">{{ o.pg_pins_count }}</td>
+            <td><a href="/path/facts/view?vendor={{ o.vendor }}&library={{ o.library }}&check={{ o.check_name }}&ref={{ o.fact_ref }}">查看对象 →</a></td>
+          </tr>
+          {% else %}
+          <tr><td colspan="6" class="empty">尚无已解析的结构化对象记录。</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<!-- Dim 4: Corners & View Files -->
+<div class="card cat-pane" id="cat-pane-corners" style="display:none" data-qor-panel data-page-size="25">
+  <div class="card-head">
+    <h2>跨库 Corner / View 文件清单</h2>
+    <span class="qt-count" data-qt-count></span>
+  </div>
+  <div class="card-body">
+    <div class="filter-bar">
+      <div class="filter-group">
+        <select class="input" data-qt-filter="vendor">
+          <option value="">全部供应商</option>
+          {% for vname, _ in vendor_summary %}<option value="{{ vname }}">{{ vname }}</option>{% endfor %}
+        </select>
+        <select class="input" data-qt-filter="view">
+          <option value="">全部视图</option>
+          <option value="LIBERTY">LIBERTY</option><option value="LEF">LEF</option><option value="DB">DB</option><option value="VERILOG">VERILOG</option><option value="CDL">CDL</option><option value="SPICE">SPICE</option>
+        </select>
+      </div>
+      <div class="filter-group">
+        <input class="input" style="min-width:260px" data-qt-search value="{{ search_q }}" placeholder="搜索文件路径、Process、Voltage、Temp 或 RC…">
+        <button type="button" class="btn btn-xs" data-qt-reset hidden>重置</button>
+      </div>
+    </div>
+    <div class="table-frame">
+      <table>
+        <thead><tr><th data-sort="text">供应商 / 库</th><th data-sort="text">视图</th><th data-sort="text">相对路径</th><th data-sort="text">Process</th><th data-sort="num">Voltage</th><th data-sort="num">Temp</th><th data-sort="text">RC</th></tr></thead>
+        <tbody>
+          {% for f in catalog_4dim.corners %}
+          <tr data-vendor="{{ f.vendor }}" data-view="{{ f.view }}">
+            <td><a href="/path/library?vendor={{ f.vendor }}&library={{ f.library }}"><strong>{{ f.library }}</strong></a><span class="sub">{{ f.vendor }} · {{ f.revision }}</span></td>
+            <td class="mono">{{ f.view }}</td>
+            <td class="mono">{{ f.path }}</td>
+            <td class="mono">{{ f.process or '—' }}</td>
+            <td class="mono">{{ f.voltage or '—' }}</td>
+            <td class="mono">{{ f.temperature or '—' }}</td>
+            <td class="mono">{{ f.rc or '—' }}</td>
+          </tr>
+          {% else %}
+          <tr><td colspan="7" class="empty">暂无文件记录。</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+{% else %}
+<div class="card" id="ov-main-panel" data-qor-panel data-page-size="25">
+  <div class="card-head">
+    <h2>{% if active_tab == 'triage' %}需要处理的 IP 库（按严重度自动置顶）{% else %}全部已归档 IP 库清单{% endif %}</h2>
+    <span class="qt-count" data-qt-count></span>
+  </div>
+  <div class="card-body">
+    <div class="filter-bar">
+      <div class="filter-group">
+        <div class="seg" id="ov-chip-group" data-qt-chip-group="qcode">
+          <button type="button" class="active" data-val="all">全部</button>
+          <button type="button" data-val="issue">阻断 / 无法判定</button>
+          <button type="button" data-val="UNCHECKED">尚未检查</button>
+          <button type="button" data-val="unaccepted">待人工签核</button>
+        </div>
+        <select class="input" data-qt-filter="vendor">
+          <option value="">全部供应商</option>
+          {% for vname, vcnt in vendor_summary %}<option value="{{ vname }}">{{ vname }} ({{ vcnt }})</option>{% endfor %}
+        </select>
+        {% if ip_types %}
+        <select class="input" data-qt-filter="iptype">
+          <option value="">全部 IP 类型</option>
+          {% for t in ip_types %}<option value="{{ t }}">{{ t }}</option>{% endfor %}
+        </select>
+        {% endif %}
+      </div>
+      <div class="filter-group">
+        <input class="input" style="min-width:240px" data-qt-search placeholder="搜索库名、业务 IP、供应商或版本…">
+        <button type="button" class="btn btn-xs" data-qt-reset hidden>重置</button>
+      </div>
+    </div>
+
+    {% set rows = triage_rows if active_tab == 'triage' else libraries %}
+    {% if rows %}
+    <div class="table-frame">
+      <table id="ov-table">
+        <thead>
+          <tr>
+            <th data-sort="text">供应商 / IP 库（含业务 IP 轨道）</th>
+            <th data-sort="num">交付批次</th>
+            <th data-sort="text">最新待审版本</th>
+            <th data-sort="severity">质量结论（含覆盖边界）</th>
+            <th data-sort="text">人工采纳状态</th>
+            <th style="text-align:right">下一步</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in rows %}
+          <tr data-vendor="{{ row.vendor }}" data-iptype="{{ row.ip_type or '' }}" data-qcode="{{ row.quality_code }}" data-accepted="{{ '1' if row.is_latest_accepted else '0' }}" data-hay="{{ (row.vendor ~ ' ' ~ row.library ~ ' ' ~ (row.ip_type or '') ~ ' ' ~ (row.ip_list|join(' ')) ~ ' ' ~ (row.latest_revision or ''))|lower }}">
+            <td data-sort-val="{{ row.vendor }}/{{ row.library }}">
+              <a href="/path/library?vendor={{ row.vendor }}&library={{ row.library }}"><strong>{{ row.library }}</strong></a>
+              {% if row.is_multi_track %}
+              <span class="badge b-BRAND" style="font-size:10.5px;margin-left:4px">多业务 IP ({{ row.ip_list|length }})</span>
+              {% endif %}
+              <span class="sub">{{ row.vendor }}{% if row.ip_type %} · {{ row.ip_type }}{% endif %}</span>
+              {% if row.is_multi_track and row.ip_list %}
+              <div style="margin-top:4px;display:flex;gap:4px;flex-wrap:wrap">
+                {% for bip in row.ip_list %}
+                <a class="badge b-QUIET" style="font-size:10.5px;padding:1px 7px" href="/path/library?vendor={{ row.vendor }}&library={{ row.library }}&ip={{ bip }}">{{ bip }}</a>
+                {% endfor %}
+              </div>
+              {% endif %}
+            </td>
+            <td class="mono" data-sort-val="{{ row.delivery_count }}">{{ row.delivery_count }}</td>
+            <td data-sort-val="{{ row.latest_revision or '' }}">
+              {% if row.latest_revision %}
+                <span class="mono"><strong>{{ row.latest_revision }}</strong></span>
+                <span class="sub">共 {{ row.revision_count }} 版</span>
+              {% else %}
+                <span class="muted">尚未生成有效版本</span>
+              {% endif %}
+            </td>
+            <td data-sort-val="{{ row.quality_code }}">
+              <span class="badge b-{{ row.quality_code }}">{{ row.quality_badge }}</span>
+              <span class="sub">{{ row.quality_detail }}</span>
+            </td>
+            <td data-sort-val="{{ '0_accepted' if row.is_latest_accepted else '1_pending' }}">
+              {% if row.is_latest_accepted %}
+                <span style="color:var(--ok);font-weight:700">✓ 已采纳 {{ row.accepted_revision }}</span>
+              {% elif row.accepted_revision %}
+                <span style="font-weight:700">待签核</span>
+                <span class="sub">当前已采纳：{{ row.accepted_revision }}</span>
+              {% else %}
+                <span class="muted">尚未人工采纳</span>
+              {% endif %}
+            </td>
+            <td style="text-align:right">
+              <a class="btn btn-sm {{ 'btn-primary' if row.quality_code in ('FAIL', 'INCONCLUSIVE', 'PARTIAL') else '' }}"
+                 href="/path/library?vendor={{ row.vendor }}&library={{ row.library }}">
+                {{ row.next_action_label }} →
+              </a>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="empty">当前没有待处理异常库，所有已归档库状态平稳。</div>
+    {% endif %}
+  </div>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script>
+let catGrpMode = 'all';
+function quickFilterOv(val) {
+  const grp = document.getElementById('ov-chip-group');
+  if (!grp) { location.href = '/'; return; }
+  const btn = grp.querySelector(`button[data-val="${val}"]`);
+  if (btn) btn.click();
+}
+function switchCatDim(dim, kpiEl) {
+  document.querySelectorAll('.cat-pane').forEach(p => {
+    p.style.display = (p.id === 'cat-pane-' + dim ? 'block' : 'none');
+  });
+  kpiEl?.parentElement?.querySelectorAll('.kpi').forEach(k => k.classList.remove('kpi-brand'));
+  kpiEl?.classList.add('kpi-brand');
+}
+function switchRuleMode(mode) {
+  document.getElementById('cat-rule-grouped').style.display = mode === 'grouped' ? 'block' : 'none';
+  document.getElementById('cat-rule-flat').style.display = mode === 'flat' ? 'block' : 'none';
+  document.getElementById('btn-cat-grouped').classList.toggle('active', mode === 'grouped');
+  document.getElementById('btn-cat-flat').classList.toggle('active', mode === 'flat');
+}
+function toggleAllRuleGroups(sel, open) {
+  document.querySelectorAll(sel + ' details[data-rule-group]').forEach(d => { d.open = open; });
+}
+function filterRuleGroups(status, btn) {
+  if (typeof status === 'string') {
+    catGrpMode = status;
+    document.querySelectorAll('#cat-grp-status button').forEach(b => b.classList.remove('active'));
+    if (btn) btn.classList.add('active');
+  }
+  const kw = (document.getElementById('cat-grp-search')?.value || '').trim().toLowerCase();
+  const groups = Array.from(document.querySelectorAll('#cat-rule-grouped details[data-rule-group]'));
+  let shown = 0;
+  groups.forEach(g => {
+    const hasFail = g.dataset.hasFail === '1';
+    const hasInc = g.dataset.hasInc === '1';
+    let ok = true;
+    if (catGrpMode === 'FAIL' && !hasFail) ok = false;
+    if (catGrpMode === 'INCONCLUSIVE' && !hasInc) ok = false;
+    if (catGrpMode === 'PASS' && (hasFail || hasInc)) ok = false;
+    if (ok && kw && !(g.dataset.hay + ' ' + g.textContent.toLowerCase()).includes(kw)) ok = false;
+    g.style.display = ok ? '' : 'none';
+    if (ok) shown++;
+  });
+  const cnt = document.getElementById('cat-grp-count');
+  if (cnt) cnt.textContent = shown === groups.length ? `共 ${groups.length} 项规则` : `显示 ${shown} / ${groups.length} 项规则`;
+}
+async function rebuildCatalog() {
+  try {
+    const r = await qorApi('/api/v1/catalog/rebuild', { method: 'POST', body: '{}' });
+    toast('本地查询缓存已重建（' + (r.libraries ?? 0) + ' 个库）');
+  } catch (e) { toast('重建失败：' + e.message); }
+}
+</script>
+{% endblock %}

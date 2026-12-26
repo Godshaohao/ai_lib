@@ -1,0 +1,184 @@
+<!-- TAB 4: 交付顺序与分组 + ADR-0007 有效版组建（FULL/PATCH + 逐文件选择） -->
+<div id="tab-deliveries" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-deliveries" hidden>
+  {% if track_info and track_info.is_multi_track %}
+  <div class="boundary-strip boundary-strip-neutral mb-sm">
+    <div><strong>多业务 IP 交付分组</strong> · 共 <span class="num">{{ available_tracks|length }}</span> 个业务 IP，重新识别不覆盖已人工确认项。</div>
+    <form class="inline-form" method="post" action="{{ url_for('partition_action') }}">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="vendor" value="{{ vendor }}">
+      <input type="hidden" name="library" value="{{ library }}">
+      {% if business_ip %}<input type="hidden" name="ip" value="{{ business_ip }}">{% endif %}
+      <button type="submit" class="secondary btn-xs">重新识别 IP 归属</button>
+    </form>
+  </div>
+  {% endif %}
+
+  {% include "sequence_organizer_panel.html" %}
+
+  <!-- 版本属性（FULL / PATCH）与逐文件范围表（沿用原表风格，拓展包属性与文件级选择） -->
+  <section class="card mt-md" id="adr0007-composition-card" aria-label="有效版组建">
+    <div class="card-head">
+      <div>
+        <h2>有效版组建 · 版本属性（FULL / PATCH）与文件范围</h2>
+        <p class="text-xs muted">
+          最新 RAW 交付：<strong class="mono">{{ composition_brief.raw_version or '无' }}</strong>（{{ composition_brief.raw_file_count or 0 }} 文件）
+          ｜ 当前合成有效版：<strong class="mono">{{ composition_brief.effective_revision or '尚未生成' }}</strong>（{{ composition_brief.effective_file_count or 0 }} 成员{% if composition_brief.base_full %} · FULL 基线 {{ composition_brief.base_full }}{% endif %}）
+          {% if composition_brief.source_versions %}｜ {{ '合成链' if composition_brief.chain_recorded else '成员来源（历史未记录顺序）' }}：{{ composition_brief.source_versions|join(' → ' if composition_brief.chain_recorded else '、') }}{% endif %}
+        </p>
+      </div>
+      <div class="toolbar-group">
+        {% if delivery_rows|length > (rev_meta|length) %}
+        <button type="button" class="secondary btn-xs" id="comp-rebuild-all" onclick="compRebuildCumulative()" title="将旧单版备份后，按全部 {{ delivery_rows|length }} 批交付逐版累积生成 rev_0001..rev_{{ '%04d'|format(delivery_rows|length) }}（保留 RAW）">按全部 {{ delivery_rows|length }} 批逐版重建有效版</button>
+        {% endif %}
+        <button type="button" class="secondary btn-xs" onclick="compLoad()">刷新属性表</button>
+        <button type="button" class="btn-sm" id="comp-save" onclick="compSave()">保存属性并重算有效版</button>
+      </div>
+    </div>
+    <div style="padding:12px 16px">
+      <div class="text-xs muted mb-sm">
+        按交付顺序逐版累积替换生成对应有效版（<span class="mono">rev_0001 .. rev_000N</span>）；设为 <strong>FULL</strong> 将从此版重置继承链，设为 <strong>PATCH</strong> 将累积覆盖上一版成员。保存后重算生成新修订，保留 RAW 与旧有效版，不自动变更人工采纳指针。
+      </div>
+      <div id="comp-deliveries" class="muted text-xs">正在加载版本属性表…</div>
+      <div id="comp-files" class="mt-sm" style="display:none"></div>
+    </div>
+  </section>
+  <script>
+  (function initAdr0007Composition() {
+    const V = {{ vendor|tojson }}, L = {{ library|tojson }}, CSRF = {{ csrf|tojson }};
+    const COMP_DELIVERIES = {{ delivery_rows|tojson }};
+    const ORG_ORDER = {{ (organizer_state.order if organizer_state and organizer_state.order else [])|tojson }};
+    const COMP_URL = `/api/v1/libraries/${encodeURIComponent(V)}/${encodeURIComponent(L)}/composition`;
+    let compData = null;
+
+    const ipMapByVer = {};
+    (ORG_ORDER || []).forEach(it => {
+      if (it && it.version) ipMapByVer[it.version] = it.assigned_ips || [];
+    });
+
+    window.compLoad = async function() {
+      const box = document.getElementById('comp-deliveries');
+      if (!box) return;
+      box.innerHTML = '<div class="muted text-xs">正在读取版本属性与有效版组建配置…</div>';
+      try {
+        const r = await fetch(COMP_URL);
+        compData = await r.json();
+        const rules = compData.rules || {};
+        const dels = (compData.deliveries && compData.deliveries.length) ? compData.deliveries : (COMP_DELIVERIES || []);
+        if (!dels.length) { box.innerHTML = '<div class="muted text-xs">暂无交付记录。</div>'; return; }
+        const rows = dels.map((d, idx) => {
+          const rule = rules[d.version] || {};
+          const k = rule.kind || '';
+          const excl = !!rule.excluded;
+          const exf = (rule.excluded_files || []).length;
+          const ips = ipMapByVer[d.version] || [];
+          const ipHtml = ips.length
+            ? ips.map(ip => `<span class="chip mono" style="margin-right:4px">${ip}</span>`).join('')
+            : '<span class="muted text-xs">全库默认</span>';
+          const effectiveKindTag = k === 'FULL'
+            ? '<span class="tag tag-new tag-sm">FULL 全量重置</span>'
+            : (k === 'PATCH' ? '<span class="tag tag-inherited tag-sm">PATCH 累积替换</span>' : (idx === 0 ? '<span class="tag tag-new tag-sm">默认 FULL</span>' : '<span class="tag tag-inherited tag-sm">默认 PATCH</span>'));
+          return `<tr data-ver="${d.version}">
+            <td class="num mono muted">#${idx + 1}</td>
+            <td class="mono"><strong>${d.version}</strong></td>
+            <td>${ipHtml}</td>
+            <td>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                <select class="ctrl-sm comp-kind" data-ver="${d.version}">
+                  <option value="" ${!k?'selected':''}>默认(首包FULL/后续PATCH)</option>
+                  <option value="FULL" ${k==='FULL'?'selected':''}>FULL（重置继承链）</option>
+                  <option value="PATCH" ${k==='PATCH'?'selected':''}>PATCH（累积替换）</option>
+                </select>
+                ${effectiveKindTag}
+              </div>
+            </td>
+            <td class="num mono">${d.file_count ?? 0}</td>
+            <td><label><input type="checkbox" class="comp-inc" data-ver="${d.version}" ${excl?'':'checked'}> 纳入</label></td>
+            <td><button type="button" class="secondary btn-xs" onclick="compOpenFiles('${d.version}')">逐文件选择${exf ? ' (已排除 ' + exf + ')' : ''}</button></td>
+          </tr>`;
+        }).join('');
+        box.innerHTML = `<div class="table-wrap"><table class="table-dense"><thead><tr><th>序号</th><th>RAW 交付版本</th><th>所属业务 IP</th><th>版本属性 (FULL / PATCH)</th><th>RAW 文件数</th><th>纳入</th><th>逐文件范围</th></tr></thead><tbody>${rows}</tbody></table></div>`;
+      } catch (e) { box.innerHTML = '<div class="muted text-xs">读取失败：' + e.message + '</div>'; }
+    };
+
+    window.compOpenFiles = async function(ver) {
+      const fbox = document.getElementById('comp-files');
+      fbox.style.display = 'block';
+      fbox.innerHTML = `<div class="muted text-xs">正在加载 ${ver} 的文件清单…</div>`;
+      try {
+        const r = await fetch(`${COMP_URL}/files?version=${encodeURIComponent(ver)}`);
+        const d = await r.json();
+        const rule = (compData.rules || {})[ver] || {};
+        const exclSet = new Set((rule.excluded_files || []).map(x => `${x.view}:${x.path}`));
+        const rows = (d.files || []).map(f => {
+          const key = `${f.view}:${f.path}`;
+          const checked = !exclSet.has(key);
+          return `<tr><td class="mono">${f.view}</td><td class="mono">${f.path}</td><td><input type="checkbox" class="comp-fchk" data-ver="${ver}" data-view="${f.view}" data-path="${f.path}" ${checked?'checked':''} onchange="compSyncFileExcl('${ver}')"></td></tr>`;
+        }).join('');
+        fbox.innerHTML = `<div class="card"><div class="card-head"><strong>逐文件选择 · ${ver}</strong><button type="button" class="ghost btn-xs" onclick="document.getElementById('comp-files').style.display='none'">收起</button></div><div class="table-wrap" style="max-height:260px;overflow:auto"><table class="table-dense"><thead><tr><th>View</th><th>路径</th><th>纳入</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
+      } catch (e) { fbox.innerHTML = '<div class="muted text-xs">加载失败：' + e.message + '</div>'; }
+    };
+
+    window.compSyncFileExcl = function(ver) {
+      if (!compData) return;
+      compData.rules = compData.rules || {};
+      const rule = compData.rules[ver] || (compData.rules[ver] = {});
+      const excl = [];
+      document.querySelectorAll(`.comp-fchk[data-ver="${ver}"]`).forEach(cb => {
+        if (!cb.checked) excl.push({ view: cb.dataset.view, path: cb.dataset.path });
+      });
+      rule.excluded_files = excl;
+    };
+
+    window.compSave = async function() {
+      if (!compData) { await window.compLoad(); return; }
+      const rules = {};
+      document.querySelectorAll('#comp-deliveries tr[data-ver]').forEach(tr => {
+        const ver = tr.dataset.ver;
+        const kind = tr.querySelector('.comp-kind')?.value || '';
+        const inc = tr.querySelector('.comp-inc')?.checked ?? true;
+        const prev = (compData.rules || {})[ver] || {};
+        const exclFiles = prev.excluded_files || [];
+        if (kind || !inc || exclFiles.length) {
+          rules[ver] = { kind: kind || null, excluded: !inc, excluded_files: exclFiles };
+        }
+      });
+      try {
+        const r = await fetch(COMP_URL, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF },
+          body: JSON.stringify({ rules, final_excluded_files: compData.final_excluded_files || [] })
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+        alert('版本属性与有效版组建规则已保存并触发重算（保留 RAW 与旧有效版，不自动变更人工采纳指针）。');
+        location.reload();
+      } catch (e) { alert('保存失败：' + e.message); }
+    };
+
+    window.compRebuildCumulative = async function() {
+      const ok = window.confirm(
+        `确认将旧有效版备份后，按全部 ${(COMP_DELIVERIES || []).length} 批交付重新逐版累积生成 rev_0001..rev_000N？\n（原始 RAW 交付与人工采纳指针不会被删除或覆盖）`
+      );
+      if (!ok) return;
+      try {
+        const r = await fetch(`/api/v1/libraries/${encodeURIComponent(V)}/${encodeURIComponent(L)}/rebuild-cumulative`, {
+          method: 'POST',
+          headers: { 'X-CSRF-Token': CSRF }
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+        const revs = (d.evolved && d.evolved.published_revisions) ? d.evolved.published_revisions.join(', ') : (d.evolved && d.evolved.revision) || '';
+        alert(`逐版累积重建完成（旧版已备份至 ${d.backup_dir || '备份目录'}）：${revs}`);
+        location.reload();
+      } catch (e) { alert('重建失败：' + e.message); }
+    };
+
+    // Auto-load the table on initial render so FULL/PATCH + Business IP columns are immediately visible
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', () => { window.compLoad(); });
+    } else {
+      window.compLoad();
+    }
+  })();
+  </script>
+</div>

@@ -1,5 +1,6 @@
 """Regression tests for 500-library scale hardening and unified Schema-validated reads."""
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -363,8 +364,9 @@ class TestScaleValidationHardening(unittest.TestCase):
                     return orig_open(self, *a, **kw)
 
                 digest_box = {}
-                with mock.patch.object(Path, 'open', spy_open):
-                    payload = parsers.parse_file_payload(target_path, view, allow_pg=True, digest_out=digest_box)
+                with mock.patch.dict(os.environ, {'AI_LIB_QOR_LIBERTY_BACKEND': 'python'}):
+                    with mock.patch.object(Path, 'open', spy_open):
+                        payload = parsers.parse_file_payload(target_path, view, allow_pg=True, digest_out=digest_box)
                 self.assertEqual(payload['view'], view)
                 self.assertEqual(digest_box['sha256'], hashlib.sha256(target_path.read_bytes()).hexdigest())
                 self.assertEqual(open_cnt[0], 1)
@@ -480,7 +482,7 @@ class TestScaleValidationHardening(unittest.TestCase):
 
             # Reset csv limit back to Python default (128 KiB) to prove our readers raise it automatically!
             csv.field_size_limit(131072)
-            _audit(folder, 'op_big', 'local', 'initialize', None, 'rev_0001', 'INTENT', big_changes, 'big payload test')
+            _audit(folder, 'op_big', 'local', 'AUTO_UPDATE', None, 'rev_0001', 'INTENT', big_changes, 'big payload test')
             _audit_recover(folder, 'rev_0001')
             self.assertGreaterEqual(csv.field_size_limit(), CSV_FIELD_SIZE_LIMIT)
 

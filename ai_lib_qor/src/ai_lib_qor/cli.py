@@ -149,6 +149,52 @@ def format_table(command: str, result: dict) -> str:
             f"[{result['state']}] {result['vendor']}/{result['library']}{ip_tag} -> {result['revision']} "
             f"(原采纳: {result.get('previous_accepted') or '无'})"
         )
+    if command == 'audit-hygiene':
+        t = result.get('totals', {})
+        lines.append(
+            f"L 层健康诊断 [{result.get('state')}] | 工作目录: {result.get('work')} | "
+            f"轨道 {t.get('tracks_audited', 0)} (健康 {t.get('healthy_tracks', 0)} / 异常 {t.get('tracks_with_issues', 0)}) · "
+            f"跨交付重名 {t.get('duplicate_basename_groups', 0)} 组 · 重复 MACRO {t.get('duplicate_lef_macros', 0)} · "
+            f"Latest 软链重影 {t.get('latest_symlink_shadow_deliveries', 0)} · 未推进交付 {t.get('unprocessed_deliveries', 0)}"
+        )
+        for tr in result.get('tracks', []):
+            acc = tr.get('accepted_revision') or '未签核'
+            rb = '可重建' if tr.get('rebuild_allowed') else '签核受保护'
+            lines.append(
+                f"  [{tr.get('recommended_strategy')}] {tr.get('track_key')} | "
+                f"最新: {tr.get('latest_revision') or '—'} | 签核: {acc} ({rb}) | 问题数: {tr.get('issue_count', 0)}"
+            )
+            for iss in tr.get('issues', []):
+                lines.append(f"    - ({iss.get('severity')}) {iss.get('code')}: {iss.get('detail')}")
+            if tr.get('issue_count'):
+                lines.append(f"    -> 建议: {tr.get('recommended_strategy_reason')}")
+        return '\n'.join(lines)
+    if command == 'organize-sequence':
+        if result.get('dry_run'):
+            lines.append(
+                f"[DRY-RUN · {result.get('state')}] {result.get('vendor')}/{result.get('library')} | "
+                f"模式: {(result.get('plan') or {}).get('mode')} | 排除: {', '.join(result.get('excluded_after') or []) or '无'} | "
+                f"重建轨道: {', '.join(result.get('rebuild_tracks') or []) or '无'}"
+            )
+            for blk in result.get('accepted_blockers', []):
+                lines.append(f"  ! 签核保护拦截: {blk}")
+            for step in result.get('cascading_steps', []):
+                lines.append(f"  {step}")
+            return '\n'.join(lines)
+        lines.append(
+            f"[{result.get('status')}] {result.get('vendor')}/{result.get('library')} ({result.get('mode')}) | "
+            f"归档重建 {len(result.get('archived_tracks') or [])} 轨 · 触碰已演进轨道 {len(result.get('touched_evolved_tracks') or [])}"
+        )
+        return '\n'.join(lines)
+    if command == 'export-portal':
+        sc = result.get('search_counts') or {}
+        lines.append(
+            f"静态质量门户已更新 [{result.get('state')}] | 入口: {result.get('index_html')} | "
+            f"轨道 {result.get('tracks_total', 0)} (渲染 {result.get('details_rendered', 0)} / 跳过未变 {result.get('details_skipped', 0)}) · "
+            f"补齐报告 {result.get('reports_materialized', 0)} · 检索索引 对象 {sc.get('objects', 0)} / Corner {sc.get('corners', 0)} · "
+            f"Formal {'已纳入' if result.get('has_formal') else '无'} · 耗时 {result.get('elapsed_ms', 0)} ms"
+        )
+        return '\n'.join(lines)
     return json.dumps(result, ensure_ascii=False, indent=2)
 
 
@@ -156,9 +202,9 @@ def parser():
     epilog = (
         '主线命令分组：\n'
         '  1. 三层刷新:     refresh | refresh-sources | refresh-effective | refresh-index | refresh-status\n'
-        '  2. 检查与报告:   check-pending | minimal-check-revision | minimal-check-library | minimal-render-excel | export-overview-excel | minimal-facts\n'
-        '  3. 版本与采纳:   accept-revision | rollback-acceptance | acceptance-status | path-effective-preview/apply/restore\n'
-        '  4. 存储与运维:   storage-stats | cache-clean | path-migrate-layout | path-check-context'
+        '  2. 检查与报告:   check-pending | minimal-check-revision | minimal-check-library | minimal-render-excel | export-overview-excel | export-portal | minimal-facts\n'
+        '  3. 版本与采纳:   accept-revision | rollback-acceptance | acceptance-status | path-effective-preview/apply/restore | organize-sequence\n'
+        '  4. 存储与运维:   audit-hygiene | storage-stats | cache-clean | catalog-rebuild | path-migrate-layout | path-check-context'
     )
     p = argparse.ArgumentParser(
         description='ai_lib_qor: IP 库来源、有效版本、FileFacts 与 QoR 检查工具',
@@ -206,7 +252,8 @@ def parser():
 
     ref_l3 = sub.add_parser('refresh-index', parents=[fmt_parent], help='仅执行 L3 刷新：按归档指纹更新有变化的库 FileIndex')
     ref_l3.add_argument('--work', required=True)
-    ref_l3.add_argument('--verify', dest='force_verify', action='store_true', default=False)
+    ref_l3.add_argument('--verify', dest='force_verify', action='store_true', default=False,
+                        help='从归档重新校验索引，保留无法解析的旧索引并恢复')
     ref_l3.add_argument('--vendor'); ref_l3.add_argument('--library')
 
     part_cmd = sub.add_parser('partition-ips', parents=[fmt_parent], help='执行业务 IP 自动分轨（支持同目录混装文件级分轨，增量保留人工确认）')
@@ -218,6 +265,22 @@ def parser():
     audit_cmd = sub.add_parser('partition-audit', parents=[fmt_parent], help='只读审计存量分轨与历史有效版本中是否存在跨 IP 混装串轨')
     audit_cmd.add_argument('--work', required=True)
     audit_cmd.add_argument('--vendor'); audit_cmd.add_argument('--library')
+
+    vp_cmd = sub.add_parser('pair-views', parents=[fmt_parent], help='查看或维护单库 LEF↔Liberty 显性配对决策槽（view_pairing.json）')
+    vp_cmd.add_argument('--work', required=True)
+    vp_cmd.add_argument('--vendor', required=True)
+    vp_cmd.add_argument('--library', required=True)
+    vp_cmd.add_argument('--ip', dest='business_ip', default=None)
+    vp_cmd.add_argument('--sync-review', action='store_true', default=False, help='从最新检查结果同步待审配对队列（不覆盖人工确认规则）')
+    vp_cmd.add_argument('--confirm', action='store_true', default=False, help='新增或更新一条显式确认配对规则')
+    vp_cmd.add_argument('--ignore', action='store_true', default=False, help='新增一条显式忽略配对规则')
+    vp_cmd.add_argument('--remove', dest='remove_pair_id', default=None, help='按 pair_id 删除一条规则')
+    vp_cmd.add_argument('--liberty-match', default='exact', choices=['exact', 'glob', 'context_basename', 'dir_context', 'all_overlapping'])
+    vp_cmd.add_argument('--liberty', dest='liberty_value', default='')
+    vp_cmd.add_argument('--lef-match', default='exact', choices=['exact', 'glob', 'context_basename', 'dir_context'])
+    vp_cmd.add_argument('--lef', dest='lef_value', default='')
+    vp_cmd.add_argument('--reason', default='')
+    vp_cmd.add_argument('--expected-fingerprint', default=None)
 
     cov_cmd = sub.add_parser('delivery-coverage', parents=[fmt_parent], help='只读查看指定物理交付版本在各业务 IP 轨道中的文件归属与检查覆盖情况')
     cov_cmd.add_argument('--work', required=True)
@@ -254,6 +317,7 @@ def parser():
         if command == 'minimal-check-revision':
             check_new.add_argument('--baseline', help='指定较早 Effective 版本；__none__ 表示无基线')
             check_new.add_argument('--no-excel', action='store_true', help='仅保存检查结果 JSON 与内容寻址事实，不立即渲染 Excel')
+            check_new.add_argument('--verify-full-hash', action='store_true', help='强制对大二进制文件执行全量哈希复核（默认使用 L1 首中尾 192KB 懒指纹）')
         else:
             check_new.add_argument('--rerun', action='store_true', help='显式重新检查各版本；默认汇总已保存结果')
             check_new.add_argument('--no-single-excel', action='store_true', help='重跑时不预渲染单版本 Excel，仅生成整体汇总 Excel')
@@ -268,15 +332,35 @@ def parser():
     fhealth.add_argument('--library', help='可选：指定库名')
     fhealth.add_argument('--revision', help='可选：单库模式下指定对照的有效版本（默认取最新有效版）')
     fhealth.add_argument('--nl-version', help='可选：限定指定 NL 阶段（如 NL2.5.3）')
+    fhealth.add_argument('--issue', help='打开 issue_groups 中的某组证据，需同时指定 --nl-version')
+    fhealth.add_argument('--page', type=int, default=1, help='证据页码，默认 1')
 
-    fcheck = sub.add_parser('check-formal', parents=[fmt_parent], help='直接对 Formal NL 快照 JSON 执行静态质量体检（B，单快照默认不跑跨版 Diff，与有效版本隔离）')
-    for name in ('work', 'vendor', 'library'): fcheck.add_argument('--' + name, required=True)
+    fcheck = sub.add_parser('check-formal', parents=[fmt_parent], help='直接对 Formal NL 快照执行静态或跨快照增量质量体检（独立于合成有效版本与签核）')
+    fcheck.add_argument('--work', required=True)
+    fcheck.add_argument('--vendor', help='单库模式下必填：供应商名称')
+    fcheck.add_argument('--library', help='单库模式下必填：库名称')
+    fcheck.add_argument('--all-libraries', action='store_true', help='对整个 NL 阶段下正式库批量执行体检（默认增量跳过已检未变快照）')
+    fcheck.add_argument('--force-all', action='store_true', help='配合 --all-libraries 使用：强制重检该阶段全部正式库，不跳过已检快照')
     fcheck.add_argument('--ip', dest='business_ip', help='多轨库可选：仅检查指定业务 IP 轨道对应的 Formal 成员')
     fcheck.add_argument('--nl-version', help='可选：指定 NL 阶段（默认最新归档快照）')
     fcheck.add_argument('--snapshot', dest='snapshot_id', help='可选：指定具体 formal_*.json 文件名')
-    fcheck.add_argument('--baseline-snapshot', dest='baseline_snapshot_id', help='可选：显式指定较早 Formal 快照以启用跨快照 Diff（默认单快照静态体检）')
+    fcheck.add_argument('--baseline-snapshot', dest='baseline_snapshot_id', help='可选：传 auto 自动对比同阶段上一快照，或指定具体 formal_*.json 文件名（默认单快照静检）')
     fcheck.add_argument('--plugins', help='逗号分隔的检查插件名称列表（省略时单快照仅运行静态规则）')
+    fcheck.add_argument('--no-reuse-raw', dest='reuse_raw', action='store_false', default=True, help='禁用 RAW 检查结论复用，强制全部规则独立重算')
+    fcheck.add_argument('--trust-raw-stat', dest='trust_raw_stat', action='store_true', default=None, help='开启只读 RAW 快模式：当文件 size+mtime 与已归档观测一致且缓存命中时，免重读字节计算 sha256（报告将诚实标注 STAT_TRUSTED）')
     fcheck.add_argument('--no-excel', action='store_true', help='仅保存 Formal 检查 JSON 与共享事实池，不立即渲染 Excel')
+
+    fcatalog = sub.add_parser('formal-catalog', parents=[fmt_parent], help='面向下游工作人员查询正式库 (NL) 阶段台账、检索正式路径/规格或导出台账 Excel/Filelist')
+    fcatalog.add_argument('--work', required=True)
+    fcatalog.add_argument('--nl-version', help='可选：指定 NL 阶段（默认最新阶段）')
+    fcatalog.add_argument('--q', default='', help='关键字搜索（Macro/Pin/文件名/路径/Corner）')
+    fcatalog.add_argument('--vendor', default='', help='筛选供应商')
+    fcatalog.add_argument('--library', default='', help='筛选库名')
+    fcatalog.add_argument('--view', default='', help='筛选 View（如 LEF/LIBERTY/DB）')
+    fcatalog.add_argument('--corner', default='', help='筛选 PVT/Corner')
+    fcatalog.add_argument('--macro', default='', help='筛选 Macro/Cell 名')
+    fcatalog.add_argument('--excel', dest='excel_out', help='可选：导出该阶段多 Sheet 正式库总台账 Excel')
+    fcatalog.add_argument('--filelist', dest='filelist_out', help='可选：导出筛选后的正式 NL 绝对路径清单 (.txt)')
 
     ov_xlsx = sub.add_parser('export-overview-excel', parents=[fmt_parent], help='只读导出全工作区跨库总览与待处理清单 Excel')
     ov_xlsx.add_argument('--work', required=True)
@@ -377,6 +461,31 @@ def parser():
     cquery.add_argument('--offset', type=int, default=0)
     layout_migration = sub.add_parser('path-migrate-layout', parents=[fmt_parent], help='安全迁移本库路径式归档至规范子目录')
     for name in ('work', 'vendor', 'library'): layout_migration.add_argument('--' + name, required=True)
+
+    eport = sub.add_parser('export-portal', parents=[fmt_parent], help='增量生成静态总览门户（<work>/index.html + 各库详情HTML + 跨库检索 + Formal正式区，自动补齐缺失离线报告与Excel）')
+    eport.add_argument('--work', required=True)
+    eport.add_argument('--bundle-out', dest='bundle_out', help='可选：导出为独立可打包分发的静态目录（省略时默认就地更新 <work>/index.html）')
+    eport.add_argument('--no-ensure-reports', dest='ensure_reports', action='store_false', default=True, help='仅链接已存在的离线 HTML/Excel，不自动补齐缺失报告')
+    eport.add_argument('--force', action='store_true', default=False, help='忽略指纹缓存，强制全量重渲染全部轨道静态页')
+
+    hygiene = sub.add_parser('audit-hygiene', parents=[fmt_parent], help='只读诊断 L1/L2/L3 健康状态（跨交付重名文件、重复 LEF MACRO、Latest 重影、排序冲突与水位线滞后）')
+    hygiene.add_argument('--work', required=True)
+    hygiene.add_argument('--vendor')
+    hygiene.add_argument('--library')
+    hygiene.add_argument('--ip', dest='business_ip', help='可选：仅诊断指定业务 IP 轨道（需配合 --vendor --library）')
+
+    org_seq = sub.add_parser('organize-sequence', parents=[fmt_parent], help='受控调整交付顺序、排除交付、业务 IP 分轨或 Policy-A 无损归档重建（支持 --dry-run 影响预览）')
+    for name in ('work', 'vendor', 'library'):
+        org_seq.add_argument('--' + name, required=True)
+    org_seq.add_argument('--order', help='逗号分隔的交付版本顺序列表（从旧到新，须遵守目录日期优先规则）')
+    org_seq.add_argument('--excluded', help='逗号分隔的排除交付版本列表（留空字符串 "" 表示清空排除列表）')
+    org_seq.add_argument('--ip-list', dest='ip_list', help='可选：逗号分隔的业务 IP 清单（传 "" 可退回单轨）')
+    org_seq.add_argument('--tracks-json', dest='tracks_json', help='多轨模式轨道分配 JSON 字符串或 JSON 文件路径（{"IP1": ["v1", "v2"]}）')
+    org_seq.add_argument('--allow-whole-package-multi-ip', dest='allow_whole_package_multi_ip', action='store_true', default=False, help='允许整包交付同时归属多个业务 IP')
+    org_seq.add_argument('--rebuild-tracks', dest='rebuild_tracks', help='逗号分隔的待 Policy-A 无损归档重建轨道（单轨用 __single__；已签核轨道自动拦截）')
+    org_seq.add_argument('--no-refresh', dest='refresh', action='store_false', default=True, help='仅更新配置与归档，暂不立即执行 L2+L3 级联刷新')
+    org_seq.add_argument('--dry-run', dest='dry_run', action='store_true', default=False, help='只读演练与影响预览，不写入任何文件')
+    org_seq.add_argument('--actor', default='cli')
 
     # Low-level path-mode helpers kept callable without cluttering main help
     inventory = sub.add_parser('inventory-roots')
@@ -525,6 +634,34 @@ def run(a):
     if a.command == 'delivery-coverage':
         from ai_lib_qor.application.path_query import delivery_coverage
         return delivery_coverage(a.work, a.vendor, a.library, a.version)
+    if a.command == 'pair-views':
+        from ai_lib_qor.application.view_pairing import analyze_view_pairing, upsert_view_pairing_rule
+        if a.remove_pair_id:
+            return upsert_view_pairing_rule(
+                a.work, a.vendor, a.library,
+                action='remove',
+                pair_id=a.remove_pair_id,
+                expected_fingerprint=a.expected_fingerprint,
+                actor='cli',
+            )
+        if a.confirm or a.ignore:
+            return upsert_view_pairing_rule(
+                a.work, a.vendor, a.library,
+                action='confirm' if a.confirm else 'ignore',
+                liberty_selector={'match_by': a.liberty_match, 'value': a.liberty_value},
+                lef_selector={'match_by': a.lef_match, 'value': a.lef_value},
+                business_ip=a.business_ip,
+                source='manual',
+                reason=a.reason,
+                expected_fingerprint=a.expected_fingerprint,
+                actor='cli',
+            )
+        return analyze_view_pairing(
+            a.work, a.vendor, a.library,
+            business_ip=a.business_ip,
+            save_needs_review=bool(a.sync_review),
+            actor='cli',
+        )
     if a.command == 'path-tracks':
         from ai_lib_qor.application.path_query import PathDataQuery
         return PathDataQuery(a.work).list_tracks(
@@ -671,6 +808,62 @@ def run(a):
     if a.command == 'path-migrate-layout':
         from ai_lib_qor.application.library_layout_migration import migrate_library_layout
         return migrate_library_layout(a.work, a.vendor, a.library)
+    if a.command == 'export-portal':
+        from ai_lib_qor.reporting.static_portal import build_static_portal
+        return build_static_portal(
+            a.work,
+            ensure_reports=bool(a.ensure_reports),
+            bundle_out=a.bundle_out,
+            force=bool(a.force),
+        )
+    if a.command == 'audit-hygiene':
+        from ai_lib_qor.application.l_hygiene import audit_effective_hygiene
+        return audit_effective_hygiene(a.work, vendor=a.vendor, library=a.library, business_ip=a.business_ip)
+    if a.command == 'organize-sequence':
+        from ai_lib_qor.application.l_hygiene import preview_sequence_plan
+        from ai_lib_qor.application.sequence_organizer import apply_sequence_plan
+
+        def _csv_list(raw):
+            if raw is None:
+                return None
+            return [x.strip() for x in raw.split(',') if x.strip()]
+
+        tracks_obj = None
+        if a.tracks_json:
+            cand_p = Path(a.tracks_json)
+            if cand_p.is_file():
+                tracks_obj = json.loads(cand_p.read_text(encoding='utf-8'))
+            else:
+                tracks_obj = json.loads(a.tracks_json)
+        order_list = _csv_list(a.order)
+        excluded_list = _csv_list(a.excluded)
+        ip_list_val = _csv_list(a.ip_list)
+        rebuild_list = _csv_list(a.rebuild_tracks)
+        if a.dry_run:
+            return preview_sequence_plan(
+                a.work,
+                a.vendor,
+                a.library,
+                order=order_list,
+                tracks=tracks_obj,
+                ip_list=ip_list_val,
+                excluded=excluded_list,
+                rebuild_tracks=rebuild_list,
+                allow_whole_package_multi_ip=bool(a.allow_whole_package_multi_ip),
+            )
+        return apply_sequence_plan(
+            a.work,
+            a.vendor,
+            a.library,
+            order=order_list,
+            tracks=tracks_obj,
+            ip_list=ip_list_val,
+            excluded=excluded_list,
+            rebuild_tracks=rebuild_list,
+            allow_whole_package_multi_ip=bool(a.allow_whole_package_multi_ip),
+            refresh=bool(a.refresh),
+            actor=a.actor,
+        )
     if a.command == 'path-check-context':
         from ai_lib_qor.application.path_query import PathDataQuery
         result = PathDataQuery(a.work).get_check_context(a.vendor, a.library, a.revision, baseline=a.baseline, business_ip=a.business_ip)
@@ -694,6 +887,7 @@ def run(a):
                 a.work, a.vendor, a.library, a.revision[0],
                 baseline=a.baseline, business_ip=a.business_ip, plugins=plugins, render=not a.no_excel,
                 single_renderer=render_excel_from_check,
+                verify_full_hash=bool(getattr(a, 'verify_full_hash', False)),
             )
         return run_library(
             a.work, a.vendor, a.library,
@@ -707,8 +901,12 @@ def run(a):
         fn = render_excel_from_formal_check if str(a.check).startswith('formal_check_') else render_excel_from_check
         return {'state': 'SUCCEEDED', 'excel': fn(a.work, a.vendor, a.library, a.check, a.out)}
     if a.command == 'formal-health':
-        from ai_lib_qor.application.formal_health import evaluate_library_formal_health, summarize_workspace_formal_health
+        from ai_lib_qor.application.formal_health import evaluate_library_formal_health, read_formal_issue_page, summarize_workspace_formal_health
         from ai_lib_qor.application.path_query import PathDataQuery
+        if a.issue:
+            if not a.nl_version or a.vendor or a.library:
+                raise ValueError('待办证据需要 --nl-version，库范围由 --issue 指定')
+            return read_formal_issue_page(a.work, a.nl_version, a.issue, a.page)
         if bool(a.vendor) != bool(a.library):
             raise ValueError('--vendor 和 --library 必须同时指定或同时省略')
         if a.vendor:
@@ -722,9 +920,24 @@ def run(a):
             )
         return summarize_workspace_formal_health(a.work, nl_version=a.nl_version)
     if a.command == 'check-formal':
-        from ai_lib_qor.application.formal_checks import run_formal_check
+        from ai_lib_qor.application.formal_checks import run_formal_check, run_formal_stage_checks
         from ai_lib_qor.reporting.check_renderer import render_excel_from_formal_check
         plugins = _parse_plugins_arg(a.plugins)
+        if a.all_libraries:
+            bmode = 'auto' if (a.baseline_snapshot_id in (None, 'auto', '__prev_snapshot__')) else 'none'
+            return run_formal_stage_checks(
+                a.work,
+                nl_version=a.nl_version,
+                baseline_mode=bmode,
+                only_pending=not bool(a.force_all),
+                plugins=plugins,
+                reuse_raw=bool(a.reuse_raw),
+                trust_raw_stat=a.trust_raw_stat,
+                render=not a.no_excel,
+                single_renderer=render_excel_from_formal_check,
+            )
+        if not a.vendor or not a.library:
+            raise ValueError('单库 check-formal 必须指定 --vendor 和 --library（或使用 --all-libraries 批量体检整阶段）')
         return run_formal_check(
             a.work,
             a.vendor,
@@ -734,9 +947,59 @@ def run(a):
             baseline_snapshot_id=a.baseline_snapshot_id,
             business_ip=a.business_ip,
             plugins=plugins,
+            reuse_raw=bool(a.reuse_raw),
+            trust_raw_stat=a.trust_raw_stat,
             render=not a.no_excel,
             single_renderer=render_excel_from_formal_check,
         )
+    if a.command == 'formal-catalog':
+        from ai_lib_qor.application.formal_catalog import (
+            build_formal_filelist,
+            build_formal_stage_overview,
+            query_formal_assets,
+        )
+        from ai_lib_qor.reporting.formal_excel import render_formal_stage_catalog_excel
+        if a.excel_out:
+            ov = build_formal_stage_overview(a.work, nl_version=a.nl_version)
+            assets = query_formal_assets(a.work, nl_version=ov.get('nl_version'), include_external=False, limit=None)
+            render_formal_stage_catalog_excel(ov, assets, a.excel_out)
+            return {
+                'nl_version': ov.get('nl_version'),
+                'excel': str(Path(a.excel_out).resolve()),
+                'libraries': ov['totals']['libraries'],
+                'files': assets['matched_count'],
+            }
+        if a.filelist_out:
+            txt, res = build_formal_filelist(
+                a.work,
+                nl_version=a.nl_version,
+                q=a.q,
+                vendor=a.vendor,
+                library=a.library,
+                view=a.view,
+                corner=a.corner,
+                macro=a.macro,
+            )
+            out_p = Path(a.filelist_out)
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(txt, encoding='utf-8')
+            return {
+                'nl_version': res.get('nl_version'),
+                'filelist': str(out_p.resolve()),
+                'matched_count': res['matched_count'],
+            }
+        if any((a.q, a.vendor, a.library, a.view, a.corner, a.macro)):
+            return query_formal_assets(
+                a.work,
+                nl_version=a.nl_version,
+                q=a.q,
+                vendor=a.vendor,
+                library=a.library,
+                view=a.view,
+                corner=a.corner,
+                macro=a.macro,
+            )
+        return build_formal_stage_overview(a.work, nl_version=a.nl_version)
     if a.command == 'export-overview-excel':
         from ai_lib_qor.reporting.work_overview_excel import render_work_overview_excel
         return render_work_overview_excel(a.work, a.out, overwrite=a.overwrite)

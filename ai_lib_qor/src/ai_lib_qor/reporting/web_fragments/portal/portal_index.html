@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{ work_label }} · 静态质量门户</title>
+<style>{{ load_shared_css('tokens.css', 'portal_shell.css') }}</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar-in">
+    <div class="brand">
+      <div class="brand-mark">IQ</div>
+      <div>
+        <h1>{{ work_label }} · IP 库质量静态门户</h1>
+        <div class="brand-sub">只读离线快照 · 同步时间 <span class="mono">{{ generated_at }}</span> · 兼容本地文件直接打开与内网静态访问</div>
+      </div>
+    </div>
+    <div class="top-actions">
+      {% if overview_excel_href %}
+      <a class="btn btn-primary" href="{{ overview_excel_href }}">下载全库总览 Excel</a>
+      {% endif %}
+      {% if formal_excel_href %}
+      <a class="btn" href="{{ formal_excel_href }}">下载 Formal 资产总表 Excel</a>
+      {% endif %}
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px">
+    <div class="tabs" role="tablist" aria-label="静态门户主视图">
+      <button type="button" class="tab-btn active" data-tab="tracks" role="tab" aria-selected="true">
+        IP 库与轨道总览<span class="tab-cnt">{{ totals.get('tracks', 0)|int }}</span>
+      </button>
+      <button type="button" class="tab-btn" data-tab="search" role="tab" aria-selected="false">
+        跨库检索 · Macro / Cell / Corner<span class="tab-cnt" id="search-tab-cnt">—</span>
+      </button>
+      {% if has_formal %}
+      <button type="button" class="tab-btn" data-tab="formal" role="tab" aria-selected="false">
+        正式发布区 · {{ formal.get('nl_version') or 'NL' }}<span class="tab-cnt">{{ (formal.get('totals') or {}).get('libraries', 0)|int }}</span>
+      </button>
+      {% endif %}
+    </div>
+    <span class="muted" style="font-size:12px">提示：在 Web 工作台变更后，此门户会在后台静默增量更新</span>
+  </div>
+
+  <!-- Tab 1: IP 库与轨道总览 -->
+  <section id="panel-tracks" class="panel-section">
+    <div class="kpi-grid">
+      <div class="kpi">
+        <div class="kpi-lbl">库 / 业务轨道总数</div>
+        <div class="kpi-val">{{ totals.get('libraries', 0)|int }} <span style="font-size:14px;color:var(--ink-muted)">/ {{ totals.get('tracks', 0)|int }} 轨</span></div>
+        <div class="kpi-sub">供应商 {{ totals.get('vendors', 0)|int }} · 有效版本 {{ totals.get('revisions', 0)|int }}</div>
+      </div>
+      <div class="kpi kpi-ok">
+        <div class="kpi-lbl">质检通过</div>
+        <div class="kpi-val">{{ totals.get('pass_tracks', 0)|int }}</div>
+        <div class="kpi-sub">最新有效版检查通过</div>
+      </div>
+      <div class="kpi kpi-fail">
+        <div class="kpi-lbl">质检失败</div>
+        <div class="kpi-val">{{ totals.get('fail_tracks', 0)|int }}</div>
+        <div class="kpi-sub">含阻断规则失败项</div>
+      </div>
+      <div class="kpi kpi-warn">
+        <div class="kpi-lbl">部分异常 / 待检查</div>
+        <div class="kpi-val">{{ totals.get('warn_tracks', 0)|int }} <span style="font-size:14px;color:var(--ink-muted)">/ {{ totals.get('unchecked_tracks', 0)|int }} 待检</span></div>
+        <div class="kpi-sub">无法判定或尚未运行检查</div>
+      </div>
+      <div class="kpi kpi-info">
+        <div class="kpi-lbl">已签核轨道</div>
+        <div class="kpi-val">{{ totals.get('accepted_tracks', 0)|int }}</div>
+        <div class="kpi-sub">最新即已签核 {{ totals.get('latest_accepted_tracks', 0)|int }} 轨</div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="filters">
+        <input id="f-q" class="inp" type="search" placeholder="搜索供应商 / 库名 / 业务 IP / 最新版本…">
+        <select id="f-vendor" class="sel"><option value="">全部供应商</option></select>
+        <select id="f-iptype" class="sel"><option value="">全部 IP 类型</option></select>
+        <select id="f-quality" class="sel">
+          <option value="">全部质检状态</option>
+          <option value="FAIL">仅看质检失败</option>
+          <option value="WARN">仅看部分异常 / 无法判定</option>
+          <option value="PASS">仅看质检通过</option>
+          <option value="UNCHECKED">仅看未检查</option>
+        </select>
+        <select id="f-accept" class="sel">
+          <option value="">全部签核状态</option>
+          <option value="ACCEPTED">已签核</option>
+          <option value="LATEST_ACCEPTED">最新即已签核</option>
+          <option value="PENDING_ACCEPT">最新待签核</option>
+          <option value="UNACCEPTED">尚未签核</option>
+        </select>
+      </div>
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>供应商 / 库 / 业务 IP</th>
+              <th>IP 类型</th>
+              <th>最新有效版</th>
+              <th>人工签核</th>
+              <th>最新质检结论</th>
+              <th>交付 / 修订数</th>
+              <th>最近更新</th>
+              <th>详情与离线报告 / Excel</th>
+            </tr>
+          </thead>
+          <tbody id="tracks-tbody"></tbody>
+        </table>
+      </div>
+      <div class="pager" id="tracks-pager"></div>
+    </div>
+  </section>
+
+  <!-- Tab 2: 跨库检索（懒渲染 + 分页 50 行，零切换卡顿） -->
+  <section id="panel-search" class="panel-section" hidden>
+    <div class="card">
+      <div class="card-head">
+        <h2 class="card-title">跨库检索（基于最新有效版本）</h2>
+        <div class="tabs" id="search-mode-tabs">
+          <button type="button" class="tab-btn active" data-smode="objects">Macro / Cell / Module</button>
+          <button type="button" class="tab-btn" data-smode="corners">Corner / 视图文件</button>
+        </div>
+      </div>
+      <div class="filters">
+        <input id="s-q" class="inp" type="search" placeholder="输入关键词（支持空格多词 AND，如：ss 125c 或 PHY_TOP）…">
+        <select id="s-type" class="sel"><option value="">全部类型 / View</option></select>
+        <select id="s-vendor" class="sel"><option value="">全部供应商</option></select>
+      </div>
+      <div id="search-meta" class="muted" style="font-size:12px;margin-bottom:8px"></div>
+      <div class="tbl-wrap">
+        <table>
+          <thead id="search-thead"></thead>
+          <tbody id="search-tbody"></tbody>
+        </table>
+      </div>
+      <div class="pager" id="search-pager"></div>
+    </div>
+  </section>
+
+  <!-- Tab 3: 正式发布区 Formal NL（懒渲染，零切换卡顿） -->
+  <section id="panel-formal" class="panel-section" hidden>
+    <div id="formal-root"></div>
+  </section>
+</main>
+
+<script type="application/json" id="portal-data">{{ inline_payload|safe_json_for_script }}</script>
+<script defer src="{{ search_js }}"></script>
+{% raw %}<script>
+(function(){
+  const DATA = JSON.parse(document.getElementById('portal-data').textContent || '{}');
+  const PAGE_SIZE = 50;
+  let activeTab = 'tracks';
+  let trackPage = 1;
+  let searchMode = 'objects';
+  let searchPage = 1;
+  let searchInited = false;
+  let formalInited = false;
+
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const debounce = (fn, ms) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
+
+  function qClass(code){
+    const c = String(code || '').toUpperCase();
+    if (c === 'SCOPE_PASS' || c === 'PASS') return 'tag-ok';
+    if (c === 'FAIL' || c === 'CORRUPT') return 'tag-fail';
+    if (c === 'PARTIAL' || c === 'INCONCLUSIVE' || c === 'WARN') return 'tag-warn';
+    return 'tag-muted';
+  }
+
+  function linkPill(href, label, primary){
+    if (href) return `<a class="btn btn-sm ${primary ? 'btn-primary' : ''}" href="${esc(href)}">${esc(label)}</a>`;
+    return `<span class="btn btn-sm btn-muted" title="尚未生成对应产物">${esc(label)}</span>`;
+  }
+
+  function renderPager(el, total, page, onPage){
+    const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+    const cur = Math.min(Math.max(1, page), pages);
+    const start = total ? (cur - 1) * PAGE_SIZE + 1 : 0;
+    const end = Math.min(total, cur * PAGE_SIZE);
+    el.innerHTML = `<span>显示第 ${start}–${end} 条，共 ${total} 条（每页 ${PAGE_SIZE} 条）</span>`
+      + (pages > 1
+        ? `<div class="pager-btns"><button type="button" class="btn btn-sm" data-p="${cur-1}" ${cur<=1?'disabled':''}>上一页</button>`
+          + `<span class="mono">${cur} / ${pages}</span>`
+          + `<button type="button" class="btn btn-sm" data-p="${cur+1}" ${cur>=pages?'disabled':''}>下一页</button></div>`
+        : '');
+    el.querySelectorAll('button[data-p]').forEach(b => b.addEventListener('click', () => onPage(Number(b.dataset.p))));
+  }
+
+  const fQ = document.getElementById('f-q');
+  const fVendor = document.getElementById('f-vendor');
+  const fIpType = document.getElementById('f-iptype');
+  const fQuality = document.getElementById('f-quality');
+  const fAccept = document.getElementById('f-accept');
+  (DATA.vendors || []).forEach(v => fVendor.insertAdjacentHTML('beforeend', `<option value="${esc(v)}">${esc(v)}</option>`));
+  (DATA.ip_types || []).forEach(t => fIpType.insertAdjacentHTML('beforeend', `<option value="${esc(t)}">${esc(t)}</option>`));
+
+  function filterTracks(){
+    const q = (fQ.value || '').trim().toLowerCase();
+    const toks = q ? q.split(/\s+/).filter(Boolean) : [];
+    const fv = fVendor.value, ft = fIpType.value, fq = fQuality.value, fa = fAccept.value;
+    return (DATA.tracks || []).filter(tr => {
+      if (fv && tr.vendor !== fv) return false;
+      if (ft && (tr.ip_type || '') !== ft) return false;
+      if (fq) {
+        const qc = String(tr.quality_code || '').toUpperCase();
+        if (fq === 'FAIL' && qc !== 'FAIL' && qc !== 'CORRUPT') return false;
+        if (fq === 'PASS' && qc !== 'SCOPE_PASS' && qc !== 'PASS') return false;
+        if (fq === 'WARN' && qc !== 'PARTIAL' && qc !== 'INCONCLUSIVE' && qc !== 'WARN') return false;
+        if (fq === 'UNCHECKED' && qc) return false;
+      }
+      if (fa) {
+        const hasAcc = Boolean(tr.accepted_revision);
+        const latestAcc = hasAcc && tr.accepted_revision === tr.latest_revision;
+        if (fa === 'ACCEPTED' && !hasAcc) return false;
+        if (fa === 'LATEST_ACCEPTED' && !latestAcc) return false;
+        if (fa === 'PENDING_ACCEPT' && (!tr.latest_revision || latestAcc)) return false;
+        if (fa === 'UNACCEPTED' && hasAcc) return false;
+      }
+      if (toks.length) {
+        const hay = `${tr.vendor} ${tr.library} ${tr.business_ip || ''} ${tr.ip_type || ''} ${tr.latest_revision || ''} ${tr.quality_text || ''}`.toLowerCase();
+        if (!toks.every(tk => hay.includes(tk))) return false;
+      }
+      return true;
+    });
+  }
+
+  function renderTracks(){
+    const rows = filterTracks();
+    const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+    if (trackPage > pages) trackPage = 1;
+    const slice = rows.slice((trackPage - 1) * PAGE_SIZE, trackPage * PAGE_SIZE);
+    const tbody = document.getElementById('tracks-tbody');
+    if (!slice.length) {
+      tbody.innerHTML = '<tr><td colspan="8" class="empty">当前筛选条件下无匹配库或业务轨道</td></tr>';
+    } else {
+      const html = [];
+      for (const tr of slice) {
+        const ipBadge = tr.business_ip ? ` <span class="tag tag-info">${esc(tr.business_ip)}</span>` : '';
+        const accHtml = tr.accepted_revision
+          ? (tr.accepted_revision === tr.latest_revision
+            ? `<span class="tag tag-ok">${esc(tr.accepted_revision)} · 最新</span>`
+            : `<span class="tag tag-warn">${esc(tr.accepted_revision)} · 旧版</span>`)
+          : '<span class="tag tag-muted">未签核</span>';
+        const failSub = (tr.failed_checks || tr.inconclusive_checks)
+          ? `<div class="muted" style="font-size:11.5px;margin-top:2px">失败 ${tr.failed_checks||0} · 无法判定 ${tr.inconclusive_checks||0}</div>` : '';
+        const links = [
+          linkPill(tr.detail_href, '库详情', true),
+          linkPill(tr.check_html_href, '检查HTML', false),
+          linkPill(tr.check_excel_href, '检查Excel', false),
+          linkPill(tr.timeline_excel_href, '演进Excel', false),
+          tr.overall_html_href ? linkPill(tr.overall_html_href, '整库HTML', false) : ''
+        ].filter(Boolean).join('');
+        html.push(`<tr>
+          <td><strong>${esc(tr.vendor)} / ${esc(tr.library)}</strong>${ipBadge}</td>
+          <td><span class="tag tag-muted">${esc(tr.ip_type || '未分类')}</span></td>
+          <td class="mono">${esc(tr.latest_revision || '—')}</td>
+          <td>${accHtml}</td>
+          <td><span class="tag ${qClass(tr.quality_code)}">${esc(tr.quality_text || '待检查')}</span>${failSub}</td>
+          <td class="mono">${tr.delivery_count || 0} / ${tr.revision_count || 0}</td>
+          <td class="mono muted">${esc((tr.updated_at || '—').slice(0,16).replace('T',' '))}</td>
+          <td><div class="links-row">${links}</div></td>
+        </tr>`);
+      }
+      tbody.innerHTML = html.join('');
+    }
+    renderPager(document.getElementById('tracks-pager'), rows.length, trackPage, p => { trackPage = p; renderTracks(); });
+  }
+
+  fQ.addEventListener('input', debounce(() => { trackPage = 1; renderTracks(); }, 120));
+  [fVendor, fIpType, fQuality, fAccept].forEach(el => el.addEventListener('change', () => { trackPage = 1; renderTracks(); }));
+  renderTracks();
+
+  function initSearch(){
+    if (searchInited) return;
+    searchInited = true;
+    const sQ = document.getElementById('s-q');
+    const sType = document.getElementById('s-type');
+    const sVendor = document.getElementById('s-vendor');
+    (DATA.vendors || []).forEach(v => sVendor.insertAdjacentHTML('beforeend', `<option value="${esc(v)}">${esc(v)}</option>`));
+
+    function syncTypeOptions(){
+      const idx = window.__PORTAL_SEARCH_INDEX__ || {objects:[], corners:[]};
+      const list = searchMode === 'objects' ? (idx.objects || []) : (idx.corners || []);
+      const vals = Array.from(new Set(list.map(r => r[3]).filter(Boolean))).sort();
+      sType.innerHTML = '<option value="">' + (searchMode === 'objects' ? '全部对象类型' : '全部视图 View') + '</option>'
+        + vals.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join('');
+    }
+
+    function renderSearch(){
+      const idx = window.__PORTAL_SEARCH_INDEX__;
+      const tbody = document.getElementById('search-tbody');
+      const thead = document.getElementById('search-thead');
+      const meta = document.getElementById('search-meta');
+      if (!idx) {
+        meta.textContent = '正在加载跨库检索索引（portal_search_index.js）… 若仍为空请确认该文件与 index.html 位于同一目录。';
+        tbody.innerHTML = '<tr><td class="empty">索引尚未就绪</td></tr>';
+        return;
+      }
+      const q = (sQ.value || '').trim().toLowerCase();
+      const toks = q ? q.split(/\s+/).filter(Boolean) : [];
+      const ft = sType.value, fv = sVendor.value;
+      const src = searchMode === 'objects' ? (idx.objects || []) : (idx.corners || []);
+      const filtered = src.filter(r => {
+        if (fv && r[0] !== fv) return false;
+        if (ft && r[3] !== ft) return false;
+        if (toks.length) {
+          const hay = `${r[0]} ${r[1]} ${r[2]} ${r[3]} ${r[4]} ${r[5]}`.toLowerCase();
+          if (!toks.every(tk => hay.includes(tk))) return false;
+        }
+        return true;
+      });
+      const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+      if (searchPage > pages) searchPage = 1;
+      const slice = filtered.slice((searchPage - 1) * PAGE_SIZE, searchPage * PAGE_SIZE);
+
+      if (searchMode === 'objects') {
+        thead.innerHTML = '<tr><th>对象名</th><th>类型</th><th>视图</th><th>所属库 / 业务 IP</th><th>有效版本</th><th>直达</th></tr>';
+        tbody.innerHTML = slice.length ? slice.map(r => `<tr>
+          <td class="mono"><strong>${esc(r[4])}</strong></td>
+          <td><span class="tag tag-info">${esc(r[3])}</span></td>
+          <td class="mono">${esc(r[5])}</td>
+          <td>${esc(r[0])} / ${esc(r[1])}${r[2] ? ' <span class="tag tag-muted">' + esc(r[2]) + '</span>' : ''}</td>
+          <td class="mono">${esc(r[6])}</td>
+          <td>${linkPill(r[7], '库详情', false)}</td>
+        </tr>`).join('') : '<tr><td colspan="6" class="empty">无匹配对象</td></tr>';
+      } else {
+        thead.innerHTML = '<tr><th>视图</th><th>PVT / Corner 线索</th><th>文件路径</th><th>所属库 / 业务 IP</th><th>有效版本</th><th>直达</th></tr>';
+        tbody.innerHTML = slice.length ? slice.map(r => `<tr>
+          <td><span class="tag tag-muted">${esc(r[3])}</span></td>
+          <td class="mono">${esc(r[4] || '—')}</td>
+          <td class="mono path-cell">${esc(r[5])}</td>
+          <td>${esc(r[0])} / ${esc(r[1])}${r[2] ? ' <span class="tag tag-muted">' + esc(r[2]) + '</span>' : ''}</td>
+          <td class="mono">${esc(r[6])}</td>
+          <td>${linkPill(r[7], '库详情', false)}</td>
+        </tr>`).join('') : '<tr><td colspan="6" class="empty">无匹配 Corner / 视图文件</td></tr>';
+      }
+      const truncNote = (idx.truncated && idx.truncated[searchMode]) ? '（已按静态体积预算截断至前 ' + src.length + ' 条）' : '';
+      meta.textContent = `命中 ${filtered.length} / ${src.length} 条记录${truncNote}`;
+      renderPager(document.getElementById('search-pager'), filtered.length, searchPage, p => { searchPage = p; renderSearch(); });
+    }
+
+    document.querySelectorAll('#search-mode-tabs .tab-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('#search-mode-tabs .tab-btn').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        searchMode = btn.dataset.smode;
+        searchPage = 1;
+        syncTypeOptions();
+        renderSearch();
+      });
+    });
+    sQ.addEventListener('input', debounce(() => { searchPage = 1; renderSearch(); }, 120));
+    [sType, sVendor].forEach(el => el.addEventListener('change', () => { searchPage = 1; renderSearch(); }));
+    syncTypeOptions();
+    renderSearch();
+  }
+
+  window.addEventListener('load', () => {
+    const idx = window.__PORTAL_SEARCH_INDEX__;
+    if (idx) {
+      const total = (idx.objects ? idx.objects.length : 0) + (idx.corners ? idx.corners.length : 0);
+      const el = document.getElementById('search-tab-cnt');
+      if (el) el.textContent = String(total);
+    }
+  });
+
+  function initFormal(){
+    if (formalInited) return;
+    formalInited = true;
+    const f = DATA.formal || {};
+    const root = document.getElementById('formal-root');
+    if (!f.has_formal) {
+      root.innerHTML = '<div class="card empty">当前工作区未配置或尚未归档 Formal (NL) 正式发布快照。</div>';
+      return;
+    }
+    const t = f.totals || {};
+    const libs = f.libraries || [];
+    const rowsHtml = libs.length ? libs.map(row => `<tr>
+      <td><strong>${esc(row.vendor)} / ${esc(row.library)}</strong></td>
+      <td><span class="tag tag-muted">${esc(row.ip_type || '未分类')}</span></td>
+      <td class="mono">${esc(row.latest_snapshot_id || '—')} <span class="muted">(${row.snapshot_count || 0} 快照)</span></td>
+      <td class="mono">${row.file_count || 0}</td>
+      <td><span class="tag ${qClass(row.quality_code)}">${esc(row.quality_text || '待体检')}</span></td>
+      <td><span class="tag ${row.promotion_status === 'UP_TO_DATE' ? 'tag-ok' : (row.promotion_status === 'PENDING_PROMOTION' ? 'tag-warn' : 'tag-muted')}">${esc(row.promotion_label || '—')}</span></td>
+      <td><div class="links-row">
+        ${linkPill(row.formal_html_href, 'Formal HTML', true)}
+        ${linkPill(row.formal_excel_href, 'Formal Excel', false)}
+        ${linkPill(row.raw_detail_href, '对应库详情', false)}
+      </div></td>
+    </tr>`).join('') : '<tr><td colspan="7" class="empty">当前阶段无 Formal 库记录</td></tr>';
+
+    root.innerHTML = `
+      <div class="kpi-grid">
+        <div class="kpi"><div class="kpi-lbl">Formal 阶段</div><div class="kpi-val">${esc(f.nl_version || '—')}</div><div class="kpi-sub">库数 ${t.libraries || 0} · 正式文件 ${t.files || 0}</div></div>
+        <div class="kpi kpi-ok"><div class="kpi-lbl">Formal 体检通过</div><div class="kpi-val">${t.pass_libraries || 0}</div><div class="kpi-sub">快照完整通过</div></div>
+        <div class="kpi kpi-fail"><div class="kpi-lbl">Formal 体检失败</div><div class="kpi-val">${t.fail_libraries || 0}</div><div class="kpi-sub">需关注正式区阻断项</div></div>
+        <div class="kpi kpi-warn"><div class="kpi-lbl">待晋升 / 待检</div><div class="kpi-val">${t.pending_promotion_libraries || 0} <span style="font-size:14px;color:var(--ink-muted)">/ ${t.pending_check_libraries || 0}</span></div><div class="kpi-sub">失效链接 ${t.unresolved || 0} · 外链 ${t.external_links || 0}</div></div>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <h2 class="card-title">正式发布区资产清单（${esc(f.nl_version || 'NL')}）</h2>
+          ${f.catalog_excel_href ? `<a class="btn btn-primary btn-sm" href="${esc(f.catalog_excel_href)}">下载 Formal 资产总表 Excel</a>` : ''}
+        </div>
+        <div class="tbl-wrap">
+          <table>
+            <thead><tr><th>供应商 / 库</th><th>IP 类型</th><th>最新 Formal 快照</th><th>文件数</th><th>Formal 体检结论</th><th>晋升同步态</th><th>报告与直达</th></tr></thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>
+      </div>`;
+  }
+
+  document.querySelectorAll('.tabs[aria-label="静态门户主视图"] .tab-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const next = btn.dataset.tab;
+      if (next === activeTab) return;
+      activeTab = next;
+      document.querySelectorAll('.tabs[aria-label="静态门户主视图"] .tab-btn').forEach(b => {
+        const on = b.dataset.tab === next;
+        b.classList.toggle('active', on);
+        b.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+      document.querySelectorAll('.panel-section').forEach(p => { p.hidden = (p.id !== 'panel-' + next); });
+      if (next === 'search') initSearch();
+      if (next === 'formal') initFormal();
+    });
+  });
+})();
+</script>{% endraw %}
+</body>
+</html>

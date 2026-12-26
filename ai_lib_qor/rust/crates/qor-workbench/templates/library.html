@@ -1,0 +1,1268 @@
+{% extends "base.html" %}
+{% block title %}{{ library }}{% if business_ip %} / {{ business_ip }}{% endif %} ({{ vendor }}){% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <div class="muted" style="font-size:12px;margin-bottom:3px">
+      <a href="/">工作台</a> / {{ vendor }} / {{ library }}{% if business_ip %} / <strong>{{ business_ip }}</strong>{% endif %}
+    </div>
+    <h1 class="page-title">
+      {{ library }}
+      {% if business_ip %}<span class="badge b-BRAND" style="font-size:13px;vertical-align:middle;margin-left:6px">业务 IP：{{ business_ip }}</span>{% endif %}
+    </h1>
+    <div class="page-sub">{{ vendor }} · {{ delivery_count }} 批交付 · {{ revision_count }} 个有效版本 · {{ member_count }} 个成员文件</div>
+  </div>
+  <div class="actions">
+    <button type="button" class="btn btn-primary btn-sm" onclick="triggerLibraryCheck()">运行质量检查</button>
+    <button type="button" class="btn btn-sm" onclick="toggleAgentFloat(true)">✦ pd_lib_agent 浮窗</button>
+    <a class="btn btn-sm" href="/path/index?vendor={{ vendor }}&library={{ library }}{% if business_ip %}&ip={{ business_ip }}{% endif %}{% if revision %}&revision={{ revision }}{% endif %}">文件索引 →</a>
+    <div class="dropdown">
+      <button type="button" class="btn btn-sm" onclick="toggleDropdown(this)">导出 / 脚本 ▾</button>
+      <div class="dropdown-menu">
+        {% if latest_check %}
+        <a href="/path/check/export.html?vendor={{ vendor }}&library={{ library }}&name={{ latest_check.check_name }}">导出离线 HTML 报告</a>
+        <a href="/path/check/view?vendor={{ vendor }}&library={{ library }}&name={{ latest_check.check_name }}">打开完整报告页</a>
+        {% endif %}
+        <button type="button" onclick="openEdaScript('pt_check')">预览 PrimeTime 检查脚本</button>
+        <button type="button" onclick="openEdaScript('innovus_check')">预览 Innovus 检查脚本</button>
+        <button type="button" onclick="openOfflinePack()">生成 AI 离线审查包</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="card" aria-label="RAW 与有效版简报">
+  <div class="card-pad" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px">
+    <div>
+      <div class="muted" style="font-size:12px;font-weight:700">最新 RAW 交付 · 未合成</div>
+      <div class="mono" style="font-weight:700;overflow-wrap:anywhere">{{ composition_brief.raw_version or '无' }}</div>
+      <div class="muted">交付清单 {{ composition_brief.raw_file_count or 0 }} 个文件</div>
+    </div>
+    <div>
+      <div class="muted" style="font-size:12px;font-weight:700">所选有效版 · 合成结果</div>
+      <div class="mono" style="font-weight:700">{{ composition_brief.effective_revision or '尚未生成' }}</div>
+      <div class="muted">成员 {{ composition_brief.effective_file_count }} 个{% if composition_brief.base_full %} · FULL 基线 {{ composition_brief.base_full }}{% endif %}</div>
+      {% if composition_brief.source_versions %}<div class="muted" style="overflow-wrap:anywhere">{{ '合成链' if composition_brief.chain_recorded else '成员来源（历史未记录顺序）' }}：{{ composition_brief.source_versions|join(' → ' if composition_brief.chain_recorded else '、') }}</div>{% endif %}
+    </div>
+  </div>
+</div>
+
+<!-- Business IP Multi-Track Switcher Bar (Always shown when multi-track) -->
+{% if track_info and track_info.is_multi_track %}
+<nav class="track-bar" aria-label="业务 IP 轨道切换">
+  <div class="track-pills">
+    <span class="muted" style="font-size:12px;font-weight:700;margin-right:4px">业务 IP 轨道：</span>
+    <a class="track-pill {{ 'active' if not business_ip else '' }}" href="/path/library?vendor={{ vendor }}&library={{ library }}">全库汇总</a>
+    {% for t in available_tracks %}
+    <a class="track-pill {{ 'active' if t.is_active else '' }}"
+       href="/path/library?vendor={{ vendor }}&library={{ library }}&ip={{ t.business_ip }}"
+       title="{{ t.business_ip }} · {{ t.version_count }} 批交付 · {{ t.revision_count }} 版{% if t.accepted_revision %} · 已签 {{ t.accepted_revision }}{% endif %}">
+      <span>{{ t.business_ip }}</span>
+      <span class="pill-meta">{{ t.revision_count }}版{% if t.accepted_revision %} ✓{% endif %}</span>
+    </a>
+    {% endfor %}
+  </div>
+  <button type="button" class="btn btn-xs" onclick="switchLibTab('deliveries')">管理业务 IP 与分轨 →</button>
+</nav>
+
+{% set nr_c = (track_info.needs_review.conflicts if track_info.needs_review else []) or [] %}
+{% set nr_u = (track_info.needs_review.unassigned if track_info.needs_review else []) or [] %}
+{% if nr_c or nr_u %}
+<div class="alert-banner alert-warn">
+  <span><strong>业务 IP 归属待复核</strong>：冲突 {{ nr_c|length }} 批 · 未归类 {{ nr_u|length }} 批。请前往「交付顺序与业务 IP 分轨」确认归属。</span>
+  <button type="button" class="btn btn-xs" onclick="switchLibTab('deliveries')">去处理 →</button>
+</div>
+{% endif %}
+{% endif %}
+
+{% if organizer.has_conflict %}
+<div class="alert-banner alert-fail">
+  <span><strong>交付顺序冲突</strong>：{{ organizer.order_error }}</span>
+  <button type="button" class="btn btn-sm" onclick="switchLibTab('deliveries')">打开交付排序编排器 →</button>
+</div>
+{% endif %}
+
+<!-- Version + Baseline Selector + Fixed Human Acceptance Slot -->
+{% set ip_q = ('&ip=' ~ business_ip) if business_ip else '' %}
+<div class="card">
+  <div class="card-pad" style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap">
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+      <span class="muted" style="font-size:12.5px;font-weight:700">目标版本：</span>
+      {% if prev_rev %}<a class="btn btn-sm" href="/path/library?vendor={{ vendor }}&library={{ library }}{{ ip_q }}&revision={{ prev_rev }}">‹</a>{% endif %}
+      <select class="input" style="min-width:165px;font-weight:700" onchange="location.href='/path/library?vendor={{ vendor }}&library={{ library }}{{ ip_q }}&revision='+this.value">
+        {% for rev in revision_names %}
+        <option value="{{ rev }}" {{ 'selected' if rev == revision else '' }}>{{ rev }}{% if loop.last %} (最新待审){% endif %}{% if rev == accepted_revision %} ✓{% endif %}</option>
+        {% endfor %}
+      </select>
+      {% if next_rev %}<a class="btn btn-sm" href="/path/library?vendor={{ vendor }}&library={{ library }}{{ ip_q }}&revision={{ next_rev }}">›</a>{% endif %}
+
+      <span class="muted" style="font-size:12.5px;font-weight:700;margin-left:6px">对比基线：</span>
+      <select class="input" style="min-width:145px" onchange="location.href='/path/library?vendor={{ vendor }}&library={{ library }}{{ ip_q }}&revision={{ revision or '' }}&baseline='+this.value">
+        <option value="__none__" {{ 'selected' if check_baseline_param == '__none__' else '' }}>不对比（仅单版）</option>
+        {% for rev in revision_names %}
+          {% if rev != revision %}
+          <option value="{{ rev }}" {{ 'selected' if check_baseline_param == rev else '' }}>对比 {{ rev }}</option>
+          {% endif %}
+        {% endfor %}
+      </select>
+    </div>
+
+    <div class="verdict-slot-accept">
+      <div>
+        <div style="font-size:11px;color:var(--muted);font-weight:600">人工采纳指针（独立于检查通过）</div>
+        {% if is_current_accepted %}
+          <strong style="color:var(--ok)">✓ 已采纳当前版 {{ accepted_revision }}</strong>
+        {% elif accepted_revision %}
+          <strong>待签核</strong> <span class="muted" style="font-size:12px">（当前已采纳：{{ accepted_revision }}）</span>
+        {% else %}
+          <strong>尚未人工采纳</strong>
+        {% endif %}
+      </div>
+      {% if revision %}
+      <button type="button" class="btn btn-sm btn-primary" onclick="openModal('modal-accept')">
+        {% if is_current_accepted %}签核记录 / 回退{% else %}人工采纳{% endif %}
+      </button>
+      {% endif %}
+    </div>
+  </div>
+</div>
+
+<!-- Complete First-Class Tabs (Including Delivery Reorder & Business IP Management) -->
+<div class="tabs" role="tablist">
+  <button type="button" class="tab active" data-tab="risk" onclick="switchLibTab('risk', this)">验收与风险</button>
+  <button type="button" class="tab" data-tab="evolution" onclick="switchLibTab('evolution', this)">跨版演进 ({{ evolution.revision_count }})</button>
+  <button type="button" class="tab" data-tab="files" onclick="switchLibTab('files', this)">版本文件清单 ({{ member_count }})</button>
+  <button type="button" class="tab" data-tab="deliveries" onclick="switchLibTab('deliveries', this)">交付顺序与业务 IP 分轨 ({{ organizer.delivery_count }})</button>
+  <button type="button" class="tab" data-tab="compose" onclick="switchLibTab('compose', this)">有效版组建</button>
+  <button type="button" class="tab" data-tab="formal" onclick="switchLibTab('formal', this)">Formal (NL) 与签核</button>
+  {% if library_ip_overview %}
+  <button type="button" class="tab" data-tab="allips" onclick="switchLibTab('allips', this)">全部业务 IP 总览 ({{ library_ip_overview.counts.total }})</button>
+  {% endif %}
+</div>
+
+<!-- TAB 1: 验收与风险 -->
+<section id="pane-risk">
+  <div class="verdict-card tone-{{ verdict.code }}">
+    <div class="verdict-top">
+      <div>
+        <div style="font-size:15.5px;font-weight:800">{{ revision or '尚未建版' }} · {{ verdict.compare_label }}</div>
+        <div class="muted" style="font-size:12.5px;margin-top:3px">
+          最新待审：<code class="mono">{{ latest_revision or '无' }}</code> ｜ 人工已采纳：<code class="mono">{{ accepted_revision or '尚未采纳' }}</code>
+        </div>
+      </div>
+      {% if latest_check %}
+      <a class="btn btn-sm" href="/path/check/view?vendor={{ vendor }}&library={{ library }}&name={{ latest_check.check_name }}">打开完整报告页 →</a>
+      {% endif %}
+    </div>
+    <div class="verdict-mid">
+      <span class="badge b-{{ verdict.code }}" style="font-size:13px;padding:4px 12px">{{ verdict.badge }}</span>
+      <span style="font-weight:700">{{ verdict.summary }}</span>
+      <span class="muted" style="font-size:12.5px">覆盖范围：<strong>{{ verdict.coverage_text }}</strong></span>
+    </div>
+    <div class="verdict-foot">
+      <div style="font-size:13px;color:var(--ink-2)">{{ verdict.plain_note }}</div>
+
+      <!-- Restored View Parse Coverage Strip -->
+      {% if active_check_view and active_check_view.view_coverage %}
+      <div class="vc-bar" style="margin-top:10px;margin-bottom:0">
+        <span class="muted" style="font-size:11.5px;font-weight:700">各视图解析覆盖：</span>
+        {% for vc in active_check_view.view_coverage %}
+        <span class="vc-pill {{ 'has-fail' if vc.failed else '' }}" title="{{ vc.view }}：已解析 {{ vc.parsed }}/{{ vc.total }}（失败 {{ vc.failed }}）">
+          <strong class="mono">{{ vc.view }}</strong>
+          <span class="mono">{{ vc.parsed }}/{{ vc.total }}</span>
+          <span class="vc-mini"><span class="vc-fill" style="width:{{ vc.parse_pct|round(0) }}%"></span></span>
+          {% if vc.failed %}<span style="color:var(--fail);font-weight:700">!{{ vc.failed }}</span>{% endif %}
+        </span>
+        {% endfor %}
+      </div>
+      {% endif %}
+
+      <details class="fold">
+        <summary><span>历史检查记录（{{ artifacts|length }} 份）</span><span class="muted" style="font-weight:400">展开筛选与排序 ▸</span></summary>
+        {% if artifacts %}
+        <div data-qor-panel data-page-size="25">
+          <div class="filter-bar">
+            <div class="filter-group">
+              <div class="seg" data-qt-chip-group="qcode">
+                <button type="button" class="active" data-val="all">全部</button>
+                <button type="button" data-val="FAIL">阻断</button>
+                <button type="button" data-val="INCONCLUSIVE">无法判定</button>
+                <button type="button" data-val="SCOPE_PASS">通过</button>
+              </div>
+            </div>
+            <div class="filter-group">
+              <input class="input" data-qt-search placeholder="搜索版本或报告名…">
+              <span class="qt-count" data-qt-count></span>
+              <button type="button" class="btn btn-xs" data-qt-reset hidden>重置</button>
+            </div>
+          </div>
+          <div class="table-frame">
+            <table>
+              <thead><tr><th data-sort="text">版本</th><th data-sort="severity">结论</th><th data-sort="num">失败</th><th data-sort="num">无法判定</th><th data-sort="text">检查时间</th><th>操作</th></tr></thead>
+              <tbody>
+                {% for a in artifacts %}
+                <tr data-qcode="{{ a.quality_code }}">
+                  <td class="mono"><strong>{{ a.revision }}</strong></td>
+                  <td data-sort-val="{{ a.quality_code }}"><span class="badge b-{{ a.quality_code }}">{{ a.quality_badge }}</span></td>
+                  <td class="mono">{{ a.failed_checks }}</td>
+                  <td class="mono">{{ a.inconclusive_checks }}</td>
+                  <td class="mono muted">{{ a.run_at }}</td>
+                  <td><a href="/path/check/view?vendor={{ vendor }}&library={{ library }}&name={{ a.check_name }}">查看</a> · <a href="/path/check/export.html?vendor={{ vendor }}&library={{ library }}&name={{ a.check_name }}">HTML</a></td>
+                </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        </div>
+        {% else %}
+        <div class="muted">暂无历史检查记录</div>
+        {% endif %}
+      </details>
+    </div>
+  </div>
+
+  <!-- Component 1: Rules Grouped & Collapsible + Flat Table Toggle -->
+  <div class="card">
+    <div class="card-head">
+      <h2>规则检查明细（{{ grouped_checks|length }} 类规则 · {{ all_check_rows|length }} 条结论）</h2>
+      <div class="actions">
+        <div class="seg">
+          <button type="button" class="active" id="lib-rule-btn-grp" onclick="switchLibRuleView('grp')">按规则分组折叠</button>
+          <button type="button" id="lib-rule-btn-flat" onclick="switchLibRuleView('flat')">全表筛选排序</button>
+        </div>
+      </div>
+    </div>
+    <div class="card-body">
+      {% if grouped_checks %}
+      <div id="lib-rule-view-grp">
+        {% for g in grouped_checks %}
+        <details class="rule-group prio-{{ g.priority }}" {% if g.priority == 2 or loop.index <= 2 %}open{% endif %}>
+          <summary>
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+              <span>{{ g.title }}</span>
+              <code class="mono muted">{{ g.check_id }}</code>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              {% if g.fail_count %}<span class="badge b-FAIL">阻断 {{ g.fail_count }}</span>{% endif %}
+              {% if g.inconclusive_count %}<span class="badge b-INCONCLUSIVE">无法判定 {{ g.inconclusive_count }}</span>{% endif %}
+              {% if g.pass_count %}<span class="badge b-PASS">通过 {{ g.pass_count }}</span>{% endif %}
+              {% if g.findings_total %}<span class="badge b-QUIET">{{ g.findings_total }} 差异</span>{% endif %}
+            </div>
+          </summary>
+          <div class="rule-group-body" data-qor-panel data-page-size="25">
+            {% if g.entries|length > 3 %}
+            <div class="filter-bar">
+              <div class="filter-group">
+                <div class="seg" data-qt-chip-group="result">
+                  <button type="button" class="active" data-val="all">全部 ({{ g.total_count }})</button>
+                  <button type="button" data-val="FAIL">FAIL ({{ g.fail_count }})</button>
+                  <button type="button" data-val="INCONCLUSIVE">无法判定 ({{ g.inconclusive_count }})</button>
+                  <button type="button" data-val="PASS">PASS ({{ g.pass_count }})</button>
+                </div>
+              </div>
+              <div class="filter-group">
+                <input class="input" data-qt-search placeholder="组内搜索说明…">
+                <span class="qt-count" data-qt-count></span>
+                <button type="button" class="btn btn-xs" data-qt-reset hidden>重置</button>
+              </div>
+            </div>
+            {% endif %}
+            <div class="table-frame">
+              <table>
+                <thead><tr><th data-sort="severity">结论</th><th data-sort="text">覆盖度</th><th data-sort="num">差异数</th><th data-sort="text">说明</th></tr></thead>
+                <tbody>
+                  {% for c in g.entries %}
+                  <tr data-result="{{ c.result }}">
+                    <td data-sort-val="{{ c.result }}"><span class="badge b-{{ c.result }}">{{ c.result }}</span></td>
+                    <td class="muted">{{ c.coverage or 'UNKNOWN' }}</td>
+                    <td class="mono">{{ (c.findings or [])|length }}</td>
+                    <td>{{ c.detail }}</td>
+                  </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </details>
+        {% endfor %}
+      </div>
+
+      <div id="lib-rule-view-flat" style="display:none" data-qor-panel data-page-size="25">
+        <div class="filter-bar">
+          <div class="filter-group">
+            <div class="seg" data-qt-chip-group="result">
+              <button type="button" class="active" data-val="all">全部 ({{ all_check_rows|length }})</button>
+              <button type="button" data-val="FAIL">阻断 FAIL ({{ active_checks_fail_cnt }})</button>
+              <button type="button" data-val="INCONCLUSIVE">无法判定 ({{ active_checks_inc_cnt }})</button>
+              <button type="button" data-val="PASS">通过 ({{ active_checks_pass|length }})</button>
+            </div>
+            <select class="input" data-qt-filter="coverage">
+              <option value="">全部覆盖度</option>
+              <option value="COMPLETE">COMPLETE</option><option value="PARTIAL">PARTIAL</option><option value="MANIFEST">MANIFEST</option><option value="UNKNOWN">UNKNOWN</option>
+            </select>
+          </div>
+          <div class="filter-group">
+            <input class="input" style="min-width:220px" data-qt-search placeholder="搜索规则 ID 或说明…">
+            <span class="qt-count" data-qt-count></span>
+            <button type="button" class="btn btn-xs" data-qt-reset hidden>重置</button>
+          </div>
+        </div>
+        <div class="table-frame">
+          <table>
+            <thead><tr><th data-sort="text">规则</th><th data-sort="severity">结论</th><th data-sort="text">覆盖度</th><th data-sort="num">差异数</th><th data-sort="text">说明</th></tr></thead>
+            <tbody>
+              {% for c in all_check_rows %}
+              <tr data-result="{{ c.result }}" data-coverage="{{ c.coverage }}">
+                <td><strong>{{ c.title }}</strong><span class="sub mono">{{ c.check_id }}</span></td>
+                <td data-sort-val="{{ c.result }}"><span class="badge b-{{ c.result }}">{{ c.result_label }}</span></td>
+                <td class="muted">{{ c.coverage }}</td>
+                <td class="mono">{{ c.findings_count }}</td>
+                <td>{{ c.detail }}</td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      {% else %}
+      <div class="empty">当前尚无规则检查结果。</div>
+      {% endif %}
+    </div>
+  </div>
+
+  <!-- Component 2: Structured Findings Detail Table (Filterable + Sortable + Paginated) -->
+  {% if flattened_findings %}
+  <div class="card" data-qor-panel data-page-size="25">
+    <div class="card-head">
+      <h2>结构化差异与异常明细（{{ flattened_findings|length }} 条）</h2>
+      <span class="qt-count" data-qt-count></span>
+    </div>
+    <div class="card-body">
+      <div class="filter-bar">
+        <div class="filter-group">
+          <select class="input" data-qt-filter="view">
+            <option value="">全部视图</option>
+            <option value="LEF">LEF</option><option value="LIBERTY">LIBERTY</option><option value="DB">DB</option><option value="VERILOG">VERILOG</option><option value="CDL">CDL</option>
+          </select>
+          <select class="input" data-qt-filter="difftype">
+            <option value="">全部差异类型</option>
+            {% for dt in finding_diff_types %}<option value="{{ dt }}">{{ diff_type_label(dt) }} ({{ dt }})</option>{% endfor %}
+          </select>
+        </div>
+        <div class="filter-group">
+          <input class="input" style="min-width:240px" data-qt-search placeholder="搜索对象名、Pin、路径或说明…">
+          <button type="button" class="btn btn-xs" data-qt-reset hidden>重置</button>
+        </div>
+      </div>
+      <div class="table-frame">
+        <table>
+          <thead><tr><th data-sort="text">规则</th><th data-sort="text">视图</th><th data-sort="text">对象名</th><th data-sort="text">差异类型</th><th data-sort="text">旧值</th><th data-sort="text">新值</th><th data-sort="text">说明</th></tr></thead>
+          <tbody>
+            {% for f in flattened_findings %}
+            <tr data-view="{{ f.view }}" data-difftype="{{ f.diff_type }}">
+              <td class="mono">{{ f.check_id }}</td>
+              <td class="mono">{{ f.view }}</td>
+              <td class="mono"><strong>{{ f.object_name }}</strong></td>
+              <td><span class="badge b-FAIL">{{ diff_type_label(f.diff_type) }}</span></td>
+              <td class="mono muted">{{ f.old_value }}</td>
+              <td class="mono">{{ f.new_value }}</td>
+              <td>{{ f.detail }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+  {% endif %}
+
+  <!-- Component 3: Macro / Cell Physical & Interface Summary (Paginated) -->
+  {% if macro_summary %}
+  <div class="card" data-qor-panel data-page-size="25">
+    <div class="card-head">
+      <h2>Macro / Cell 物理与接口速览（{{ macro_summary|length }} 个）</h2>
+      <span class="qt-count" data-qt-count></span>
+    </div>
+    <div class="card-body">
+      <div class="filter-bar">
+        <div class="filter-group">
+          <div class="seg" data-qt-chip-group="view">
+            <button type="button" class="active" data-val="all">全部视图</button>
+            <button type="button" data-val="LEF">LEF Macro</button>
+            <button type="button" data-val="LIBERTY">Liberty Cell</button>
+            <button type="button" data-val="VERILOG">Verilog</button>
+          </div>
+        </div>
+        <div class="filter-group">
+          <input class="input" style="min-width:240px" data-qt-search placeholder="搜索 Macro / Cell 名称或尺寸…">
+          <button type="button" class="btn btn-xs" data-qt-reset hidden>重置</button>
+        </div>
+      </div>
+      <div class="table-frame">
+        <table>
+          <thead><tr><th data-sort="text">视图</th><th data-sort="text">对象名</th><th data-sort="num">信号引脚</th><th data-sort="num">PG 引脚</th><th data-sort="text">尺寸 / Size</th><th data-sort="text">类别</th><th>明细</th></tr></thead>
+          <tbody>
+            {% for m in macro_summary %}
+            <tr data-view="{{ m.view }}">
+              <td class="mono">{{ m.view }}</td>
+              <td class="mono"><strong>{{ m.name }}</strong></td>
+              <td class="mono">{{ m.pins_count }}</td>
+              <td class="mono">{{ m.pg_pins_count }}</td>
+              <td class="mono muted">{{ m.size }}</td>
+              <td class="muted">{{ m.class }}</td>
+              <td>{% if latest_check %}<a href="/path/facts/view?vendor={{ vendor }}&library={{ library }}&check={{ latest_check.check_name }}&ref={{ m.fact_ref }}">查看 →</a>{% else %}—{% endif %}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+  {% endif %}
+
+  <!-- Component 4: Multi-Filter & Sortable PVT / RC Corner Matrix -->
+  <div class="card" data-qor-panel data-page-size="25">
+    <div class="card-head">
+      <h2>PVT / RC Corner 覆盖清单（{{ pvt_inventory.summary.total_corners }} 项）</h2>
+      <span class="qt-count" data-qt-count></span>
+    </div>
+    <div class="card-body">
+      {% if pvt_inventory.rows %}
+      <div class="filter-bar">
+        <div class="filter-group">
+          <select class="input" data-qt-filter="proc">
+            <option value="">全部 Process ({{ pvt_inventory.facets.processes|length }})</option>
+            {% for it in pvt_inventory.facets.processes %}<option value="{{ it.value }}">{{ it.value }} ({{ it.count }})</option>{% endfor %}
+          </select>
+          <select class="input" data-qt-filter="volt">
+            <option value="">全部 Voltage ({{ pvt_inventory.facets.voltages|length }})</option>
+            {% for it in pvt_inventory.facets.voltages %}<option value="{{ it.value }}">{{ it.value }} ({{ it.count }})</option>{% endfor %}
+          </select>
+          <select class="input" data-qt-filter="temp">
+            <option value="">全部 Temp ({{ pvt_inventory.facets.temperatures|length }})</option>
+            {% for it in pvt_inventory.facets.temperatures %}<option value="{{ it.value }}">{{ it.value }} ({{ it.count }})</option>{% endfor %}
+          </select>
+          <select class="input" data-qt-filter="rc">
+            <option value="">全部 RC ({{ pvt_inventory.facets.rc_bases|length }})</option>
+            {% for it in pvt_inventory.facets.rc_bases %}<option value="{{ it.value }}">{{ it.value }} ({{ it.count }})</option>{% endfor %}
+          </select>
+        </div>
+        <div class="filter-group">
+          <input class="input" style="min-width:210px" data-qt-search placeholder="搜索路径或 Corner…">
+          <button type="button" class="btn btn-xs" data-qt-reset hidden>重置</button>
+        </div>
+      </div>
+      <div class="table-frame">
+        <table>
+          <thead><tr><th data-sort="text">Process</th><th data-sort="num">Voltage</th><th data-sort="num">Temp</th><th data-sort="text">RC Corner</th><th data-sort="text">视图</th><th data-sort="text">相对路径</th></tr></thead>
+          <tbody>
+            {% for r in pvt_inventory.rows %}
+            <tr data-proc="{{ r.process }}" data-volt="{{ r.voltage }}" data-temp="{{ r.temperature }}" data-rc="{{ r.rc }}">
+              <td><strong>{{ r.process }}</strong></td>
+              <td class="mono">{{ r.voltage }}</td>
+              <td class="mono">{{ r.temperature }}</td>
+              <td class="mono">{{ r.rc }}</td>
+              <td class="mono">{{ r.view }}</td>
+              <td class="mono muted">{{ r.path }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <div class="empty">当前版本未包含 Liberty / DB 时序视图文件。</div>
+      {% endif %}
+    </div>
+  </div>
+</section>
+
+<!-- TAB 2: 跨版演进 -->
+<section id="pane-evolution" style="display:none">
+  <div class="card" data-qor-panel data-page-size="25">
+    <div class="card-head">
+      <h2>跨版本演进矩阵（共 {{ evolution.revision_count }} 版）</h2>
+      <span class="qt-count" data-qt-count></span>
+    </div>
+    <div class="card-body">
+      {% if evolution.revisions %}
+      <div class="filter-bar">
+        <div class="filter-group">
+          <input class="input" style="min-width:240px" data-qt-search placeholder="搜索版本号或交付名…">
+          <button type="button" class="btn btn-xs" data-qt-reset hidden>重置</button>
+        </div>
+      </div>
+      <div class="table-frame">
+        <table>
+          <thead>
+            <tr><th data-sort="text">有效版本</th><th data-sort="num">成员总数</th><th data-sort="num">新增</th><th data-sort="num">更新</th><th data-sort="num">沿用上版</th><th data-sort="num">移除</th><th data-sort="num">PVT Corner</th><th data-sort="text">质检记录</th></tr>
+          </thead>
+          <tbody>
+            {% for er in evolution.revisions %}
+            <tr>
+              <td><a class="mono" href="/path/library?vendor={{ vendor }}&library={{ library }}{{ ip_q }}&revision={{ er.revision }}"><strong>{{ er.revision }}</strong></a></td>
+              <td class="mono">{{ er.total_members }}</td>
+              <td class="mono" style="color:var(--ok)">+{{ er.added }}</td>
+              <td class="mono" style="color:var(--partial)">~{{ er.updated }}</td>
+              <td class="mono muted">{{ er.inherited }}</td>
+              <td class="mono" style="color:{{ 'var(--fail)' if er.removed > 0 else 'var(--muted)' }}">{{ er.removed }}</td>
+              <td class="mono">{{ er.corner_count }}</td>
+              <td>{% if er.check %}<a href="/path/check/view?vendor={{ vendor }}&library={{ library }}&name={{ er.check.check_name }}">失败 {{ er.check.fail }} / 无法判定 {{ er.check.inconclusive }} / 通过 {{ er.check.pass }}</a>{% else %}<span class="muted">尚未检查</span>{% endif %}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <div class="empty">暂无有效版本演进记录。</div>
+      {% endif %}
+    </div>
+  </div>
+
+  {% if evolution.change_events %}
+  <div class="card" data-qor-panel data-page-size="25">
+    <div class="card-head">
+      <h2>版本间文件替换明细（{{ evolution.change_events|length }} 条）</h2>
+      <span class="qt-count" data-qt-count></span>
+    </div>
+    <div class="card-body">
+      <div class="filter-bar">
+        <div class="filter-group">
+          <div class="seg" data-qt-chip-group="kind">
+            <button type="button" class="active" data-val="all">全部</button>
+            <button type="button" data-val="ADDED">新增</button>
+            <button type="button" data-val="UPDATED">更新</button>
+            <button type="button" data-val="REMOVED">移除</button>
+          </div>
+          <select class="input" data-qt-filter="view">
+            <option value="">全部视图</option>
+            {% for v in evolution.views %}<option value="{{ v }}">{{ v }}</option>{% endfor %}
+          </select>
+        </div>
+        <div class="filter-group">
+          <input class="input" data-qt-search placeholder="搜索路径或版本…">
+          <button type="button" class="btn btn-xs" data-qt-reset hidden>重置</button>
+        </div>
+      </div>
+      <div class="table-frame">
+        <table>
+          <thead><tr><th data-sort="text">版本</th><th data-sort="severity">变化类型</th><th data-sort="text">视图</th><th data-sort="text">相对路径</th><th data-sort="text">交付来源变化</th></tr></thead>
+          <tbody>
+            {% for ev in evolution.change_events %}
+            <tr data-kind="{{ ev.kind }}" data-view="{{ ev.view }}">
+              <td class="mono">{{ ev.revision }}</td>
+              <td data-sort-val="{{ ev.kind }}"><span class="badge {{ 'b-FAIL' if ev.kind == 'REMOVED' else ('b-SCOPE_PASS' if ev.kind == 'UPDATED' else 'b-PASS') }}">{{ ev.kind }}</span></td>
+              <td class="mono">{{ ev.view }}</td>
+              <td class="mono">{{ ev.path }}</td>
+              <td class="mono muted">{{ ev.old_version or '无' }} → {{ ev.new_version or '已移除' }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+  {% endif %}
+</section>
+
+<!-- TAB 3: 版本文件清单 -->
+<section id="pane-files" style="display:none">
+  <div class="card" data-qor-panel data-page-size="25">
+    <div class="card-head">
+      <h2>版本成员文件清单（{{ member_count }} 个）</h2>
+      <div class="actions">
+        <span class="qt-count" data-qt-count></span>
+        <a class="btn btn-xs" href="/path/index?vendor={{ vendor }}&library={{ library }}{{ ip_q }}&revision={{ revision or '' }}">打开完整文件索引 →</a>
+      </div>
+    </div>
+    <div class="card-body">
+      <div class="sub-panel" style="margin-bottom:12px;font-size:12.5px;color:var(--ink-2)">
+        增量补丁包中未重发的历史文件自动标为「<strong>沿用上版</strong>」，不等同于删除。点击任意列头可升降序排列，支持自动分页。
+      </div>
+      <div class="filter-bar">
+        <div class="filter-group">
+          <select class="input" data-qt-filter="view">
+            <option value="">全部视图 ({{ member_views|length }})</option>
+            {% for v in member_views %}<option value="{{ v }}">{{ v }}</option>{% endfor %}
+          </select>
+          <select class="input" data-qt-filter="diff">
+            <option value="">全部状态</option>
+            <option value="INHERITED">沿用上版</option><option value="NEW">新增</option><option value="UPDATED">更新</option>
+          </select>
+        </div>
+        <div class="filter-group">
+          <input class="input" style="min-width:260px" data-qt-search placeholder="搜索相对路径或来源交付版本…">
+          <button type="button" class="btn btn-xs" data-qt-reset hidden>重置</button>
+        </div>
+      </div>
+      {% if members %}
+      <div class="table-frame">
+        <table>
+          <thead><tr><th data-sort="text">视图</th><th data-sort="text">相对路径</th><th data-sort="text">来源交付包</th><th data-sort="text">状态</th><th style="text-align:right">操作</th></tr></thead>
+          <tbody>
+            {% for m in members %}
+            <tr data-view="{{ m.view }}" data-diff="{{ m.diff_status }}">
+              <td class="mono"><strong>{{ m.view }}</strong></td>
+              <td class="mono" title="{{ m.path }}">{{ m.relative_path }}</td>
+              <td class="mono muted">{{ m.version }}</td>
+              <td class="muted">{{ '沿用上版' if m.diff_status == 'INHERITED' else m.diff_status }}</td>
+              <td style="text-align:right"><button type="button" class="btn btn-xs" onclick="copyText({{ m.path|tojson }}, '物理路径')">复制路径</button></td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <div class="empty">当前版本暂无成员文件。</div>
+      {% endif %}
+    </div>
+  </div>
+</section>
+
+<!-- TAB 4: Full Interactive Delivery Sequence Reorder & Business IP Organizer -->
+<section id="pane-deliveries" style="display:none">
+  <div class="card">
+    <div class="card-head">
+      <h2>交付顺序调整与多业务 IP 归属编排（{{ organizer.delivery_count }} 批交付）</h2>
+      <div class="actions">
+        <button type="button" class="btn btn-xs" onclick="orgResetDraft()">撤销全部草稿</button>
+        <button type="button" class="btn btn-primary btn-sm" onclick="saveOrganizerFull()">保存排序与业务 IP 归属</button>
+      </div>
+    </div>
+    <div class="card-body">
+      <!-- Business IP List Manager -->
+      <div class="sub-panel" style="margin-bottom:12px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <strong style="font-size:12.5px">本库业务 IP 轨道：</strong>
+          <div id="org-ip-tags" style="display:flex;gap:5px;flex-wrap:wrap"></div>
+          <input id="org-new-ip" class="input" style="width:170px;padding:4px 8px;font-size:12px" placeholder="新增业务 IP（如 PCIE_PHY）">
+          <button type="button" class="btn btn-xs" onclick="orgAddIp()">+ 添加业务 IP</button>
+        </div>
+        <div class="actions">
+          <button type="button" class="btn btn-xs" onclick="orgAutoPartition()" title="调用后端 ip_partition.rs 按目录名与核心 EDA 文件自动识别归属">自动识别业务 IP 分轨</button>
+        </div>
+      </div>
+
+      <!-- Filter Bar for Organizer -->
+      <div class="filter-bar">
+        <div class="filter-group">
+          <input id="org-search" class="input" style="min-width:240px" placeholder="按交付版本、日期或路径筛选…" oninput="orgFilterRows(this.value)">
+          <span class="muted" style="font-size:12px">支持 <strong>拖拽行</strong> 或点击 <strong>⤒ / ↑ / ↓ / ⤓</strong> 实时调整交付合并顺位，绝不覆写原始交付归档</span>
+        </div>
+        <div class="filter-group">
+          <input id="org-reason" class="input" style="min-width:200px" placeholder="变更说明（可选）">
+        </div>
+      </div>
+
+      {% if organizer.deliveries %}
+      <div class="table-frame">
+        <table id="org-table">
+          <thead>
+            <tr>
+              <th style="width:52px">顺位</th>
+              <th style="width:136px">调整排序</th>
+              <th>交付版本</th>
+              <th>交付日期</th>
+              <th>文件数 / 视图</th>
+              <th>归属业务 IP（多选）</th>
+              <th style="width:82px;text-align:center">排除坏包</th>
+            </tr>
+          </thead>
+          <tbody id="org-tbody"></tbody>
+        </table>
+      </div>
+      {% else %}
+      <div class="empty">暂无可编排的供应商交付批次。</div>
+      {% endif %}
+
+      <div id="org-draft-summary" class="sub-panel" style="margin-top:12px;display:none;border-color:var(--brand-bd);background:var(--brand-soft);font-size:12.5px"></div>
+    </div>
+  </div>
+
+  <!-- Storage stats fold -->
+  <div class="card">
+    <div class="card-head"><h2>本库存储统计与权威边界</h2></div>
+    <div class="card-body">
+      <div class="sub-panel" style="font-size:12.5px;color:var(--ink-2)">
+        总计：<strong>{{ library_storage.total }}</strong> ｜ 权威历史：<strong>{{ library_storage.auth }}</strong> ｜ 可重建缓存：<strong>{{ library_storage.cache }}</strong> ｜ 文件目录：<strong>{{ library_storage.file_index }}</strong>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="pane-compose" style="display:none">
+  <div class="card">
+    <div class="card-head"><h2>有效版组建 · FULL 重置基线，补丁逐层叠加</h2><button type="button" class="btn btn-primary btn-sm" id="comp-save" onclick="compSave()">保存并重算有效版</button></div>
+    <div class="card-body">
+      <p class="muted" style="margin-top:0">此处只调整合成规则，不改 RAW 交付。文件选择按交付版本保存；重算后生成新有效版修订，已采纳指针不自动改变。</p>
+      <div style="display:grid;grid-template-columns:minmax(310px,42%) minmax(0,1fr);gap:16px;align-items:start">
+        <div class="table-frame" style="max-height:460px;overflow:auto">
+          <table><thead><tr><th>交付版本</th><th>类型</th><th>纳入</th></tr></thead><tbody id="comp-versions"></tbody></table>
+        </div>
+        <div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px"><strong id="comp-file-title">选择左侧交付查看文件</strong><span class="muted" id="comp-file-count"></span></div>
+          <input id="comp-file-search" class="input" style="width:100%;margin:9px 0" placeholder="筛选视图或文件路径" oninput="compRenderFiles()">
+          <div class="table-frame" style="max-height:420px;overflow:auto"><table><thead><tr><th style="width:68px">纳入</th><th style="width:105px">视图</th><th>RAW 相对路径</th></tr></thead><tbody id="comp-files"></tbody></table></div>
+        </div>
+      </div>
+      <div style="border-top:1px solid var(--bd-soft);margin-top:16px;padding-top:12px">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><strong>当前最新有效版成员筛选</strong><select id="comp-member-view" class="input" onchange="compRenderMembers()"><option value="">全部视图</option></select><input id="comp-member-search" class="input" style="min-width:280px" placeholder="搜索有效文件路径" oninput="compRenderMembers()"><span class="muted" id="comp-member-count"></span></div>
+        <div class="table-frame" style="max-height:260px;overflow:auto;margin-top:9px"><table><thead><tr><th style="width:68px">保留</th><th style="width:105px">视图</th><th>有效文件</th><th>来源交付</th></tr></thead><tbody id="comp-members"></tbody></table></div>
+      </div>
+      <div class="muted" id="comp-status" role="status" style="margin-top:10px"></div>
+    </div>
+  </div>
+</section>
+
+<!-- TAB 5: Formal (NL) 与签核 -->
+<section id="pane-formal" style="display:none">
+  <div class="card" data-qor-panel data-page-size="25">
+    <div class="card-head">
+      <h2>Formal 正式区 (NL) 对账</h2>
+      <div class="actions">
+        <span class="qt-count" data-qt-count></span>
+        {% if formal_ws.has_formal %}
+        <a class="btn btn-xs" href="/path/formal/library?vendor={{ vendor }}&library={{ library }}">进入 Formal 正式库详情 →</a>
+        {% endif %}
+      </div>
+    </div>
+    <div class="card-body">
+      {% if formal_ws.has_formal %}
+        <div class="sub-panel" style="margin-bottom:12px">
+          阶段：<strong>{{ formal_ws.nl_version }}</strong> ｜ 快照数：<strong>{{ formal_ws.snapshots|length }}</strong> ｜ 盘点文件数：<strong>{{ formal_ws.file_count }}</strong> ｜ 对账状态：<span class="badge b-QUIET">{{ formal_reconcile_label }}</span>
+        </div>
+        <div class="filter-bar">
+          <div class="filter-group">
+            <select class="input" data-qt-filter="view">
+              <option value="">全部视图</option>
+              {% for vk, _ in formal_ws.view_counts.items() %}<option value="{{ vk }}">{{ vk }}</option>{% endfor %}
+            </select>
+          </div>
+          <div class="filter-group">
+            <input class="input" data-qt-search placeholder="搜索正式区文件路径…">
+            <button type="button" class="btn btn-xs" data-qt-reset hidden>重置</button>
+          </div>
+        </div>
+        <div class="table-frame">
+          <table>
+            <thead><tr><th data-sort="text">视图</th><th data-sort="text">正式区路径</th><th data-sort="text">来源核验</th></tr></thead>
+            <tbody>
+              {% for f in formal_ws.files %}
+              <tr data-view="{{ f.view }}">
+                <td class="mono">{{ f.view }}</td>
+                <td class="mono">{{ f.path }}</td>
+                <td class="muted">{{ f.source_match | source_match_label }}</td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      {% else %}
+        <div class="empty">该库尚未在 Formal (NL) 正式区发现对应快照。</div>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-head"><h2>人工签核记录与工程师审查备注</h2></div>
+    <div class="card-body">
+      {% if acceptance and acceptance.history %}
+      <div class="table-frame" style="margin-bottom:16px">
+        <table>
+          <thead><tr><th>时间</th><th>动作</th><th>目标版本</th><th>执行人</th><th>签核依据</th></tr></thead>
+          <tbody>
+            {% for h in acceptance.history %}
+            <tr>
+              <td class="mono muted">{{ h.recorded_at or h.at }}</td>
+              <td>{{ (h.action or 'ACCEPT') | acceptance_action_label }}</td>
+              <td class="mono"><strong>{{ h.revision }}</strong></td>
+              <td>{{ h.actor | actor_label }}</td>
+              <td>{{ h.reason }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <div class="muted" style="margin-bottom:14px">尚无人工签核记录。</div>
+      {% endif %}
+
+      <form onsubmit="submitReviewNote(event)" class="sub-panel" style="display:grid;gap:8px;max-width:680px">
+        <div style="font-weight:700;font-size:13px">新增永久审查备注（写入 log/review_notes.jsonl）</div>
+        <input id="rn-summary" class="input" placeholder="输入审查结论或豁免摘要…" required>
+        <input id="rn-details" class="input" placeholder="补充说明、Vendor 回复单号或签核依据（可选）">
+        <div><button class="btn btn-sm btn-primary" type="submit">保存审查备注</button></div>
+      </form>
+      <div id="rn-list" style="margin-top:12px"></div>
+    </div>
+  </div>
+</section>
+
+<!-- TAB 6: All Business IPs Matrix (when multi-track) -->
+{% if library_ip_overview %}
+<section id="pane-allips" style="display:none">
+  <div class="card" data-qor-panel data-page-size="25">
+    <div class="card-head">
+      <h2>全部业务 IP 轨道总览（共 {{ library_ip_overview.counts.total }} 个业务 IP）</h2>
+      <span class="qt-count" data-qt-count></span>
+    </div>
+    <div class="card-body">
+      <div class="filter-bar">
+        <div class="filter-group">
+          <input class="input" style="min-width:240px" data-qt-search placeholder="搜索业务 IP 名称或版本…">
+          <button type="button" class="btn btn-xs" data-qt-reset hidden>重置</button>
+        </div>
+      </div>
+      <div class="table-frame">
+        <table>
+          <thead><tr><th data-sort="text">业务 IP</th><th data-sort="num">归属交付数</th><th data-sort="num">有效版本数</th><th data-sort="text">最新版本</th><th data-sort="text">人工签核</th><th style="text-align:right">操作</th></tr></thead>
+          <tbody>
+            {% for r in library_ip_overview.rows %}
+            <tr>
+              <td class="mono"><strong>{{ r.business_ip }}</strong>{% if r.business_ip == business_ip %} <span class="badge b-BRAND">当前</span>{% endif %}</td>
+              <td class="mono">{{ r.version_count }}</td>
+              <td class="mono">{{ r.revision_count }}</td>
+              <td class="mono">{{ r.latest_revision or '尚未建版' }}</td>
+              <td>{% if r.accepted_revision %}<span style="color:var(--ok);font-weight:700">✓ {{ r.accepted_revision }}</span>{% else %}<span class="muted">待签核</span>{% endif %}</td>
+              <td style="text-align:right"><a class="btn btn-xs btn-primary" href="/path/library?vendor={{ vendor }}&library={{ library }}&ip={{ r.business_ip }}">进入此 IP →</a></td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</section>
+{% endif %}
+
+<!-- Modal: Human Acceptance -->
+<div id="modal-accept" class="modal-backdrop">
+  <div class="modal">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+      <h2 style="margin:0">人工采纳版本 · {{ library }}{% if business_ip %} / {{ business_ip }}{% endif %}</h2>
+      <button type="button" class="btn btn-sm btn-quiet" onclick="closeModal('modal-accept')">关闭</button>
+    </div>
+    <p class="muted" style="margin-top:0">人工采纳仅推进本库签核指针，不会修改任何历史交付与检查结论。</p>
+    <form method="post" action="/path/acceptance" style="display:grid;gap:10px">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="vendor" value="{{ vendor }}">
+      <input type="hidden" name="library" value="{{ library }}">
+      {% if business_ip %}<input type="hidden" name="ip" value="{{ business_ip }}">{% endif %}
+      <label style="font-weight:600">目标有效版本
+        <select name="revision" class="input" style="width:100%;margin-top:4px">
+          {% for rev in revision_names %}
+          <option value="{{ rev }}" {{ 'selected' if rev == revision else '' }}>{{ rev }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label style="font-weight:600">签核理由（必填）
+        <input name="reason" class="input" style="width:100%;margin-top:4px" required placeholder="例如：已核对 Macro/Pin 及全部 PVT Corner，同意采纳">
+      </label>
+      <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:6px">
+        <button type="button" class="btn btn-sm" onclick="closeModal('modal-accept')">取消</button>
+        <button type="submit" class="btn btn-sm btn-primary">确认人工采纳</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- Modal: Script / Offline Pack Preview -->
+<div id="modal-preview" class="modal-backdrop">
+  <div class="modal" style="max-width:860px">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
+      <h2 id="preview-title" style="margin:0">预览</h2>
+      <div class="actions">
+        <button type="button" class="btn btn-xs" onclick="copyText(document.getElementById('preview-body').textContent, '全部内容')">复制全文</button>
+        <button type="button" class="btn btn-sm btn-quiet" onclick="closeModal('modal-preview')">关闭</button>
+      </div>
+    </div>
+    <pre id="preview-body" class="code-box">加载中...</pre>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const VENDOR = {{ vendor|tojson }};
+const LIBRARY = {{ library|tojson }};
+const BUSINESS_IP = {{ business_ip|tojson }};
+const ORG_INITIAL = {{ organizer|tojson }};
+const COMP_URL = `/api/v1/libraries/${encodeURIComponent(VENDOR)}/${encodeURIComponent(LIBRARY)}/composition`;
+let compRules = {};
+let compSelected = null;
+let compFiles = [];
+let compMembers = [];
+let compExcludedMembers = [];
+
+function compRule(version, index) {
+  if (!compRules[version]) compRules[version] = {kind: index === 0 ? 'FULL' : 'PATCH', excluded_files: [], excluded: false};
+  return compRules[version];
+}
+function compCell(row, text) {
+  const td = document.createElement('td');
+  td.textContent = String(text ?? '');
+  row.appendChild(td);
+  return td;
+}
+function compRenderVersions() {
+  const body = document.getElementById('comp-versions');
+  body.replaceChildren();
+  (ORG_INITIAL.deliveries || []).forEach((delivery, index) => {
+    const rule = compRule(delivery.version, index);
+    const tr = document.createElement('tr');
+    if (delivery.version === compSelected) tr.style.background = 'var(--brand-soft)';
+    const name = compCell(tr, delivery.version);
+    name.className = 'mono';
+    name.style.cursor = 'pointer';
+    name.title = delivery.excluded ? '此交付已在排序页排除；请先到交付顺序页取消排除' : '查看此交付的文件选择';
+    name.onclick = () => compSelect(delivery.version);
+    const kindCell = compCell(tr, '');
+    const kind = document.createElement('select');
+    kind.className = 'input';
+    for (const [value, label] of [['FULL', '完整包'], ['PATCH', '补丁']]) {
+      const option = new Option(label, value);
+      kind.add(option);
+    }
+    kind.value = rule.kind;
+    kind.onchange = () => { rule.kind = kind.value; compStatus('草稿未保存'); };
+    kindCell.appendChild(kind);
+    const includeCell = compCell(tr, '');
+    const include = document.createElement('input');
+    include.type = 'checkbox';
+    include.checked = !rule.excluded && !delivery.excluded;
+    include.disabled = !!delivery.excluded;
+    include.title = delivery.excluded ? '先到交付顺序页取消排除' : '纳入此交付';
+    include.onchange = () => { rule.excluded = !include.checked; compStatus('草稿未保存'); };
+    includeCell.appendChild(include);
+    body.appendChild(tr);
+  });
+}
+function compStatus(message) { document.getElementById('comp-status').textContent = message; }
+async function compSelect(version) {
+  compSelected = version;
+  compFiles = [];
+  compRenderVersions();
+  document.getElementById('comp-file-title').textContent = version;
+  compStatus('正在读取已归档交付清单…');
+  try {
+    const data = await qorApi(COMP_URL + '/files?version=' + encodeURIComponent(version));
+    if (compSelected !== version) return;
+    compFiles = data.files || [];
+    compRenderFiles();
+    compStatus('文件选择仅影响有效版合成，不修改 RAW。');
+  } catch (error) { compStatus('读取失败：' + error.message); }
+}
+function compRenderFiles() {
+  const body = document.getElementById('comp-files');
+  body.replaceChildren();
+  if (!compSelected) return;
+  const index = (ORG_INITIAL.deliveries || []).findIndex(d => d.version === compSelected);
+  const rule = compRule(compSelected, index);
+  const search = document.getElementById('comp-file-search').value.trim().toLowerCase();
+  const selected = compFiles.filter(f => !search || `${f.view} ${f.path}`.toLowerCase().includes(search));
+  document.getElementById('comp-file-count').textContent = `${selected.length} / ${compFiles.length} 文件，显示前 ${Math.min(selected.length, 300)} 项`;
+  for (const file of selected.slice(0, 300)) {
+    const tr = document.createElement('tr');
+    const checkCell = compCell(tr, '');
+    const check = document.createElement('input');
+    check.type = 'checkbox';
+    check.title = '纳入有效版';
+    check.checked = !rule.excluded_files.some(x => x.view === file.view && x.path === file.path);
+    check.onchange = () => {
+      rule.excluded_files = rule.excluded_files.filter(x => x.view !== file.view || x.path !== file.path);
+      if (!check.checked) rule.excluded_files.push({view: file.view, path: file.path});
+      compStatus('草稿未保存');
+    };
+    checkCell.appendChild(check);
+    compCell(tr, file.view).className = 'mono';
+    compCell(tr, file.path).className = 'mono';
+    body.appendChild(tr);
+  }
+}
+function compRenderMembers() {
+  const body = document.getElementById('comp-members');
+  body.replaceChildren();
+  const q = document.getElementById('comp-member-search').value.trim().toLowerCase();
+  const view = document.getElementById('comp-member-view').value;
+  const rows = compMembers.filter(f => (!view || f.view === view) && (!q || `${f.view} ${f.path}`.toLowerCase().includes(q)));
+  document.getElementById('comp-member-count').textContent = `${rows.length} 项，显示前 ${Math.min(rows.length, 300)} 项`;
+  for (const file of rows.slice(0, 300)) {
+    const tr = document.createElement('tr');
+    const cell = compCell(tr, '');
+    const check = document.createElement('input');
+    check.type = 'checkbox';
+    check.title = '保留在最终有效版';
+    check.checked = !compExcludedMembers.some(x => x.view === file.view && x.path === file.path);
+    check.onchange = () => {
+      compExcludedMembers = compExcludedMembers.filter(x => x.view !== file.view || x.path !== file.path);
+      if (!check.checked) compExcludedMembers.push({view: file.view, path: file.path});
+      compStatus('最终成员筛选已修改，草稿未保存');
+    };
+    cell.appendChild(check);
+    compCell(tr, file.view).className = 'mono';
+    compCell(tr, file.path).className = 'mono';
+    compCell(tr, file.version || '已排除').className = 'mono muted';
+    body.appendChild(tr);
+  }
+}
+async function compLoadMembers() {
+  const q = BUSINESS_IP ? '?business_ip=' + encodeURIComponent(BUSINESS_IP) : '';
+  const data = await qorApi(COMP_URL + '/members' + q);
+  const current = data.members || [];
+  compMembers = current.slice();
+  for (const file of compExcludedMembers) {
+    if (!compMembers.some(x => x.view === file.view && x.path === file.path)) compMembers.push({...file, version: null});
+  }
+  const select = document.getElementById('comp-member-view');
+  for (const view of [...new Set(compMembers.map(x => x.view))].sort()) select.add(new Option(view, view));
+  compRenderMembers();
+}
+async function compInit() {
+  try {
+    const plan = await qorApi(COMP_URL);
+    compRules = plan.rules || {};
+    compExcludedMembers = plan.excluded_members || [];
+    compRenderVersions();
+    const first = (ORG_INITIAL.deliveries || [])[0];
+    if (first) await compSelect(first.version);
+    await compLoadMembers();
+  } catch (error) { compStatus('读取组建配置失败：' + error.message); }
+}
+async function compSave() {
+  const button = document.getElementById('comp-save');
+  button.disabled = true;
+  try {
+    await qorApi(COMP_URL, {method: 'PUT', body: JSON.stringify({rules: compRules, excluded_members: compExcludedMembers})});
+    compStatus('配置已保存，正在从归档交付重算有效版…');
+    const job = await qorApi(`/api/v1/libraries/${encodeURIComponent(VENDOR)}/${encodeURIComponent(LIBRARY)}/refresh-effective`, {
+      method: 'POST', body: JSON.stringify({business_ip: BUSINESS_IP})
+    });
+    for (let attempt = 0; attempt < 120; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      const state = await qorApi('/api/v1/jobs/' + encodeURIComponent(job.job_id));
+      if (state.status === 'SUCCEEDED') {
+        const ip = BUSINESS_IP ? '&ip=' + encodeURIComponent(BUSINESS_IP) : '';
+        location.href = `/path/library?vendor=${encodeURIComponent(VENDOR)}&library=${encodeURIComponent(LIBRARY)}${ip}`;
+        return;
+      }
+      if (state.status === 'FAILED' || state.status === 'CANCELLED') throw new Error(state.error || state.message || state.status);
+      compStatus(`有效版重算中 · ${state.status} · ${attempt + 1} 秒`);
+    }
+    compStatus('任务仍在运行，请稍后刷新页面或查看作业记录。');
+  } catch (error) { compStatus('保存或重算失败：' + error.message); }
+  finally { button.disabled = false; }
+}
+
+function switchLibTab(name, btn) {
+  for (const k of ['risk', 'evolution', 'files', 'deliveries', 'compose', 'formal', 'allips']) {
+    const el = document.getElementById('pane-' + k);
+    if (el) el.style.display = (k === name ? 'block' : 'none');
+  }
+  document.querySelectorAll('.tabs .tab').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+}
+function switchLibRuleView(mode) {
+  document.getElementById('lib-rule-view-grp').style.display = mode === 'grp' ? 'block' : 'none';
+  document.getElementById('lib-rule-view-flat').style.display = mode === 'flat' ? 'block' : 'none';
+  document.getElementById('lib-rule-btn-grp').classList.toggle('active', mode === 'grp');
+  document.getElementById('lib-rule-btn-flat').classList.toggle('active', mode === 'flat');
+}
+
+/* =========================================================================
+   Interactive Delivery Reorder (Drag & Drop + Top/Up/Down/Bottom) + Business IP
+   ========================================================================= */
+let orgDeliveries = JSON.parse(JSON.stringify(ORG_INITIAL.deliveries || []));
+let orgIps = JSON.parse(JSON.stringify(ORG_INITIAL.ip_list || []));
+let orgDirty = false;
+let dragFromIdx = -1;
+
+function orgRender() {
+  // 1. Render IP tags
+  const ipWrap = document.getElementById('org-ip-tags');
+  if (ipWrap) {
+    ipWrap.innerHTML = orgIps.length
+      ? orgIps.map(ip => `<span class="badge b-BRAND" style="gap:6px">${ip} <button type="button" style="border:none;background:none;color:inherit;cursor:pointer;padding:0;font-weight:800" onclick="orgRemoveIp('${ip}')" title="移除此业务 IP">×</button></span>`).join('')
+      : '<span class="muted" style="font-size:12px">当前为单轨库（添加业务 IP 后自动开启多业务 IP 分轨）</span>';
+  }
+  // 2. Render Reorder Table
+  const tbody = document.getElementById('org-tbody');
+  if (!tbody) return;
+  tbody.innerHTML = '';
+  orgDeliveries.forEach((d, idx) => {
+    const tr = document.createElement('tr');
+    tr.className = 'org-row';
+    tr.draggable = true;
+    tr.dataset.idx = idx;
+    tr.dataset.ver = d.version;
+    tr.dataset.hay = `${d.version} ${d.version_date || ''} ${d.root || ''}`.toLowerCase();
+    const viewsTxt = Object.entries(d.views || {}).map(([k, v]) => `${k}:${v}`).join(' · ');
+    const ipChips = orgIps.length
+      ? orgIps.map(ip => {
+          const on = (d.assigned_ips || []).includes(ip);
+          return `<button type="button" class="ip-chip-toggle ${on ? 'on' : ''}" onclick="orgToggleRowIp(${idx}, '${ip}')">${on ? '✓ ' : ''}${ip}</button>`;
+        }).join('')
+      : '<span class="muted" style="font-size:11.5px">单轨默认全归属</span>';
+
+    tr.innerHTML = `
+      <td class="mono"><strong>#${idx + 1}</strong></td>
+      <td style="white-space:nowrap">
+        <button type="button" class="btn btn-xs" ${idx === 0 ? 'disabled' : ''} onclick="orgMove(${idx}, 0)" title="置顶">⤒</button>
+        <button type="button" class="btn btn-xs" ${idx === 0 ? 'disabled' : ''} onclick="orgMove(${idx}, ${idx - 1})" title="上移">↑</button>
+        <button type="button" class="btn btn-xs" ${idx === orgDeliveries.length - 1 ? 'disabled' : ''} onclick="orgMove(${idx}, ${idx + 1})" title="下移">↓</button>
+        <button type="button" class="btn btn-xs" ${idx === orgDeliveries.length - 1 ? 'disabled' : ''} onclick="orgMove(${idx}, ${orgDeliveries.length - 1})" title="置底">⤓</button>
+      </td>
+      <td class="mono"><strong>${d.version}</strong><span class="sub">${d.root || ''}</span></td>
+      <td class="mono muted">${d.version_date || '—'}</td>
+      <td class="mono">${d.file_count} <span class="sub">${viewsTxt}</span></td>
+      <td>${ipChips}</td>
+      <td style="text-align:center"><input type="checkbox" ${d.excluded ? 'checked' : ''} onchange="orgToggleExcl(${idx}, this.checked)"></td>`;
+
+    tr.addEventListener('dragstart', () => { dragFromIdx = idx; tr.classList.add('dragging'); });
+    tr.addEventListener('dragend', () => { dragFromIdx = -1; tr.classList.remove('dragging'); document.querySelectorAll('.drag-over').forEach(x => x.classList.remove('drag-over')); });
+    tr.addEventListener('dragover', (e) => { e.preventDefault(); tr.classList.add('drag-over'); });
+    tr.addEventListener('dragleave', () => tr.classList.remove('drag-over'));
+    tr.addEventListener('drop', (e) => {
+      e.preventDefault();
+      tr.classList.remove('drag-over');
+      if (dragFromIdx >= 0 && dragFromIdx !== idx) orgMove(dragFromIdx, idx);
+    });
+    tbody.appendChild(tr);
+  });
+
+  const sumEl = document.getElementById('org-draft-summary');
+  if (sumEl) {
+    const excl = orgDeliveries.filter(d => d.excluded).length;
+    sumEl.style.display = orgDirty ? 'block' : 'none';
+    sumEl.innerHTML = `<strong>草稿未保存：</strong>共 ${orgDeliveries.length} 批交付（排除 ${excl} 批，业务 IP ${orgIps.length} 个）。点击右上角「<strong>保存排序与业务 IP 归属</strong>」安全落盘。`;
+  }
+}
+function orgMove(from, to) {
+  if (to < 0 || to >= orgDeliveries.length || from === to) return;
+  const [item] = orgDeliveries.splice(from, 1);
+  orgDeliveries.splice(to, 0, item);
+  orgDirty = true;
+  orgRender();
+}
+function orgToggleExcl(idx, checked) { orgDeliveries[idx].excluded = checked; orgDirty = true; orgRender(); }
+function orgToggleRowIp(idx, ip) {
+  const arr = orgDeliveries[idx].assigned_ips || (orgDeliveries[idx].assigned_ips = []);
+  const pos = arr.indexOf(ip);
+  if (pos >= 0) arr.splice(pos, 1); else arr.push(ip);
+  orgDirty = true;
+  orgRender();
+}
+function orgAddIp() {
+  const inp = document.getElementById('org-new-ip');
+  const val = (inp.value || '').trim();
+  if (!val) return;
+  if (!orgIps.includes(val)) { orgIps.push(val); orgDirty = true; }
+  inp.value = '';
+  orgRender();
+}
+function orgRemoveIp(ip) {
+  orgIps = orgIps.filter(x => x !== ip);
+  orgDeliveries.forEach(d => { d.assigned_ips = (d.assigned_ips || []).filter(x => x !== ip); });
+  orgDirty = true;
+  orgRender();
+}
+function orgResetDraft() {
+  orgDeliveries = JSON.parse(JSON.stringify(ORG_INITIAL.deliveries || []));
+  orgIps = JSON.parse(JSON.stringify(ORG_INITIAL.ip_list || []));
+  orgDirty = false;
+  orgRender();
+  toast('已撤销未保存草稿');
+}
+function orgFilterRows(q) {
+  const kw = (q || '').trim().toLowerCase();
+  document.querySelectorAll('#org-tbody tr').forEach(tr => {
+    tr.style.display = (!kw || (tr.dataset.hay || '').includes(kw)) ? '' : 'none';
+  });
+}
+async function saveOrganizerFull() {
+  const order = orgDeliveries.map(d => d.version);
+  const excluded = orgDeliveries.filter(d => d.excluded).map(d => d.version);
+  const ipAssignments = {};
+  orgDeliveries.forEach(d => {
+    if (d.assigned_ips && d.assigned_ips.length) ipAssignments[d.version] = d.assigned_ips;
+  });
+  try {
+    await qorApi('/api/v1/organizer/apply', {
+      method: 'POST',
+      body: JSON.stringify({
+        vendor: VENDOR, library: LIBRARY,
+        custom_order: order, excluded_versions: excluded,
+        ip_list: orgIps, ip_assignments: ipAssignments,
+        reason: document.getElementById('org-reason')?.value || 'web sequence & business IP update'
+      })
+    });
+    orgDirty = false;
+    toast('交付顺序与业务 IP 归属已安全保存');
+    setTimeout(() => location.reload(), 650);
+  } catch (e) { toast('保存失败：' + e.message); }
+}
+async function orgAutoPartition() {
+  if (!orgIps.length) { toast('请先在左侧添加至少一个业务 IP 名称'); return; }
+  try {
+    await qorApi('/api/v1/partition', {
+      method: 'POST',
+      body: JSON.stringify({ vendor: VENDOR, library: LIBRARY, ip_list: orgIps })
+    });
+    toast('已完成自动业务 IP 分轨，正在刷新…');
+    setTimeout(() => location.reload(), 650);
+  } catch (e) { toast('自动分轨失败：' + e.message); }
+}
+
+async function triggerLibraryCheck() {
+  try {
+    const j = await qorApi(`/api/v1/libraries/${encodeURIComponent(VENDOR)}/${encodeURIComponent(LIBRARY)}/check`, { method: 'POST', body: '{}' });
+    toast('已提交质量检查作业：' + j.job_id);
+  } catch (e) { toast('提交失败：' + e.message); }
+}
+async function openEdaScript(tpl) {
+  document.getElementById('preview-title').textContent = 'EDA 检查脚本预览 · ' + tpl;
+  document.getElementById('preview-body').textContent = '生成中...';
+  openModal('modal-preview');
+  try {
+    const d = await qorApi(`/api/v1/libraries/${encodeURIComponent(VENDOR)}/${encodeURIComponent(LIBRARY)}/script?template=${encodeURIComponent(tpl)}`);
+    document.getElementById('preview-body').textContent = d.script;
+  } catch (e) { document.getElementById('preview-body').textContent = '生成失败：' + e.message; }
+}
+async function openOfflinePack() {
+  document.getElementById('preview-title').textContent = 'AI 离线审查包（零联网）';
+  document.getElementById('preview-body').textContent = '生成中...';
+  openModal('modal-preview');
+  try {
+    const d = await qorApi('/api/v1/agent/offline-pack', { method: 'POST', body: JSON.stringify({ vendor: VENDOR, library: LIBRARY }) });
+    document.getElementById('preview-body').textContent = d.prompt_markdown;
+  } catch (e) { document.getElementById('preview-body').textContent = '生成失败：' + e.message; }
+}
+async function loadReviewNotes() {
+  try {
+    const d = await qorApi(`/api/v1/agent/review-notes/${encodeURIComponent(VENDOR)}/${encodeURIComponent(LIBRARY)}`);
+    const box = document.getElementById('rn-list');
+    if (!d.notes || !d.notes.length) { box.innerHTML = ''; return; }
+    box.innerHTML = d.notes.map(n => `<div class="sub-panel" style="margin-bottom:8px"><div class="muted" style="font-size:11.5px">${n.created_at} · ${n.author}</div><div style="font-weight:700;margin-top:2px">${n.summary}</div><div class="muted" style="font-size:12.5px">${n.details || ''}</div></div>`).join('');
+  } catch {}
+}
+async function submitReviewNote(ev) {
+  ev.preventDefault();
+  try {
+    await qorApi(`/api/v1/agent/review-notes/${encodeURIComponent(VENDOR)}/${encodeURIComponent(LIBRARY)}`, {
+      method: 'POST',
+      body: JSON.stringify({
+        author: 'engineer', category: 'review',
+        summary: document.getElementById('rn-summary').value,
+        details: document.getElementById('rn-details').value
+      })
+    });
+    document.getElementById('rn-summary').value = '';
+    document.getElementById('rn-details').value = '';
+    toast('审查备注已保存');
+    loadReviewNotes();
+  } catch (e) { toast('保存失败：' + e.message); }
+}
+
+orgRender();
+compInit();
+loadReviewNotes();
+</script>
+{% endblock %}

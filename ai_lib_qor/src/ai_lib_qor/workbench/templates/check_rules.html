@@ -2,31 +2,8 @@
 {% set result_labels = {'PASS': '通过', 'FAIL': '失败', 'INCONCLUSIVE': '无法判定'} %}
 {% set result_styles = {'PASS': 'tag-new', 'FAIL': 'tag-failed', 'INCONCLUSIVE': 'tag-partial'} %}
 {% set coverage_labels = {'FULL': '完整覆盖', 'COMPLETE': '完整覆盖', 'PARTIAL': '部分覆盖', 'UNKNOWN': '覆盖范围未知', 'MANIFEST': '文件清单检查'} %}
-{% set category_labels = {'MANIFEST': '文件清单检查', 'FACTS': '内容解析检查', 'DIFF': '跨版本对比'} %}
-{% set diff_type_labels = {
-  'MISSING_DB': '缺少 .db',
-  'ORPHAN_DB': '多余 .db',
-  'DUPLICATE_LIB_STEM': '重名 .lib',
-  'DUPLICATE_DB_STEM': '重名 .db',
-  'MISSING_CORNER': '缺失 Corner',
-  'MISSING_CELL': '缺失 Cell',
-  'MISSING_PIN': '缺信号 Pin',
-  'EXTRA_PIN': '多出信号 Pin',
-  'DIRECTION_MISMATCH': 'Pin 方向不一致',
-  'PIN_CONSISTENT_VARIANT': '候选 LEF（Pin 一致）',
-  'VARIANT_PIN_CONFLICT': 'LEF 变体 Pin 冲突',
-  'AMBIGUOUS_LEF': '候选 LEF 不唯一',
-  'CROSS_DIR_GUARD': '跨目录误配拦截',
-  'SIZE_CHANGED': '尺寸变化',
-  'MACRO_ADDED': '新增 Macro',
-  'MACRO_REMOVED': '移除 Macro',
-  'PIN_ADDED': '新增 Pin',
-  'PIN_REMOVED': '移除 Pin',
-  'PIN_DIRECTION_CHANGED': 'Pin 方向变化',
-  'VERSION_CONFLICT': '跨版本软链冲突',
-  'DUPLICATE_ALIAS': '重复别名链接',
-  'DUPLICATE_TARGET': '重复链接冲突'
-} %}
+{% set category_labels = RULE_CATEGORY_ZH if RULE_CATEGORY_ZH is defined else {'MANIFEST': '文件清单检查', 'FACTS': '内容解析检查', 'DIFF': '跨版本对比'} %}
+{% set diff_type_labels = PLUGIN_DIFF_TYPE_ZH if PLUGIN_DIFF_TYPE_ZH is defined else {} %}
 {% if checks %}
   {% set groups = namespace(items=[], cat_counts={'MANIFEST': 0, 'FACTS': 0, 'DIFF': 0}, status_counts={'FAIL': 0, 'INCONCLUSIVE': 0, 'PASS': 0}) %}
   {% for c in checks %}
@@ -120,17 +97,23 @@
           <span class="muted text-xs num" data-rule-inner-count aria-live="polite">{% if group.entries|length > 20 %}显示前 20 / {{ group.entries|length }} 条{% else %}共 {{ group.entries|length }} 条{% endif %}</span>
         </div>
         {% endif %}
-        {% set _entries_sorted = (group.entries|selectattr('result','equalto','FAIL')|list) + (group.entries|selectattr('result','equalto','INCONCLUSIVE')|list) + (group.entries|rejectattr('result','in',['FAIL','INCONCLUSIVE'])|list) %}
+        {% set _entries_nonpass = (group.entries|selectattr('result','equalto','FAIL')|list) + (group.entries|selectattr('result','equalto','INCONCLUSIVE')|list) %}
+        {% set _entries_pass = group.entries|rejectattr('result','in',['FAIL','INCONCLUSIVE'])|list %}
+        {% set _fold_passes = (_entries_nonpass|length > 0 and _entries_pass|length > 0) %}
+        {% set _entries_sorted = _entries_nonpass + _entries_pass %}
         {% set _entries_inline = _entries_sorted[:max_inline] %}
         {% set _entries_omitted = group.entries|length - _entries_inline|length %}
         <ol class="check-rule-evidence" data-page-limit="20">
           {% for c in _entries_inline %}
+          {% if not (_fold_passes and c.result == 'PASS') %}
           {% set _scope_slice = (c.scope_file_keys or [])[:20] %}
           {% set _refs_slice = (c.resolved_refs or [])[:20] %}
           {% set _findings = c.findings or [] %}
-          {% set _is_lef_lib_pair = (c.check_id == 'LEF_LIBERTY_PIN_MATCH' and _scope_slice|length == 2) %}
-          {% set _primary_target = (_scope_slice[0].rsplit('/', 1)[-1] ~ ' ↔ ' ~ _scope_slice[1].rsplit('/', 1)[-1]) if _is_lef_lib_pair else ((_scope_slice[-1].rsplit('/', 1)[-1]) if _scope_slice else '') %}
-          {% set _primary_title = (_scope_slice[0] ~ ' ↔ ' ~ _scope_slice[1]) if _is_lef_lib_pair else (_scope_slice[-1] if _scope_slice else '') %}
+          {% set _pmeta = get_plugin_meta(c.check_id) if get_plugin_meta is defined else {} %}
+          {% set _ui_hints = _pmeta.get('ui_hints') or {} %}
+          {% set _is_pair_scope = ((_pmeta.get('scope_display') or {}).get('pair_format') and _scope_slice|length == 2) %}
+          {% set _primary_target = (_scope_slice[0].rsplit('/', 1)[-1] ~ ' ↔ ' ~ _scope_slice[1].rsplit('/', 1)[-1]) if _is_pair_scope else ((_scope_slice[-1].rsplit('/', 1)[-1]) if _scope_slice else '') %}
+          {% set _primary_title = (_scope_slice[0] ~ ' ↔ ' ~ _scope_slice[1]) if _is_pair_scope else (_scope_slice[-1] if _scope_slice else '') %}
           {% set _fold_scope = (_findings|length > 0) or (_scope_slice|length > 2) or (_refs_slice|length > 2) %}
           <li data-result="{{ c.result }}"
               data-has-ref="{{ '1' if c.resolved_refs else '0' }}"
@@ -150,6 +133,10 @@
               {% endif %}
             </div>
             <p>{{ c.detail or '本条结论未记录原因。' }}</p>
+            {% set _inc_action = _ui_hints.get('inconclusive_action') %}
+            {% if c.result == 'INCONCLUSIVE' and _inc_action %}
+            <p class="text-xs mt-2xs"><a href="{{ _inc_action.url }}" style="text-decoration:underline;text-underline-offset:2px">{{ _inc_action.label }}</a></p>
+            {% endif %}
             {% if _findings %}
             <details class="check-findings-box" {% if _findings|length <= 12 %}open{% endif %}>
               <summary class="text-xs">结构化发现明细（共 <span class="num">{{ _findings|length }}</span> 项{% if _findings|length > max_findings %}，页内展示前 {{ max_findings }} 项{% endif %}）</summary>
@@ -164,11 +151,16 @@
                     </tr>
                   </thead>
                   <tbody>
+                    {% set _lib_scopes = [] %}
+                    {% for _sp in _scope_slice %}{% if _sp.lower().endswith('.lib') or _sp.lower().endswith('.lib.gz') %}{% set _ = _lib_scopes.append(_sp) %}{% endif %}{% endfor %}
+                    {% set _lib_target = _lib_scopes[0] if _lib_scopes|length == 1 else '' %}
+                    {% set _inline_pair_dts = _ui_hints.get('inline_pairing_diff_types') or () %}
                     {% for f in _findings[:max_findings] %}
                     {% set _dt = f.diff_type or '' %}
-                    {% set _dt_cls = 'tag-failed' if _dt in ('MISSING_DB','ORPHAN_DB','DUPLICATE_LIB_STEM','DUPLICATE_DB_STEM','MISSING_CORNER','MISSING_CELL','MISSING_PIN','EXTRA_PIN','DIRECTION_MISMATCH','VARIANT_PIN_CONFLICT','VERSION_CONFLICT') else 'tag-partial' %}
+                    {% set _dt_cls = diff_type_css_class(_dt, rule_id=c.check_id) if diff_type_css_class is defined else 'tag-partial' %}
+                    {% set _dt_lbl = diff_type_label(_dt, rule_id=c.check_id) if diff_type_label is defined else diff_type_labels.get(_dt, _dt or '异常项') %}
                     <tr>
-                      <td><span class="tag {{ _dt_cls }} tag-sm">{{ diff_type_labels.get(_dt, _dt or '异常项') }}</span></td>
+                      <td><span class="tag {{ _dt_cls }} tag-sm">{{ _dt_lbl }}</span></td>
                       <td class="mono text-xs" translate="no"><strong>{{ f.object_name or '—' }}</strong></td>
                       <td class="mono text-xs" translate="no">
                         {% if f.old_value is not none or f.new_value is not none %}
@@ -178,6 +170,14 @@
                       <td class="text-xs">
                         <div>{{ f.detail or '—' }}</div>
                         {% if f.path %}<div class="mono muted text-xs" translate="no">{{ f.path }}</div>{% endif %}
+                        {% if _inline_pair_dts and _lib_target and f.path and _dt in _inline_pair_dts %}
+                        <div class="mt-2xs">
+                          <button type="button" class="secondary btn-xs"
+                                  onclick='confirmInlineViewPairing(this, {{ vendor|tojson }}, {{ library|tojson }}, {{ _lib_target|tojson }}, {{ f.path|tojson }})'>
+                            固定配对到此 LEF
+                          </button>
+                        </div>
+                        {% endif %}
                       </td>
                     </tr>
                     {% endfor %}
@@ -249,8 +249,25 @@
             {% endif %}
             {% if not _scope_slice %}<span class="sr-only">本条结论未关联文件</span>{% endif %}{% if not _refs_slice %}<span class="sr-only">本条结论无解析明细</span>{% endif %}
           </li>
+          {% endif %}
           {% endfor %}
         </ol>
+        {% if _fold_passes %}
+        <details class="rule-passed-fold">
+          <summary class="text-xs muted">其余 <strong class="num">{{ _entries_pass|length }}</strong> 项已通过（点击展开查看明细）</summary>
+          <ul class="rule-passed-compact">
+            {% for cp in _entries_pass[:max_inline] %}
+            {% set _ps = (cp.scope_file_keys or [])[:2] %}
+            {% set _pt = (_ps[0].rsplit('/', 1)[-1] ~ ' ↔ ' ~ _ps[1].rsplit('/', 1)[-1]) if (_ps|length == 2) else ((_ps[-1].rsplit('/', 1)[-1]) if _ps else '') %}
+            <li>
+              <span class="state-ok-quiet"><span class="dot" aria-hidden="true"></span>通过</span>
+              {% if _pt %}<span class="mono text-xs" translate="no">{{ _pt }}</span>{% endif %}
+              <span class="muted text-xs">{{ cp.detail or '' }}</span>
+            </li>
+            {% endfor %}
+          </ul>
+        </details>
+        {% endif %}
         {% if _entries_inline|length > 20 %}
         <div class="check-rule-more-bar" data-rule-more-bar>
           <button type="button" class="secondary btn-xs" data-rule-toggle-more data-expanded="0">展开其余 {{ _entries_inline|length - 20 }} 条结论</button>

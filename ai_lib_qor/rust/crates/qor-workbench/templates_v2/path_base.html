@@ -1,0 +1,812 @@
+<!doctype html>
+<html lang="zh-CN" data-diff-cmd="{{ diff_command|default('vimdiff') }}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#f6f7f9">
+<meta name="csrf-token" content="{{ csrf }}">
+<title>{% block title %}AI LIB{% endblock %} · AI LIB 库质量工作台</title>
+<link rel="stylesheet" href="{{ url_for('shared_assets', filename='tokens.css', v=asset_version) }}">
+<link rel="stylesheet" href="{{ url_for('shared_assets', filename='report_panels.css', v=asset_version) }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='path_workbench.css', v=asset_version) }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='wb_library.css', v=asset_version) }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='wb_workspace.css', v=asset_version) }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='wb_config_formal.css', v=asset_version) }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='wb_panels.css', v=asset_version) }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='wb_evolution.css', v=asset_version) }}">
+<script>
+(function(){
+  try{
+    var s=localStorage.getItem('ai_lib_sidebar_collapsed');
+    if(s==='1'||(s===null&&window.innerWidth<1080)){document.documentElement.setAttribute('data-sidebar','collapsed');}
+  }catch(e){}
+})();
+</script>
+</head>
+<body>
+<a class="skip-link" href="#main-content">跳至正文内容</a>
+
+<header class="topbar">
+  <div class="topbar-inner">
+    <div class="topbar-left">
+      <button type="button" id="sidebar-toggle-btn" class="sidebar-toggle-btn" aria-controls="app-sidebar" aria-expanded="true" aria-label="收起或展开左侧导航栏" title="收起或展开左侧导航栏 ([)" onclick="toggleSidebar()">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>
+      </button>
+      <a class="brand" href="{{ url_for('overview') }}">
+        <span class="brand-mark" aria-hidden="true">
+          <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 17.5h7M17.5 14v7"/></svg>
+        </span>
+        <span translate="no">AI LIB</span>
+        <span class="brand-sub">库质量工作台</span>
+      </a>
+      {% set _in_formal_plane = (request.endpoint in ('formal_portal_page', 'formal_library_page', 'formal_check_view_page')) %}
+      {% set _cur_nl_ver = (overview.nl_version if (overview is defined and overview and overview.nl_version) else (ws.nl_version if (ws is defined and ws and ws.nl_version) else (data.nl_version if (data is defined and data and data.nl_version) else request.args.get('nl_version', '')))) %}
+      <nav class="plane-switcher" aria-label="双工作面切换">
+        <a class="plane-pill {{ 'is-active' if not _in_formal_plane else '' }}"
+           href="{{ url_for('overview') }}"
+           {% if not _in_formal_plane %}aria-current="page"{% endif %}
+           title="RAW 交付审查、合成有效版本与签核把关">RAW 审查</a>
+        <a class="plane-pill {{ 'is-active' if _in_formal_plane else '' }}"
+           href="{{ url_for('formal_portal_page', nl_version=_cur_nl_ver or none) }}"
+           {% if _in_formal_plane %}aria-current="page"{% endif %}
+           title="正式库 (NL) 反展平管理、跨快照体检与工作人员资产服务">正式库 (NL)</a>
+      </nav>
+      <nav class="crumb" aria-label="当前位置">
+        <span class="crumb-sep" aria-hidden="true">/</span>
+        {% block breadcrumbs %}<span id="topbar-crumb-curr" class="crumb-curr">工作台总览</span>{% endblock %}
+      </nav>
+    </div>
+    <div class="topbar-right">
+      {% block topbar_right %}{% endblock %}
+      <a class="btn ghost btn-sm"
+         href="{{ url_for('static_portal_serve') }}"
+         target="_blank" rel="noopener noreferrer"
+         title="打开静态总览门户（对应磁盘 <work>/index.html，支持共享目录直接双击离线浏览）">
+        <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M9 21V9"/></svg>
+        <span>静态门户</span>
+      </a>
+      <a class="btn ghost btn-sm topbar-help-link {{ 'is-active' if request.endpoint == 'help_page' else '' }}"
+         href="{{ url_for('help_page') }}"
+         {% if request.endpoint == 'help_page' %}aria-current="page"{% endif %}
+         title="查看数据链流程、缩写名词与 Web 操作按钮说明">
+        <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+        <span>使用说明</span>
+      </a>
+    </div>
+  </div>
+</header>
+
+{% set _is_overview_page = (request.endpoint == 'overview') %}
+{% set _is_lib_page = (request.endpoint == 'library_page') %}
+{% set _is_index_page = (request.endpoint == 'index_page') %}
+{% set _is_formal_check_page = (request.endpoint == 'formal_check_view_page') %}
+{% set _is_check_subpage = (request.endpoint in ('check_view_page', 'overall_view_page', 'facts_view_page', 'facts_compare_page')) %}
+{% set _has_lib_ctx = (vendor is defined and library is defined and vendor and library) %}
+{% set _cur_domain = active_domain if active_domain is defined else ('activity' if _is_overview_page else '') %}
+<div class="app-layout">
+  <div id="sidebar-backdrop" class="sidebar-backdrop" onclick="toggleSidebar(false)" aria-hidden="true"></div>
+  <aside id="app-sidebar" class="app-sidebar" aria-label="工作区侧边导航">
+    <nav class="sidebar-scroll" aria-label="主导航">
+      {% if _has_lib_ctx %}
+      {% if _in_formal_plane %}
+      <div class="sidebar-group sidebar-ctx-group">
+        <a class="sidebar-back-link" href="{{ url_for('formal_portal_page', nl_version=_cur_nl_ver or none) }}">
+          <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+          <span>返回正式库 (NL) 门户</span>
+        </a>
+        <div class="sidebar-ctx-title" title="{{ vendor }} / {{ library }}">
+          <span class="sidebar-ctx-vendor" translate="no">{{ vendor }}</span>
+          <strong class="sidebar-ctx-lib" translate="no">{{ library }}</strong>
+        </div>
+        <a class="sidebar-item {{ 'active' if request.endpoint == 'formal_library_page' else '' }}"
+           {% if request.endpoint == 'formal_library_page' %}aria-current="page"{% endif %}
+           href="{{ url_for('formal_library_page', vendor=vendor, library=library, nl_version=_cur_nl_ver or none) }}">
+          <svg class="ico ico-sm sidebar-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+          <span class="sidebar-label">正式资产与演进</span>
+        </a>
+        <a class="sidebar-item" href="{{ url_for('formal_portal_page', nl_version=_cur_nl_ver or none, tab='assets', vendor=vendor, library=library) }}">
+          <svg class="ico ico-sm sidebar-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <span class="sidebar-label">跨库资产检索</span>
+        </a>
+        <a class="sidebar-item" href="{{ url_for('library_page', vendor=vendor, library=library) }}" title="切换至该库的 RAW 交付审查工作面">
+          <svg class="ico ico-sm sidebar-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/></svg>
+          <span class="sidebar-label">切至 RAW 审查</span>
+        </a>
+      </div>
+      {% else %}
+      {% set _ctx_ip = business_ip if business_ip is defined else '' %}
+      {% set _ctx_rev = revision if revision is defined else '' %}
+      {% set _nr_cnt = (organizer_state.needs_review|length) if (organizer_state is defined and organizer_state and organizer_state.needs_review) else 0 %}
+      {% set _broken_nl_cnt = (formal_health.broken_link_count if (formal_health is defined and formal_health and formal_health.broken_link_count) else 0) %}
+      <div class="sidebar-group sidebar-ctx-group">
+        <a class="sidebar-back-link" href="{{ url_for('overview', view='libraries') }}">
+          <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+          <span>返回 IP 库清单</span>
+        </a>
+        <div class="sidebar-ctx-title" title="{{ vendor }} / {{ library }}">
+          <span class="sidebar-ctx-vendor" translate="no">{{ vendor }}</span>
+          <strong class="sidebar-ctx-lib" translate="no">{{ library }}</strong>
+        </div>
+        {% set _lib_nav = [
+          ('members',    '版本文件清单',       'M4 6h16M4 12h16M4 18h10', none),
+          ('checks',     '质量检查',           'M9 11l3 3L22 4M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11', none),
+          ('formal',     'Formal (NL) 对账',   'M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71', _broken_nl_cnt if _broken_nl_cnt > 0 else none),
+          ('deliveries', '交付顺序与分组',     'M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01', _nr_cnt if _nr_cnt > 0 else none),
+          ('ops',        '版本签核与维护',     'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z', none)
+        ] %}
+        {% for tab_id, tab_label, tab_ico, tab_badge in _lib_nav %}
+          {% if _is_lib_page and not (error is defined and error) %}
+          <button type="button"
+                  class="sidebar-item {{ 'active' if tab_id == 'members' else '' }}"
+                  data-lib-nav="{{ tab_id }}"
+                  onclick="switchLibTab('{{ tab_id }}')">
+            <svg class="ico ico-sm sidebar-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ tab_ico }}"/></svg>
+            <span class="sidebar-label">{{ tab_label }}</span>
+            {% if tab_badge is not none %}<span class="sidebar-badge sidebar-badge-warn num">{{ tab_badge }}</span>{% endif %}
+          </button>
+          {% else %}
+          {% set _sub_active = ((_is_check_subpage and tab_id == 'checks') or (_is_formal_check_page and tab_id == 'formal')) %}
+          <a class="sidebar-item {{ 'active' if _sub_active else '' }}" {% if _sub_active %}aria-current="page"{% endif %} href="{{ url_for('library_page', vendor=vendor, library=library, ip=_ctx_ip, revision=_ctx_rev, baseline=return_baseline|default(none), _anchor=(return_tab if _sub_active and return_tab is defined and return_tab else tab_id)) }}">
+            <svg class="ico ico-sm sidebar-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ tab_ico }}"/></svg>
+            <span class="sidebar-label">{{ tab_label }}</span>
+            {% if tab_badge is not none %}<span class="sidebar-badge sidebar-badge-warn num">{{ tab_badge }}</span>{% endif %}
+          </a>
+          {% endif %}
+        {% endfor %}
+        <a class="sidebar-item {{ 'active' if _is_index_page else '' }}"
+           {% if _is_index_page %}aria-current="page"{% endif %}
+           href="{{ url_for('index_page', vendor=vendor, library=library, ip=_ctx_ip, revision=_ctx_rev) }}">
+          <svg class="ico ico-sm sidebar-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M16 13H8M16 17H8"/></svg>
+          <span class="sidebar-label">文件索引</span>
+        </a>
+
+        {% if available_tracks is defined and available_tracks|length > 1 %}
+        <div class="sidebar-subblock">
+          <div class="sidebar-group-label">业务 IP ({{ available_tracks|length }})</div>
+          {% if available_tracks|length > 1 %}
+            {% if _is_lib_page and not (error is defined and error) %}
+            <button type="button"
+                    class="sidebar-item sidebar-all-ips-item"
+                    data-lib-nav="all-ips"
+                    onclick="switchLibTab('all-ips')">
+              <svg class="ico ico-sm sidebar-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+              <span class="sidebar-label">全部业务 IP 总览</span>
+            </button>
+            {% else %}
+            <a class="sidebar-item sidebar-all-ips-item" href="{{ url_for('library_page', vendor=vendor, library=library, ip=_ctx_ip, _anchor='all-ips') }}">
+              <svg class="ico ico-sm sidebar-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+              <span class="sidebar-label">全部业务 IP 总览</span>
+            </a>
+            {% endif %}
+          {% endif %}
+          {% for t in available_tracks %}
+          <a class="sidebar-lib-item {{ 'active' if t.is_active else '' }}"
+             {% if t.is_active %}aria-current="page"{% endif %}
+             href="{{ url_for('index_page' if _is_index_page else 'library_page', vendor=vendor, library=library, ip=t.business_ip) }}"
+             title="{{ t.business_ip }} · {{ t.version_count }} 次交付 · {{ t.revision_count }} 个有效版{% if t.accepted_revision %} · 已签核 {{ t.accepted_revision }}{% endif %}">
+            <span class="sidebar-track-name" translate="no">
+              {% if t.accepted_revision %}<span class="track-pill-dot" aria-hidden="true"></span>{% endif %}
+              <span class="sidebar-lib-name">{{ t.business_ip }}</span>
+            </span>
+            <span class="sidebar-lib-vendor num">{{ t.revision_count }}版</span>
+          </a>
+          {% endfor %}
+        </div>
+        {% endif %}
+      </div>
+      {% endif %}
+      {% endif %}
+
+      {% set _libs_total = all_libraries_total if all_libraries_total is defined else (all_libraries|length if all_libraries else 0) %}
+      {% if _has_lib_ctx %}
+      <details class="sidebar-more-details">
+        <summary class="sidebar-more-summary">
+          <span>工作区与其他库 ({{ _libs_total }})</span>
+          <svg class="ico ico-sm sidebar-more-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+        </summary>
+      {% endif %}
+
+      <div class="sidebar-group {{ 'sidebar-libs-group' if _has_lib_ctx else '' }}">
+        {% if _in_formal_plane %}
+        <div class="sidebar-group-label">正式库 (NL) 导航</div>
+        {% set _fp_tab = active_tab if active_tab is defined else '' %}
+        <a class="sidebar-item {{ 'active' if request.endpoint == 'formal_portal_page' and _fp_tab == 'libraries' else '' }}"
+           href="{{ url_for('formal_portal_page', nl_version=_cur_nl_ver or none, tab='libraries') }}">
+          <svg class="ico ico-sm sidebar-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg>
+          <span class="sidebar-label">正式库台账</span>
+        </a>
+        <a class="sidebar-item {{ 'active' if request.endpoint == 'formal_portal_page' and _fp_tab == 'assets' else '' }}"
+           href="{{ url_for('formal_portal_page', nl_version=_cur_nl_ver or none, tab='assets') }}">
+          <svg class="ico ico-sm sidebar-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <span class="sidebar-label">工作人员资产检索</span>
+        </a>
+        <a class="sidebar-item {{ 'active' if request.endpoint == 'formal_portal_page' and _fp_tab == 'external' else '' }}"
+           href="{{ url_for('formal_portal_page', nl_version=_cur_nl_ver or none, tab='external') }}">
+          <svg class="ico ico-sm sidebar-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+          <span class="sidebar-label">Formal 来源治理</span>
+        </a>
+        {% else %}
+        <div class="sidebar-group-label">全局导航</div>
+        {% set _ops_warn_cnt = (formal_health.totals.unresolved if (formal_health is defined and formal_health and formal_health.totals and formal_health.totals.unresolved) else 0) %}
+        {% set _nav_items = [
+          ('activity',  '工作台总览',     'M3 12h4l3-9 4 18 3-9h4', none, false),
+          ('libraries', 'IP 库清单',      'M4 6h16M4 12h16M4 18h16', _libs_total, false),
+          ('catalog',   '跨库检索',       'M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM21 21l-4.35-4.35', none, false),
+          ('pipeline',  '同步与系统设置', 'M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5', (_ops_warn_cnt if _ops_warn_cnt > 0 else none), true)
+        ] %}
+        {% for vid, vlabel, vpath, vcount, vwarn in _nav_items %}
+          {% set _is_active = (_is_overview_page and (_cur_domain == vid or (vid == 'pipeline' and _cur_domain == 'config'))) %}
+          {% if _is_overview_page %}
+          <button type="button"
+                  class="sidebar-item {{ 'active' if _is_active else '' }}"
+                  data-overview-nav="{{ vid }}"
+                  aria-current="{{ 'page' if _is_active else 'false' }}"
+                  onclick="switchOverviewView('{{ vid }}', this)">
+            <svg class="ico ico-sm sidebar-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ vpath }}"/></svg>
+            <span class="sidebar-label">{{ vlabel }}</span>
+            {% if vcount is not none %}<span class="sidebar-badge {{ 'sidebar-badge-warn' if vwarn else '' }} num">{{ vcount }}</span>{% endif %}
+          </button>
+          {% else %}
+          <a class="sidebar-item" href="{{ url_for('overview', view=vid) }}">
+            <svg class="ico ico-sm sidebar-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ vpath }}"/></svg>
+            <span class="sidebar-label">{{ vlabel }}</span>
+            {% if vcount is not none %}<span class="sidebar-badge {{ 'sidebar-badge-warn' if vwarn else '' }} num">{{ vcount }}</span>{% endif %}
+          </a>
+          {% endif %}
+        {% endfor %}
+        {% endif %}
+      </div>
+
+      {% if all_libraries %}
+      <div class="sidebar-group sidebar-libs-group" id="sidebar-libs-section" data-remote-search="{{ '1' if sidebar_compact else '0' }}" data-total="{{ _libs_total }}">
+        <div class="sidebar-group-head">
+          <span class="sidebar-group-label">{{ '切换其他库' if _has_lib_ctx else 'IP 库' }} ({{ _libs_total }})</span>
+          <button type="button" id="sidebar-filter-reset" class="sidebar-reset-btn" hidden onclick="resetSidebarLibFilters()">重置</button>
+        </div>
+        {% if _libs_total > 1 %}
+        <div class="sidebar-filter-stack">
+          <input type="search" id="sidebar-lib-filter" class="sidebar-search" aria-label="筛选侧边栏来源库" placeholder="查找库名或供应商…" autocomplete="off" spellcheck="false" {% if sidebar_compact %}data-remote-search="1"{% endif %} oninput="applySidebarLibraryFilters()">
+          {% if (sidebar_vendors|length > 1) or (sidebar_ip_types|length > 1) %}
+          {% if _libs_total <= 8 %}
+          <details class="sidebar-adv-filter">
+            <summary>筛选供应商 / 类型 ▾</summary>
+            <div class="sidebar-filter-selects">
+              {% if sidebar_vendors|length > 1 %}
+              <select id="sidebar-vendor-select" class="sidebar-select" aria-label="按供应商筛选侧边栏来源库" onchange="applySidebarLibraryFilters()">
+                <option value="">全部供应商</option>
+                {% for sv, scnt in sidebar_vendors %}
+                <option value="{{ sv }}">{{ sv }} ({{ scnt }})</option>
+                {% endfor %}
+              </select>
+              {% endif %}
+              {% if sidebar_ip_types|length > 1 %}
+              <select id="sidebar-iptype-select" class="sidebar-select" aria-label="按 IP 类型筛选侧边栏来源库" onchange="applySidebarLibraryFilters()">
+                <option value="">全部类型</option>
+                {% for sit, scnt in sidebar_ip_types %}
+                <option value="{{ sit }}">{{ sit }} ({{ scnt }})</option>
+                {% endfor %}
+              </select>
+              {% endif %}
+            </div>
+          </details>
+          {% else %}
+          <div class="sidebar-filter-selects">
+            {% if sidebar_vendors|length > 1 %}
+            <select id="sidebar-vendor-select" class="sidebar-select" aria-label="按供应商筛选侧边栏来源库" onchange="applySidebarLibraryFilters()">
+              <option value="">全部供应商</option>
+              {% for sv, scnt in sidebar_vendors %}
+              <option value="{{ sv }}">{{ sv }} ({{ scnt }})</option>
+              {% endfor %}
+            </select>
+            {% endif %}
+            {% if sidebar_ip_types|length > 1 %}
+            <select id="sidebar-iptype-select" class="sidebar-select" aria-label="按 IP 类型筛选侧边栏来源库" onchange="applySidebarLibraryFilters()">
+              <option value="">全部类型</option>
+              {% for sit, scnt in sidebar_ip_types %}
+              <option value="{{ sit }}">{{ sit }} ({{ scnt }})</option>
+              {% endfor %}
+            </select>
+            {% endif %}
+          </div>
+          {% endif %}
+          {% endif %}
+          <div id="sidebar-filter-meta" class="sidebar-filter-meta num" aria-live="polite" hidden></div>
+        </div>
+        {% endif %}
+
+        {% if sidebar_compact %}
+        <!-- 大工作区（>50 库，例如 10 Vendor / 500 库）：默认按供应商目录收拢，点击任一 Vendor 或输入筛选即按需拉取，绝不平铺 500 行 -->
+        <div id="sidebar-vendor-dir" class="sidebar-vendor-dir" aria-label="按供应商目录浏览来源库">
+          {% if _has_lib_ctx %}
+          <a class="sidebar-lib-item active" aria-current="page" href="{{ url_for('formal_library_page', vendor=vendor, library=library, nl_version=_cur_nl_ver or none) if _in_formal_plane else url_for('library_page', vendor=vendor, library=library) }}" title="当前库：{{ vendor }} / {{ library }}">
+            <span class="sidebar-lib-name" translate="no">{{ library }}</span>
+            <span class="sidebar-lib-vendor" translate="no">{{ vendor }}</span>
+          </a>
+          {% endif %}
+          <div class="sidebar-dir-hint">共 {{ sidebar_vendors|length }} 个供应商 · 点击按供应商展开</div>
+          <ul class="sidebar-lib-list">
+            {% for sv, scnt in sidebar_vendors %}
+            <li>
+              <button type="button" class="sidebar-vendor-row" onclick="selectSidebarVendor({{ sv|tojson|forceescape }})">
+                <span class="sidebar-lib-name" translate="no">{{ sv }}</span>
+                <span class="sidebar-lib-vendor num">{{ scnt }} 库</span>
+              </button>
+            </li>
+            {% endfor %}
+          </ul>
+        </div>
+        <ul id="sidebar-lib-list" class="sidebar-lib-list" hidden></ul>
+        <div class="mt-xs">
+          <a id="sidebar-view-all-link" class="sidebar-item text-xs" href="{{ url_for('overview', view='libraries') }}">在 IP 库清单查看全部 {{ _libs_total }} 个库 →</a>
+        </div>
+        {% elif sidebar_grouped %}
+        <!-- 中等规模工作区（9~50 库且多 Vendor）：按 Vendor 折叠分组，仅默认展开当前库所在 Vendor -->
+        <div id="sidebar-grouped-list" class="sidebar-grouped-list">
+          {% set _cur_v = vendor if (vendor is defined and vendor) else sidebar_vendors[0][0] %}
+          {% for g in all_libraries|groupby('vendor') %}
+          <details class="sidebar-vendor-folder" data-vendor="{{ g.grouper }}" {% if g.grouper == _cur_v %}open{% endif %}>
+            <summary class="sidebar-vendor-summary">
+              <span class="sidebar-vendor-name" translate="no">{{ g.grouper }}</span>
+              <span class="sidebar-lib-vendor num">{{ g.list|length }}</span>
+            </summary>
+            <ul class="sidebar-lib-list">
+              {% for item in g.list %}
+              {% set _lib_active = (vendor is defined and library is defined and item.vendor == vendor and item.library == library) %}
+              <li data-vendor="{{ item.vendor }}" data-iptype="{{ item.ip_type or '' }}" data-search="{{ (item.vendor ~ ' ' ~ item.library ~ ' ' ~ (item.ip_type or ''))|lower }}">
+                <a class="sidebar-lib-item {{ 'active' if _lib_active else '' }}"
+                   {% if _lib_active %}aria-current="page"{% endif %}
+                   href="{{ url_for('formal_library_page', vendor=item.vendor, library=item.library, nl_version=_cur_nl_ver or none) if _in_formal_plane else url_for('library_page', vendor=item.vendor, library=item.library) }}"
+                   title="{{ item.vendor }} / {{ item.library }}">
+                  <span class="sidebar-lib-name" translate="no">{{ item.library }}</span>
+                  {% if item.ip_type %}<span class="sidebar-lib-vendor" translate="no">{{ item.ip_type }}</span>{% endif %}
+                </a>
+              </li>
+              {% endfor %}
+            </ul>
+          </details>
+          {% endfor %}
+        </div>
+        {% else %}
+        <ul id="sidebar-lib-list" class="sidebar-lib-list">
+          {% for item in all_libraries %}
+          {% set _lib_active = (vendor is defined and library is defined and item.vendor == vendor and item.library == library) %}
+          <li data-vendor="{{ item.vendor }}" data-iptype="{{ item.ip_type or '' }}" data-search="{{ (item.vendor ~ ' ' ~ item.library ~ ' ' ~ (item.ip_type or ''))|lower }}">
+            <a class="sidebar-lib-item {{ 'active' if _lib_active else '' }}"
+               {% if _lib_active %}aria-current="page"{% endif %}
+               href="{{ url_for('formal_library_page', vendor=item.vendor, library=item.library, nl_version=_cur_nl_ver or none) if _in_formal_plane else url_for('library_page', vendor=item.vendor, library=item.library) }}"
+               title="{{ item.vendor }} / {{ item.library }}">
+              <span class="sidebar-lib-name" translate="no">{{ item.library }}</span>
+              <span class="sidebar-lib-vendor" translate="no">{{ item.vendor }}</span>
+            </a>
+          </li>
+          {% endfor %}
+        </ul>
+        {% endif %}
+      </div>
+      {% endif %}
+
+      {% if _has_lib_ctx %}
+      </details>
+      {% endif %}
+    </nav>
+  </aside>
+
+  <main id="main-content" class="shell" tabindex="-1">
+  <!-- 后台任务进度面板 -->
+  <section id="async-job-panel" class="job-panel" hidden role="status" aria-live="polite" aria-label="后台任务监控">
+    <div class="job-panel-head">
+      <div class="toolbar-group">
+        <span id="job-status-badge" class="tag tag-updated"><span class="dot" aria-hidden="true"></span>运行中</span>
+        <strong id="job-title">后台任务</strong>
+        <span id="job-elapsed" class="muted mono num text-xs" translate="no">0.0s</span>
+      </div>
+      <div class="toolbar-group">
+        <button type="button" id="job-cancel-btn" class="danger-ghost btn-xs" title="将在当前步骤完成后安全停止，不影响已归档数据" onclick="requestCancelActiveJob()">终止任务</button>
+        <button type="button" id="job-reload-btn" class="btn-xs" hidden onclick="window.location.reload()">重新加载页面</button>
+        <button type="button" id="job-minimize-btn" class="secondary btn-xs" title="收起面板不会中断后台执行" onclick="minimizeJobPanel()">收起</button>
+        <button type="button" id="job-close-btn" class="ghost btn-xs" hidden onclick="closeJobPanel()">关闭</button>
+      </div>
+    </div>
+    <div class="job-panel-body">
+      <div class="job-progress-row">
+        <progress id="job-progress-bar" max="100" aria-label="任务执行进度"></progress>
+        <span id="job-progress-pct" class="mono num job-pct" translate="no">执行中…</span>
+      </div>
+      <div id="job-message" class="job-message">正在连接任务状态…</div>
+      <details class="job-log-details" open>
+        <summary>执行日志</summary>
+        <ol id="job-events-list" class="job-events"></ol>
+      </details>
+    </div>
+  </section>
+
+  {% if notice %}
+  {% set is_bad_notice = notice.warnings or '未完成' in notice.title or '未能' in notice.title or '无法' in notice.title %}
+  <div class="notice {{ 'bad' if is_bad_notice else '' }}" role="status" aria-live="polite">
+    <div class="notice-content">
+      <svg class="ico notice-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        {% if is_bad_notice %}
+        <circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>
+        {% else %}
+        <circle cx="12" cy="12" r="10"/><polyline points="16 10 11 15 8 12"/>
+        {% endif %}
+      </svg>
+      <div class="notice-text">
+        <strong>{{ notice.title }}</strong>
+        <span>
+          {{ notice.details }}
+          {% if notice.artifact and vendor is defined and library is defined %} · <a href="{{ url_for('artifact',vendor=vendor,library=library,name=notice.artifact) }}">下载 JSON</a>{% endif %}
+        </span>
+        {% if notice.warnings %}
+        <ul>{% for w in notice.warnings %}<li>{{ w|clean_warning }}</li>{% endfor %}</ul>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+  {% endif %}
+
+  {% block content %}{% endblock %}
+
+  <footer class="footer">
+    <span translate="no">AI LIB</span>
+    <a href="{{ url_for('api_overview') }}" target="_blank" rel="noopener noreferrer">JSON 接口</a>
+  </footer>
+</main>
+</div>
+
+<dialog id="confirm-dialog" class="confirm-modal" aria-labelledby="confirm-title" aria-describedby="confirm-message">
+  <div class="confirm-head"><h3 id="confirm-title">确认操作</h3></div>
+  <p id="confirm-message" class="confirm-body"></p>
+  <div class="confirm-actions">
+    <button type="button" id="confirm-cancel-btn" class="secondary btn-sm">取消</button>
+    <button type="button" id="confirm-ok-btn" class="danger btn-sm">确认继续</button>
+  </div>
+</dialog>
+
+<button type="button" id="job-reopen-btn" class="job-reopen" hidden onclick="reopenJobPanel()">查看任务进度</button>
+<div class="pending" id="pending" hidden role="status" aria-live="polite">正在处理，请稍候…</div>
+<div class="copy-toast" id="copy-toast" hidden role="status" aria-live="polite"></div>
+<script>
+window.__AI_LIB_CONTEXT__ = {{ {
+  'endpoint': request.endpoint or '',
+  'vendor': vendor if (vendor is defined and vendor) else '',
+  'library': library if (library is defined and library) else '',
+  'business_ip': business_ip if (business_ip is defined and business_ip) else '',
+  'revision': (data.report.revision if (data is defined and data is mapping and data.report is defined and data.report is mapping and data.report.revision is defined) else (revision if (revision is defined and revision) else '')),
+  'check_name': (check_name if (check_name is defined and check_name) else (data.check_name if (data is defined and data is mapping and data.check_name is defined and data.check_name) else (active_check_view.check_name if (active_check_view is defined and active_check_view and active_check_view.check_name is defined) else '')))
+} | tojson }};
+</script>
+<script src="{{ url_for('static', filename='path_workbench.js', v=asset_version) }}"></script>
+<script src="{{ url_for('static', filename='workbench_nav.js', v=asset_version) }}"></script>
+<script src="{{ url_for('static', filename='workbench_library.js', v=asset_version) }}"></script>
+<script src="{{ url_for('static', filename='workbench_config.js', v=asset_version) }}"></script>
+<script src="{{ url_for('static', filename='workbench_checks.js', v=asset_version) }}"></script>
+<script src="{{ url_for('static', filename='workbench_catalog.js', v=asset_version) }}"></script>
+<script src="{{ url_for('static', filename='workbench_pvtrc_macro.js', v=asset_version) }}"></script>
+
+<!-- Rust Route-A Enhancement: Elevated Border Layering + Universal Table Column Sorting + Draggable/Resizable pd_lib_agent Floating Window -->
+<style>
+  .card { border: 1px solid #cbd5e1 !important; box-shadow: 0 1px 3px rgba(15,23,42,.05), 0 4px 12px rgba(15,23,42,.035) !important; }
+  .card-head { background: linear-gradient(180deg, #fbfdff, #f3f7fb); border-bottom: 1px solid #e2e8f0; }
+  .table-wrap { border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; }
+  .decision-strip { border: 1px solid #cbd5e1 !important; box-shadow: 0 1px 3px rgba(15,23,42,.05); }
+  details.check-rule { border: 1px solid #cbd5e1; border-radius: 9px; margin-bottom: 8px; }
+  table thead th[data-qor-sort] { cursor: pointer; position: relative; padding-right: 22px; user-select: none; }
+  table thead th[data-qor-sort]:hover { background: #e8eff8; }
+  table thead th[data-qor-sort]::after { content: "⇅"; position: absolute; right: 6px; top: 50%; transform: translateY(-50%); font-size: 10px; color: #94a3b8; }
+  table thead th[data-qor-sort-dir="asc"]::after { content: "▲"; color: #0f766e; font-weight: 700; }
+  table thead th[data-qor-sort-dir="desc"]::after { content: "▼"; color: #0f766e; font-weight: 700; }
+
+  /* Global Draggable & Resizable pd_lib_agent Floating Window */
+  #pd-agent-fab {
+    position: fixed; right: 20px; bottom: 20px; z-index: 920;
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 9px 15px; border-radius: 999px;
+    background: linear-gradient(135deg, #0f766e, #0d9488); color: #fff;
+    border: 1px solid rgba(255,255,255,.28); cursor: pointer;
+    font-weight: 700; font-size: 13px; box-shadow: 0 8px 24px rgba(15,118,110,.36);
+  }
+  #pd-agent-fab:hover { transform: translateY(-1px); box-shadow: 0 12px 28px rgba(15,118,110,.45); }
+  #pd-agent-fab .fab-pill { background: rgba(255,255,255,.18); padding: 1px 7px; border-radius: 999px; font-size: 11px; }
+  #pd-agent-float {
+    position: fixed; right: 22px; bottom: 72px; width: 470px; height: 600px;
+    min-width: 360px; min-height: 400px; max-width: 94vw; max-height: 90vh;
+    z-index: 950; display: none; flex-direction: column;
+    background: #ffffff; border: 1px solid #94a3b8; border-radius: 14px;
+    box-shadow: 0 16px 44px rgba(15,23,42,.24); resize: both; overflow: hidden;
+  }
+  #pd-agent-float.open { display: flex; }
+  .af-head { cursor: move; user-select: none; padding: 10px 13px; background: linear-gradient(135deg, #0f172a, #1e293b); color: #fff; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-shrink: 0; }
+  .af-head-actions { display: flex; align-items: center; gap: 4px; }
+  .af-icon-btn { border: 1px solid rgba(255,255,255,.22); background: rgba(255,255,255,.10); color: #fff; border-radius: 6px; padding: 3px 8px; font-size: 11.5px; font-weight: 600; cursor: pointer; text-decoration: none; }
+  .af-icon-btn:hover { background: rgba(255,255,255,.22); }
+  .af-icon-btn.active { background: #14b8a6; border-color: #5eead4; color: #042f2e; }
+  .af-bar { padding: 8px 11px; background: #f2f6fb; border-bottom: 1px solid #e2e8f0; display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; flex-shrink: 0; }
+  .af-skills-bar { padding: 6px 11px; background: #f8fafc; border-bottom: 1px solid #e2e8f0; display: flex; align-items: center; gap: 5px; flex-wrap: wrap; flex-shrink: 0; }
+  .af-skill-chip { border: 1px solid #cbd5e1; background: #fff; color: #334155; border-radius: 999px; padding: 2px 8px; font-size: 11px; font-weight: 600; cursor: pointer; }
+  .af-skill-chip.active { background: #0f766e; border-color: #0f766e; color: #fff; }
+  .af-pane { flex: 1; min-height: 0; overflow-y: auto; padding: 11px; display: flex; flex-direction: column; gap: 9px; }
+  .af-foot { padding: 9px 11px; background: #f8fafc; border-top: 1px solid #cbd5e1; display: flex; flex-direction: column; gap: 7px; flex-shrink: 0; }
+  .af-in { padding: 6px 9px; border: 1px solid #cbd5e1; border-radius: 6px; font-size: 12.5px; background: #fff; color: #0f172a; }
+  .af-resize-hint { position: absolute; right: 3px; bottom: 2px; font-size: 11px; color: #94a3b8; pointer-events: none; line-height: 1; }
+</style>
+
+<button id="pd-agent-fab" type="button" onclick="toggleAgentFloat()" title="打开可拖拽、可拉伸的 pd_lib_agent 质量顾问浮窗">
+  <span>✦ 质量顾问 · pd_lib_agent</span>
+  <span class="fab-pill">{{ (floating_skills or [])|length }} Skills</span>
+</button>
+
+<section id="pd-agent-float" aria-label="pd_lib_agent 可移动可拉伸浮窗">
+  <div class="af-head" id="af-drag-handle" title="按住此处拖拽移动浮窗">
+    <div style="display:flex;align-items:center;gap:8px;font-weight:800;font-size:13.5px">
+      <span>✦ pd_lib_agent</span>
+      <span style="font-size:10.5px;padding:1px 7px;border-radius:999px;background:{{ '#dcfce7' if (floating_agent and floating_agent.ready_for_online_chat) else '#fef3c7' }};color:{{ '#15803d' if (floating_agent and floating_agent.ready_for_online_chat) else '#b45309' }}">
+        {{ '在线 LLM' if (floating_agent and floating_agent.ready_for_online_chat) else '离线快诊' }}
+      </span>
+    </div>
+    <div class="af-head-actions" onmousedown="event.stopPropagation()">
+      <button type="button" class="af-icon-btn active" id="af-tab-chat" onclick="switchAfMode('chat')">对话</button>
+      <button type="button" class="af-icon-btn" id="af-tab-skills" onclick="switchAfMode('skills')">Skills ({{ (floating_skills or [])|length }})</button>
+      <button type="button" class="af-icon-btn" id="af-tab-cfg" onclick="switchAfMode('cfg')">⚙ LLM</button>
+      <a class="af-icon-btn" href="/agent{% if vendor and library %}?vendor={{ vendor }}&library={{ library }}{% endif %}" title="全屏控制台">⤢</a>
+      <button type="button" class="af-icon-btn" onclick="toggleAgentFloat(false)" title="收起">✕</button>
+    </div>
+  </div>
+  <div class="af-bar">
+    <select id="af-scope" class="af-in" style="flex:1;min-width:160px" onchange="afLoadSession()">
+      {% for lib in (all_libraries or []) %}
+      <option value="{{ lib.vendor }}|{{ lib.library }}" {{ 'selected' if (vendor == lib.vendor and library == lib.library) else '' }}>{{ lib.vendor }} / {{ lib.library }}</option>
+      {% endfor %}
+    </select>
+    <span id="af-gate-badge" style="font-size:10.5px;padding:2px 8px;border-radius:999px;background:#dcfce7;color:#15803d;font-weight:700">L0 只读门禁</span>
+  </div>
+  <div class="af-skills-bar" id="af-skills-strip">
+    <span style="font-size:11px;font-weight:700;color:#64748b">Skill:</span>
+    <button type="button" class="af-skill-chip active" data-skill="" onclick="afToggleSkill('', this)">自动路由</button>
+    {% for s in (floating_skills or []) %}
+    <button type="button" class="af-skill-chip" data-skill="{{ s.name }}" title="{{ s.category }}" onclick="afToggleSkill('{{ s.name }}', this)">{{ s.name }}</button>
+    {% endfor %}
+  </div>
+  <div id="af-pane-chat" class="af-pane">
+    <div id="af-messages" style="display:flex;flex-direction:column;gap:8px;flex:1">
+      <div style="background:#f6f9fc;border:1px solid #e2e8f0;border-radius:9px;padding:10px 12px;font-size:12.5px">
+        <strong>pd_lib_agent 主控已就绪</strong> · 已挂载 <strong>{{ (floating_skills or [])|length }}</strong> 份专精 Skill 与 <strong>11</strong> 个零 RAW 扫描只读工具（16 KiB 截断）。<br>
+        <span style="color:#64748b">按住顶栏拖拽移动，拖动右下角拉伸尺寸；点击「⚙ LLM」配置内网/外网大模型。</span>
+      </div>
+    </div>
+  </div>
+  <div id="af-foot-chat" class="af-foot">
+    <div style="display:flex;gap:5px;flex-wrap:wrap">
+      <button type="button" class="secondary btn-xs" onclick="afQuickAsk('总结当前库最新版本的变化、阻断项与无法判定原因，给出签核放行建议')">QoR 签核诊断</button>
+      <button type="button" class="secondary btn-xs" onclick="afQuickAsk('整理一份发给 Vendor 的问题反馈单')">Vendor 反馈单</button>
+      <button type="button" class="secondary btn-xs" onclick="afQuickAsk('检查当前库是否存在交付排序冲突、重影或业务 IP 分轨建议')">库治理排查</button>
+      <button type="button" class="secondary btn-xs" onclick="afOfflinePack()">离线快诊包</button>
+    </div>
+    <form onsubmit="afSendChat(event)" style="display:flex;gap:6px">
+      <input id="af-input" class="af-in" style="flex:1" placeholder="向 pd_lib_agent 提问（自动路由 Skill 与门禁）…" required>
+      <button id="af-send-btn" class="btn-sm" type="submit">发送</button>
+    </form>
+  </div>
+  <div id="af-pane-skills" class="af-pane" style="display:none">
+    <div style="font-size:12px;color:#64748b">动态加载自 <code>.agents/skills/*/SKILL.md</code>：</div>
+    <div id="af-skills-list" style="display:grid;gap:8px"></div>
+    <pre id="af-skill-preview" style="display:none;background:#0f172a;color:#e2e8f0;padding:10px;border-radius:8px;overflow:auto;max-height:220px;font-size:11.5px;white-space:pre-wrap"></pre>
+  </div>
+  <div id="af-pane-cfg" class="af-pane" style="display:none">
+    <form onsubmit="afSaveConfig(event)" style="display:grid;gap:9px;font-size:12.5px">
+      <label style="display:flex;align-items:center;gap:7px;font-weight:700"><input type="checkbox" id="af-cfg-enabled" {{ 'checked' if (floating_agent and floating_agent.enabled) else '' }}> 启用在线 LLM 对话</label>
+      <label style="font-weight:600">API Base URL<input id="af-cfg-url" class="af-in" style="width:100%;margin-top:3px" value="{{ floating_agent.base_url if floating_agent else '' }}" placeholder="https://llm.corp.internal/v1"></label>
+      <label style="font-weight:600">模型名称 (Model)<input id="af-cfg-model" class="af-in" style="width:100%;margin-top:3px" value="{{ floating_agent.model if floating_agent else 'gpt-4o-mini' }}"></label>
+      <label style="font-weight:600">API Key（留空保持原密钥 · 0600 落盘）<input id="af-cfg-key" type="password" class="af-in" style="width:100%;margin-top:3px" placeholder="{{ '已配置：' ~ floating_agent.api_key_hint if (floating_agent and floating_agent.api_key_configured) else 'sk-...' }}"></label>
+      <label style="font-weight:600">内网自签 CA PEM 路径（可选）<input id="af-cfg-ca" class="af-in" style="width:100%;margin-top:3px" value="{{ (floating_agent.ca_cert_pem or '') if floating_agent else '' }}"></label>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+        <label style="font-weight:600">超时（秒）<input id="af-cfg-timeout" type="number" class="af-in" style="width:100%;margin-top:3px" value="{{ floating_agent.timeout_secs if floating_agent else 60 }}"></label>
+        <label style="font-weight:600">最大工具轮次<input id="af-cfg-rounds" type="number" class="af-in" style="width:100%;margin-top:3px" value="{{ floating_agent.max_tool_rounds if floating_agent else 6 }}"></label>
+      </div>
+      <div style="display:flex;align-items:center;justify-content:space-between">
+        <label style="font-size:11.5px;color:#64748b"><input type="checkbox" id="af-cfg-clear"> 清除已存 Key</label>
+        <button type="submit" class="btn-sm">保存 LLM 配置 (0600)</button>
+      </div>
+    </form>
+  </div>
+  <div class="af-resize-hint">◢</div>
+</section>
+
+<script>
+(function initRouteAEnhancements() {
+  const csrf = document.querySelector('meta[name="csrf-token"]')?.content || '{{ csrf }}';
+  async function api(url, opts = {}) {
+    const headers = Object.assign({'X-CSRF-Token': csrf}, opts.headers || {});
+    if (opts.body && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
+    const r = await fetch(url, Object.assign({}, opts, { headers }));
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+    return d;
+  }
+
+  // 1. Universal Clickable Column Sort on every data table across all 29 templates
+  function attachTableSort() {
+    document.querySelectorAll('table.data-table, table.table-dense').forEach(tbl => {
+      if (tbl.dataset.qorSortBound === '1') return;
+      tbl.dataset.qorSortBound = '1';
+      const tbody = tbl.querySelector('tbody');
+      if (!tbody) return;
+      tbl.querySelectorAll('thead th').forEach((th, idx) => {
+        const txt = (th.textContent || '').trim();
+        if (!txt || txt === '操作' || txt === '查看') return;
+        th.setAttribute('data-qor-sort', '1');
+        th.addEventListener('click', () => {
+          const dir = th.getAttribute('data-qor-sort-dir') === 'asc' ? 'desc' : 'asc';
+          tbl.querySelectorAll('thead th').forEach(h => h.removeAttribute('data-qor-sort-dir'));
+          th.setAttribute('data-qor-sort-dir', dir);
+          const rows = Array.from(tbody.querySelectorAll(':scope > tr'));
+          rows.sort((a, b) => {
+            const va = (a.children[idx]?.textContent || '').trim();
+            const vb = (b.children[idx]?.textContent || '').trim();
+            const na = parseFloat(va.replace(/[^0-9.\-]/g, '')), nb = parseFloat(vb.replace(/[^0-9.\-]/g, ''));
+            const cmp = (!isNaN(na) && !isNaN(nb) && /^[0-9.\-\s%]+$/.test(va) && /^[0-9.\-\s%]+$/.test(vb))
+              ? (na - nb)
+              : va.localeCompare(vb, 'zh-CN', { numeric: true });
+            return dir === 'asc' ? cmp : -cmp;
+          });
+          rows.forEach(r => tbody.appendChild(r));
+        });
+      });
+    });
+  }
+  document.addEventListener('DOMContentLoaded', attachTableSort);
+  setTimeout(attachTableSort, 400);
+
+  // 2. Draggable & Resizable pd_lib_agent Floating Window
+  let afSkills = [], afSkillsLoaded = false;
+  const KEY = 'qor_pd_agent_float_rect_v1';
+  function restoreRect() {
+    const win = document.getElementById('pd-agent-float');
+    try {
+      const s = JSON.parse(localStorage.getItem(KEY) || 'null');
+      if (s && s.w >= 360 && s.h >= 400) {
+        win.style.width = Math.min(s.w, window.innerWidth - 20) + 'px';
+        win.style.height = Math.min(s.h, window.innerHeight - 20) + 'px';
+        if (typeof s.left === 'number' && typeof s.top === 'number') {
+          win.style.left = Math.max(8, Math.min(s.left, window.innerWidth - 140)) + 'px';
+          win.style.top = Math.max(8, Math.min(s.top, window.innerHeight - 80)) + 'px';
+          win.style.right = 'auto'; win.style.bottom = 'auto';
+        }
+      }
+    } catch {}
+  }
+  function saveRect() {
+    const win = document.getElementById('pd-agent-float');
+    if (!win || !win.classList.contains('open')) return;
+    const r = win.getBoundingClientRect();
+    try { localStorage.setItem(KEY, JSON.stringify({ left: r.left, top: r.top, w: r.width, h: r.height })); } catch {}
+  }
+  window.toggleAgentFloat = function(force) {
+    const win = document.getElementById('pd-agent-float');
+    const open = (typeof force === 'boolean') ? force : !win.classList.contains('open');
+    win.classList.toggle('open', open);
+    if (open) { restoreRect(); window.afLoadSession(); }
+  };
+  window.switchAfMode = function(mode) {
+    ['chat', 'skills', 'cfg'].forEach(m => {
+      document.getElementById('af-pane-' + m).style.display = m === mode ? 'flex' : 'none';
+      document.getElementById('af-tab-' + m)?.classList.toggle('active', m === mode);
+    });
+    document.getElementById('af-foot-chat').style.display = mode === 'chat' ? 'flex' : 'none';
+    if (mode === 'skills' && !afSkillsLoaded) {
+      api('/api/v1/agent/skills').then(d => {
+        afSkillsLoaded = true;
+        document.getElementById('af-skills-list').innerHTML = (d.skills || []).map(s => `
+          <div style="background:#f6f9fc;border:1px solid #cbd5e1;border-radius:8px;padding:8px 10px;display:grid;gap:4px">
+            <div style="display:flex;justify-content:space-between;align-items:center">
+              <strong class="mono" style="font-size:12px">${s.name}</strong>
+              <span style="font-size:10.5px;padding:1px 7px;border-radius:999px;background:#ecfdf5;color:#0f766e;font-weight:700">${s.category}</span>
+            </div>
+            <div style="font-size:12px;color:#475569">${s.description}</div>
+            <div style="display:flex;justify-content:space-between;align-items:center">
+              <span class="mono" style="font-size:11px;color:#64748b">${s.source} · ${(s.body_bytes/1024).toFixed(1)} KB</span>
+              <button type="button" class="secondary btn-xs" onclick="afInspectSkill('${s.name}')">查看剧本 →</button>
+            </div>
+          </div>`).join('');
+      }).catch(() => {});
+    }
+  };
+  window.afToggleSkill = function(name, btn) {
+    const bar = document.getElementById('af-skills-strip');
+    if (!name) { afSkills = []; bar.querySelectorAll('.af-skill-chip').forEach((b, i) => b.classList.toggle('active', i === 0)); return; }
+    bar.querySelector('.af-skill-chip[data-skill=""]')?.classList.remove('active');
+    if (afSkills.includes(name)) { afSkills = afSkills.filter(x => x !== name); btn.classList.remove('active'); }
+    else { afSkills.push(name); btn.classList.add('active'); }
+    if (!afSkills.length) bar.querySelector('.af-skill-chip[data-skill=""]')?.classList.add('active');
+  };
+  function afScope() {
+    const val = document.getElementById('af-scope')?.value || '';
+    const [vendor, library] = val.split('|');
+    return { vendor: vendor || '', library: library || '', business_ip: (window.__AI_LIB_CONTEXT__?.business_ip || null) };
+  }
+  function afAdd(role, text, meta) {
+    const box = document.getElementById('af-messages');
+    const div = document.createElement('div');
+    div.style.cssText = role === 'user'
+      ? 'align-self:flex-end;background:#0f766e;color:#fff;padding:8px 11px;border-radius:10px;max-width:88%;font-size:12.5px'
+      : 'align-self:flex-start;background:#fff;border:1px solid #cbd5e1;padding:9px 12px;border-radius:10px;max-width:96%;font-size:12.5px;white-space:pre-wrap;word-break:break-word';
+    div.textContent = text;
+    if (meta) { const m = document.createElement('div'); m.style.cssText = 'font-size:10.5px;margin-top:5px;opacity:.75'; m.textContent = meta; div.appendChild(m); }
+    box.appendChild(div);
+    document.getElementById('af-pane-chat').scrollTop = 999999;
+  }
+  window.afLoadSession = async function() {
+    const { vendor, library } = afScope();
+    if (!vendor || !library) return;
+    try {
+      const d = await api(`/api/v1/agent/sessions/${encodeURIComponent(vendor)}/${encodeURIComponent(library)}`);
+      if (d.turns && d.turns.length) {
+        document.getElementById('af-messages').innerHTML = '';
+        d.turns.forEach(t => afAdd(t.role, t.content, t.created_at));
+      }
+    } catch {}
+  };
+  window.afQuickAsk = function(q) { window.switchAfMode('chat'); document.getElementById('af-input').value = q; window.afSendChat(new Event('submit')); };
+  window.afSendChat = async function(ev) {
+    ev.preventDefault();
+    const sc = afScope();
+    const inp = document.getElementById('af-input');
+    const msg = inp.value.trim();
+    if (!msg || !sc.vendor || !sc.library) return;
+    afAdd('user', msg); inp.value = '';
+    const btn = document.getElementById('af-send-btn'); btn.disabled = true; btn.textContent = '…';
+    try {
+      const res = await api('/api/v1/agent/chat', { method: 'POST', body: JSON.stringify({ vendor: sc.vendor, library: sc.library, business_ip: sc.business_ip, message: msg, skills: afSkills }) });
+      const gb = document.getElementById('af-gate-badge');
+      if (gb && res.gate) { gb.textContent = res.gate.level + ' 门禁'; gb.title = res.gate.label; }
+      afAdd('assistant', res.reply, `pd_lib_agent · ${res.gate?.level || 'L0'} · Skills: ${(res.activated_skills || []).join(', ')}`);
+    } catch (e) { afAdd('assistant', '请求失败：' + e.message); }
+    finally { btn.disabled = false; btn.textContent = '发送'; }
+  };
+  window.afOfflinePack = async function() {
+    window.switchAfMode('chat');
+    const sc = afScope();
+    if (!sc.vendor || !sc.library) return;
+    try { const d = await api('/api/v1/agent/offline-pack', { method: 'POST', body: JSON.stringify({ vendor: sc.vendor, library: sc.library }) }); afAdd('assistant', d.prompt_markdown, 'pd_lib_agent · 离线审查包'); } catch {}
+  };
+  window.afInspectSkill = async function(name) {
+    const pre = document.getElementById('af-skill-preview'); pre.style.display = 'block'; pre.textContent = '加载中…';
+    try { const d = await api(`/api/v1/agent/skills/${encodeURIComponent(name)}`); pre.textContent = `# ${d.name} (${d.category})\n\n${d.body}`; }
+    catch (e) { pre.textContent = e.message; }
+  };
+  window.afSaveConfig = async function(ev) {
+    ev.preventDefault();
+    try {
+      const st = await api('/api/v1/agent/config', { method: 'POST', body: JSON.stringify({
+        enabled: document.getElementById('af-cfg-enabled').checked,
+        base_url: document.getElementById('af-cfg-url').value,
+        model: document.getElementById('af-cfg-model').value,
+        api_key: document.getElementById('af-cfg-key').value,
+        clear_api_key: document.getElementById('af-cfg-clear').checked,
+        ca_cert_pem: document.getElementById('af-cfg-ca').value,
+        timeout_secs: Number(document.getElementById('af-cfg-timeout').value || 60),
+        max_tool_rounds: Number(document.getElementById('af-cfg-rounds').value || 6)
+      })});
+      document.getElementById('af-cfg-key').value = '';
+      alert('LLM 配置已 0600 保存（' + (st.ready_for_online_chat ? '在线就绪' : '离线模式') + '）');
+    } catch (e) { alert('保存失败：' + e.message); }
+  };
+  const win = document.getElementById('pd-agent-float'), handle = document.getElementById('af-drag-handle');
+  let drag = false, sx = 0, sy = 0, ox = 0, oy = 0;
+  handle?.addEventListener('mousedown', (e) => {
+    drag = true; const r = win.getBoundingClientRect();
+    sx = e.clientX; sy = e.clientY; ox = r.left; oy = r.top;
+    win.style.left = r.left + 'px'; win.style.top = r.top + 'px'; win.style.right = 'auto'; win.style.bottom = 'auto';
+    document.body.style.userSelect = 'none';
+  });
+  window.addEventListener('mousemove', (e) => {
+    if (!drag) return;
+    win.style.left = Math.max(6, Math.min(ox + (e.clientX - sx), window.innerWidth - 120)) + 'px';
+    win.style.top = Math.max(6, Math.min(oy + (e.clientY - sy), window.innerHeight - 60)) + 'px';
+  });
+  window.addEventListener('mouseup', () => { if (drag) { drag = false; document.body.style.userSelect = ''; saveRect(); } });
+  if (typeof ResizeObserver !== 'undefined' && win) new ResizeObserver(() => saveRect()).observe(win);
+})();
+</script>
+</body>
+</html>

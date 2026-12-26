@@ -9,8 +9,15 @@ from ._compat.cdl import CDL_PARSER_VERSION, parse_cdl_data_file
 from ._compat.lef import LEF_PARSER_VERSION, parse_lef_data_file
 from ._compat.liberty import LIBERTY_PARSER_VERSION, parse_liberty_interface_data_file
 from ._compat.verilog import VERILOG_PARSER_VERSION, parse_verilog_data_file
+from .liberty_rs import (
+    LIBERTY_RS_FULL_VERSION,
+    LIBERTY_RS_PARSER_NAME,
+    parse_liberty_rs,
+    shadow_compare_liberty as _shadow_compare_liberty_impl,
+    use_liberty_rs_backend,
+)
 
-ADAPTER_VERSION = '1.0'
+ADAPTER_VERSION = '1.1'
 
 
 class _HashingBinaryReader(io.BufferedIOBase):
@@ -142,31 +149,99 @@ def parse_lef(path, *, allow_pg=False, digest_out=None):
     }
 
 
-def parse_liberty(path, *, allow_pg=False, digest_out=None):
+def _try_float(val):
+    if val is None or isinstance(val, bool):
+        return None
+    try:
+        return float(str(val).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def parse_liberty_python(path, *, allow_pg=False, digest_out=None):
     path = Path(path)
     with _open_strict_text_single_pass(path, digest_out=digest_out, newline='') as stream:
         parsed = parse_liberty_interface_data_file(path, errors='strict', stream_override=stream)
     if parsed['semantic_coverage']['port_set'] != 'PRESENT':
         raise ValueError('Liberty 结构不完整或接口覆盖不足')
     cells = []
+    op_conds = []
+    has_pg_pins = False
     for lib in parsed['libraries'].values():
+        nom = lib.get('nom') or {}
+        raw_ocs = lib.get('operating_conditions') or {}
+        if raw_ocs:
+            for oc_name, oc in sorted(raw_ocs.items()):
+                entry = {'name': str(oc.get('name') or oc_name)}
+                for fk in ('process', 'voltage', 'temperature'):
+                    num = _try_float(oc.get(fk))
+                    if num is not None:
+                        entry[fk] = num
+                if oc.get('tree_type'):
+                    entry['tree_type'] = str(oc['tree_type'])
+                op_conds.append(entry)
+        elif any(nom.get(k) is not None for k in ('nom_voltage', 'nom_temperature', 'nom_process')):
+            entry = {'name': str(nom.get('default_operating_conditions') or 'nominal'), 'source': 'library_nominal'}
+            for src_k, dst_k in (('nom_process', 'process'), ('nom_voltage', 'voltage'), ('nom_temperature', 'temperature')):
+                num = _try_float(nom.get(src_k))
+                if num is not None:
+                    entry[dst_k] = num
+            op_conds.append(entry)
         for name, cell in lib['cells'].items():
             pins = []
             for pin, p in cell['pins'].items():
                 if not p.get('direction'):
                     raise ValueError(f'{name}/{pin} 缺少方向')
                 pins.append({'name': pin, 'direction': p['direction']})
-            cells.append({'name': name, 'pins': _unique(pins, 'Pin')})
+            cell_obj = {'name': name, 'pins': _unique(pins, 'Pin')}
+            if allow_pg and cell.get('pg_pins'):
+                pg_list = []
+                for pg_name, pg in sorted(cell['pg_pins'].items()):
+                    pg_row = {'name': str(pg.get('name') or pg_name)}
+                    if pg.get('pg_type'):
+                        pg_row['pg_type'] = str(pg['pg_type'])
+                    if pg.get('voltage_name'):
+                        pg_row['voltage_name'] = str(pg['voltage_name'])
+                    pg_list.append(pg_row)
+                if pg_list:
+                    cell_obj['pg_pins'] = pg_list
+                    has_pg_pins = True
+            cells.append(cell_obj)
     if not cells:
         raise ValueError('Liberty 不含可确认 Cell')
+    sections = ['CELL_NAME', 'PIN_NAME', 'PIN_DIRECTION']
+    if has_pg_pins:
+        sections.append('PG_PIN')
+    if op_conds:
+        sections.append('OPERATING_CONDITIONS')
+    objects = {'cells': _unique(cells, 'Cell')}
+    if op_conds:
+        objects['operating_conditions'] = op_conds
     return {
         'view': 'LIBERTY',
         'parser': {'name': 'src_qor_liberty_interface', 'version': f'{LIBERTY_PARSER_VERSION}+adapter-{ADAPTER_VERSION}'},
         'parse_status': 'COMPLETE',
-        'covered_sections': ['CELL_NAME', 'PIN_NAME', 'PIN_DIRECTION'],
+        'covered_sections': sections,
         'units': {},
-        'objects': {'cells': _unique(cells, 'Cell')},
+        'objects': objects,
     }
+
+
+def parse_liberty(path, *, allow_pg=False, digest_out=None):
+    """Parse Liberty via static Rust `liberty-facts` (when active) or fallback Python interface parser."""
+    if use_liberty_rs_backend():
+        return parse_liberty_rs(path, allow_pg=allow_pg, digest_out=digest_out)
+    return parse_liberty_python(path, allow_pg=allow_pg, digest_out=digest_out)
+
+
+def shadow_compare_liberty(path, *, allow_pg=True, rs_binary=None):
+    """Read-only shadow diff between Python Liberty parser and Rust `liberty-facts`."""
+    return _shadow_compare_liberty_impl(
+        path,
+        allow_pg=allow_pg,
+        py_parser=parse_liberty_python,
+        rs_binary=rs_binary,
+    )
 
 
 def parse_verilog(path, *, allow_pg=False):
@@ -186,6 +261,10 @@ def parse_verilog(path, *, allow_pg=False):
 parse_lef._parser_name = 'src_qor_lef'
 parse_lef._parser_version = f'{LEF_PARSER_VERSION}+adapter-{ADAPTER_VERSION}'
 parse_lef._parser_sig = f'{parse_lef._parser_name}:{parse_lef._parser_version}'
+
+parse_liberty_python._parser_name = 'src_qor_liberty_interface'
+parse_liberty_python._parser_version = f'{LIBERTY_PARSER_VERSION}+adapter-{ADAPTER_VERSION}'
+parse_liberty_python._parser_sig = f'{parse_liberty_python._parser_name}:{parse_liberty_python._parser_version}'
 
 parse_liberty._parser_name = 'src_qor_liberty_interface'
 parse_liberty._parser_version = f'{LIBERTY_PARSER_VERSION}+adapter-{ADAPTER_VERSION}'
@@ -243,10 +322,24 @@ def get_parser(view, *, registry=PARSER_REGISTRY):
     return handler
 
 
+def _active_handler_meta(handler):
+    """Resolve active parser `(name, version, sig)` dynamically for switchable backends."""
+    if handler is parse_liberty and use_liberty_rs_backend():
+        return (
+            LIBERTY_RS_PARSER_NAME,
+            LIBERTY_RS_FULL_VERSION,
+            f'{LIBERTY_RS_PARSER_NAME}:{LIBERTY_RS_FULL_VERSION}',
+        )
+    name = getattr(handler, '_parser_name', None)
+    version = getattr(handler, '_parser_version', None) or getattr(handler, 'parser_version', None)
+    sig = getattr(handler, '_parser_sig', None) or getattr(handler, 'parser_version', None)
+    return name, version, sig
+
+
 def parser_signature(view, *, allow_pg=False, registry=PARSER_REGISTRY):
     """Deterministic parser identity used as part of content-addressed FileFacts pool keys."""
     handler = get_parser(view, registry=registry)
-    sig = getattr(handler, '_parser_sig', None) or getattr(handler, 'parser_version', None)
+    _, _, sig = _active_handler_meta(handler)
     if not sig:
         sig = f'custom:{getattr(handler, "__module__", "")}.{getattr(handler, "__qualname__", repr(handler))}'
     return f'{view}|{sig}|pg={int(bool(allow_pg))}'
@@ -257,8 +350,7 @@ def current_parser_info(view, *, allow_pg=True, registry=PARSER_REGISTRY):
     handler = registry.get(view)
     if handler is None:
         return None
-    name = getattr(handler, '_parser_name', None)
-    version = getattr(handler, '_parser_version', None) or getattr(handler, 'parser_version', None)
+    name, version, _ = _active_handler_meta(handler)
     return {
         'view': view,
         'name': name,

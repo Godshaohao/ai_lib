@@ -1,0 +1,136 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="520" viewBox="0 0 1200 520">
+
+  <defs>
+    <style>
+      text {
+        font-family: 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+      }
+      .card-title { font-size: 21px; font-weight: 700; fill: #182B3A; }
+      .lane-title-teal { font-size: 15px; font-weight: 700; fill: #0E6660; }
+      .lane-title-blue { font-size: 15px; font-weight: 700; fill: #28527F; }
+      .lane-title-amber { font-size: 15px; font-weight: 700; fill: #9A5B13; }
+      .lane-title-rose { font-size: 15px; font-weight: 700; fill: #9B3630; }
+      .lane-title-slate { font-size: 15px; font-weight: 700; fill: #33475B; }
+      .box-title { font-size: 15.5px; font-weight: 700; fill: #1A2D3D; }
+      .box-title-teal { font-size: 15.5px; font-weight: 700; fill: #0D5953; }
+      .box-title-blue { font-size: 15.5px; font-weight: 700; fill: #1F4773; }
+      .box-title-amber { font-size: 15.5px; font-weight: 700; fill: #8C4E0B; }
+      .box-title-rose { font-size: 15.5px; font-weight: 700; fill: #8E2C27; }
+      .box-sub { font-size: 12.5px; font-weight: 400; fill: #4E6375; }
+      .box-sub-dark { font-size: 12.5px; font-weight: 500; fill: #33485C; }
+      .badge-text { font-size: 12px; font-weight: 700; fill: #FFFFFF; }
+      .footnote { font-size: 12.5px; font-weight: 400; fill: #5A6F82; }
+      .small-label { font-size: 12px; font-weight: 600; fill: #4A6073; }
+      .arrow-label { font-size: 12px; font-weight: 600; fill: #0F6B66; }
+      .arrow-label-amber { font-size: 12px; font-weight: 600; fill: #9A5B13; }
+      .arrow-label-blue { font-size: 12px; font-weight: 600; fill: #2B598A; }
+    </style>
+    <marker id="arr-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#0F766E"/>
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#3B6EA5"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#B96E18"/>
+    </marker>
+    <marker id="arr-gray" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#7D93A5"/>
+    </marker>
+    <marker id="arr-rose" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#C4564F"/>
+    </marker>
+  </defs>
+
+  <!-- Outer Card -->
+  <rect x="6" y="6" width="1188" height="508" rx="18" ry="18" fill="#F3F7F9" stroke="#D5E1E8" stroke-width="1.5"/>
+
+  <text x="34" y="44" class="card-title">版本审查不是“文件有更新”：三层递进解析与四态判定语义</text>
+
+  <!-- Left Column: Three-Layer Review Stack -->
+  <text x="34" y="74" class="lane-title-teal">版本审查三层递进（从文件事实走向工程决策）</text>
+
+  <!-- Layer 1 -->
+  <rect x="34" y="86" width="714" height="86" rx="12" fill="#FFFFFF" stroke="#9BB2C2" stroke-width="1.5"/>
+  <rect x="50" y="102" width="128" height="54" rx="9" fill="#E8F0F4" stroke="#7E97AA" stroke-width="1.2"/>
+  <text x="114" y="126" text-anchor="middle" class="box-title" style="font-size:14.5px;">第 1 层</text>
+  <text x="114" y="145" text-anchor="middle" class="box-sub-dark">来源与内容变化</text>
+  <text x="196" y="122" class="box-title" style="font-size:15px;">文件清单增删 · 内容指纹（SHA）· 路径归属与基线定位</text>
+  <text x="196" y="146" class="box-sub">回答“哪些文件变了、相对哪版基线变化”；优先聚焦最新与次新有效版本，免全量重扫</text>
+
+  <!-- Arrow 1->2 -->
+  <line x1="391" y1="172" x2="391" y2="198" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arr-teal)"/>
+  <text x="404" y="190" class="arrow-label">按需解析可复用 FileFacts</text>
+
+  <!-- Layer 2 -->
+  <rect x="34" y="204" width="714" height="130" rx="12" fill="#EAF5F3" stroke="#0F766E" stroke-width="1.6"/>
+  <rect x="50" y="220" width="128" height="98" rx="9" fill="#FFFFFF" stroke="#0F766E" stroke-width="1.3"/>
+  <text x="114" y="256" text-anchor="middle" class="box-title-teal" style="font-size:14.5px;">第 2 层</text>
+  <text x="114" y="278" text-anchor="middle" class="box-sub-dark">工程对象变化</text>
+  <text x="114" y="297" text-anchor="middle" class="box-sub-dark">&amp; 跨 View 核对</text>
+
+  <!-- 4 chips inside Layer 2 -->
+  <rect x="194" y="218" width="260" height="32" rx="7" fill="#FFFFFF" stroke="#99C7C2" stroke-width="1.1"/>
+  <text x="324" y="239" text-anchor="middle" class="box-sub-dark" style="font-weight:600;">LEF：Macro 尺寸 / 引脚结构差异</text>
+
+  <rect x="466" y="218" width="266" height="32" rx="7" fill="#FFFFFF" stroke="#99C7C2" stroke-width="1.1"/>
+  <text x="599" y="239" text-anchor="middle" class="box-sub-dark" style="font-weight:600;">Liberty：Cell / 信号 Pin 名称与方向</text>
+
+  <rect x="194" y="256" width="260" height="32" rx="7" fill="#FFFFFF" stroke="#99C7C2" stroke-width="1.1"/>
+  <text x="324" y="277" text-anchor="middle" class="box-sub-dark" style="font-weight:600;">LEF ↔ Liberty 信号 Pin 一致性</text>
+
+  <rect x="466" y="256" width="266" height="32" rx="7" fill="#FFFFFF" stroke="#99C7C2" stroke-width="1.1"/>
+  <text x="599" y="277" text-anchor="middle" class="box-sub-dark" style="font-weight:600;">PVT/RC Corner 清单 &amp; LIB/DB 配对</text>
+
+  <!-- Multi-Corner Aggregation Callout inside Layer 2 -->
+  <rect x="194" y="294" width="538" height="28" rx="6" fill="#0F766E"/>
+  <text x="463" y="313" text-anchor="middle" class="badge-text" style="font-size:12.5px;">多 Corner 同类异常 → 先聚合共同根因，再按对象与 Corner 下钻，避免重复人工判断</text>
+
+  <!-- Arrow 2->3 -->
+  <line x1="391" y1="334" x2="391" y2="360" stroke="#B96E18" stroke-width="2.2" marker-end="url(#arr-amber)"/>
+  <text x="404" y="352" class="arrow-label-amber">结合具体设计流程与项目要求</text>
+
+  <!-- Layer 3 -->
+  <rect x="34" y="366" width="714" height="92" rx="12" fill="#FDF3E3" stroke="#D98A2B" stroke-width="1.6"/>
+  <rect x="50" y="382" width="128" height="60" rx="9" fill="#FFFFFF" stroke="#D98A2B" stroke-width="1.3"/>
+  <text x="114" y="408" text-anchor="middle" class="box-title-amber" style="font-size:14.5px;">第 3 层</text>
+  <text x="114" y="428" text-anchor="middle" class="box-sub-dark">设计影响与处置</text>
+  <text x="196" y="402" class="box-title-amber" style="font-size:15px;">摆放布线复核 · 接口核对 · STA 覆盖评估 · 签核放行或反馈供应商</text>
+  <text x="196" y="426" class="box-sub" style="fill:#7A4910;">输出对象、证据与影响范围；在版本引入前提前暴露可疑风险，不替代完整 Signoff</text>
+
+  <!-- Right Column: 4-State Verdict Semantics -->
+  <text x="778" y="74" class="lane-title-blue">严谨四态判定语义（不把缺证据伪装成 PASS）</text>
+
+  <rect x="778" y="86" width="388" height="372" rx="14" fill="#FFFFFF" stroke="#CBD7E0" stroke-width="1.5"/>
+
+  <!-- PASS -->
+  <rect x="796" y="104" width="352" height="76" rx="10" fill="#EAF5F3" stroke="#0F766E" stroke-width="1.4"/>
+  <rect x="810" y="116" width="108" height="24" rx="6" fill="#0F766E"/>
+  <text x="864" y="132" text-anchor="middle" class="badge-text">PASS</text>
+  <text x="928" y="133" class="box-title-teal" style="font-size:14px;">已覆盖项无异常</text>
+  <text x="810" y="162" class="box-sub">仅表示已检查范围一致，不等于时序/功耗表全部无变化</text>
+
+  <!-- FAIL -->
+  <rect x="796" y="192" width="352" height="76" rx="10" fill="#FDF0EF" stroke="#C85A53" stroke-width="1.4"/>
+  <rect x="810" y="204" width="108" height="24" rx="6" fill="#C85A53"/>
+  <text x="864" y="220" text-anchor="middle" class="badge-text">FAIL</text>
+  <text x="928" y="221" class="box-title-rose" style="font-size:14px;">明确检出差异或违规</text>
+  <text x="810" y="250" class="box-sub">明确指向受影响的 Macro / Pin / Corner 与文件证据</text>
+
+  <!-- INCONCLUSIVE -->
+  <rect x="796" y="280" width="352" height="76" rx="10" fill="#FDF3E3" stroke="#D98A2B" stroke-width="1.4"/>
+  <rect x="810" y="292" width="118" height="24" rx="6" fill="#D98A2B"/>
+  <text x="869" y="308" text-anchor="middle" class="badge-text">INCONCLUSIVE</text>
+  <text x="938" y="309" class="box-title-amber" style="font-size:14px;">无法判定 · 转人工</text>
+  <text x="810" y="338" class="box-sub">配对不可靠或证据不充分时主动挂起，绝不强行猜结论</text>
+
+  <!-- NOT_CHECKED -->
+  <rect x="796" y="368" width="352" height="76" rx="10" fill="#EFF3F6" stroke="#7E97AA" stroke-width="1.4"/>
+  <rect x="810" y="380" width="118" height="24" rx="6" fill="#60788B"/>
+  <text x="869" y="396" text-anchor="middle" class="badge-text">NOT_CHECKED</text>
+  <text x="938" y="397" class="box-title" style="font-size:14px;">未检查 / 策略跳过</text>
+  <text x="810" y="426" class="box-sub">未覆盖 View 或被策略跳过，明示盲区，严禁伪装通过</text>
+
+  <text x="34" y="492" class="footnote">注：当前检查能力面向引入前预警（LEF / Liberty / PVT-RC / LIB-DB / Formal 对齐），与下游 STA / DRC / LVS 签核工具形成互补。</text>
+
+</svg>

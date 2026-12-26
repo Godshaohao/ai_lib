@@ -1,0 +1,111 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="770" viewBox="0 0 1200 770">
+
+  <defs>
+    <style>
+      text { font-family: 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif; }
+      .card-title { font-size: 27px; font-weight: 700; fill: #152838; }
+      .lane-teal { font-size: 20px; font-weight: 700; fill: #0C5F59; }
+      .lane-blue { font-size: 20px; font-weight: 700; fill: #224B7A; }
+      .lane-amber { font-size: 20px; font-weight: 700; fill: #91520C; }
+      .lane-rose { font-size: 20px; font-weight: 700; fill: #942F2A; }
+      .lane-slate { font-size: 20px; font-weight: 700; fill: #2C4154; }
+      .box-title { font-size: 20px; font-weight: 700; fill: #152838; }
+      .box-title-teal { font-size: 20px; font-weight: 700; fill: #0B554F; }
+      .box-title-blue { font-size: 20px; font-weight: 700; fill: #1C436E; }
+      .box-title-amber { font-size: 20px; font-weight: 700; fill: #854909; }
+      .box-title-rose { font-size: 20px; font-weight: 700; fill: #8A2924; }
+      .box-sub { font-size: 17.5px; font-weight: 500; fill: #3E5366; }
+      .box-sub-amber { font-size: 17.5px; font-weight: 500; fill: #73440E; }
+      .badge { font-size: 17px; font-weight: 700; fill: #FFFFFF; }
+      .banner { font-size: 18px; font-weight: 700; fill: #FFFFFF; }
+      .arr-lbl-teal { font-size: 17px; font-weight: 700; fill: #0C5F59; }
+      .arr-lbl-blue { font-size: 17px; font-weight: 700; fill: #224B7A; }
+      .arr-lbl-amber { font-size: 17px; font-weight: 700; fill: #91520C; }
+      .foot { font-size: 16.5px; font-weight: 500; fill: #4E6375; }
+    </style>
+    <marker id="arr-teal" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#0F766E"/>
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#34669C"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8.2" refY="5" markerWidth="7.5" markerHeight="7.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#B56812"/>
+    </marker>
+  </defs>
+
+  <rect x="6" y="6" width="1188" height="758" rx="20" ry="20" fill="#F3F7F9" stroke="#C8D7E0" stroke-width="2"/>
+
+  <text x="34" y="48" class="card-title">AI 擅长局部可量化子问题，芯片后端难点在全局约束相容</text>
+
+  <!-- Band 1: AI 擅长区 (2x2 large cards) -->
+  <rect x="34" y="70" width="1132" height="222" rx="16" fill="#EAF5F3" stroke="#0F766E" stroke-width="2"/>
+  <text x="56" y="104" class="lane-teal">AI 擅长区：边界清晰 · 评价函数可定义的子问题</text>
+
+  <rect x="56" y="120" width="532" height="72" rx="11" fill="#FFFFFF" stroke="#85BEB8" stroke-width="1.8"/>
+  <text x="76" y="150" class="box-title-teal">脚本与工具开发辅助</text>
+  <text x="76" y="178" class="box-sub">编写自动化脚本、解析报告、补齐接口与测试</text>
+
+  <rect x="612" y="120" width="532" height="72" rx="11" fill="#FFFFFF" stroke="#85BEB8" stroke-width="1.8"/>
+  <text x="632" y="150" class="box-title-teal">局部设计空间探索</text>
+  <text x="632" y="178" class="box-sub">如 AlphaChip Floorplanning（目标函数清晰）</text>
+
+  <rect x="56" y="204" width="532" height="72" rx="11" fill="#FFFFFF" stroke="#85BEB8" stroke-width="1.8"/>
+  <text x="76" y="234" class="box-title-teal">规则与约束核对</text>
+  <text x="76" y="262" class="box-sub">版本差异盘点、一致性验证、异常自动定位</text>
+
+  <rect x="612" y="204" width="532" height="72" rx="11" fill="#FFFFFF" stroke="#85BEB8" stroke-width="1.8"/>
+  <text x="632" y="234" class="box-title-teal">时序诊断与 ECO 候选辅助</text>
+  <text x="632" y="262" class="box-sub">汇总多源违例证据，提出局部候选交流程验证</text>
+
+  <!-- Arrow down -->
+  <line x1="600" y1="292" x2="600" y2="332" stroke="#0F766E" stroke-width="2.8" marker-end="url(#arr-teal)"/>
+  <text x="618" y="319" class="arr-lbl-teal">局部解仍须放回全局检验</text>
+
+  <!-- Band 2: 多目标耦合约束 -->
+  <rect x="34" y="340" width="1132" height="278" rx="16" fill="#E8F0F5" stroke="#8CA6BA" stroke-width="2"/>
+  <text x="56" y="374" class="lane-blue">芯片后端全局难题：多目标强耦合（局部最优 ≠ 全局可签核）</text>
+
+  <!-- Top 3 constraints -->
+  <rect x="56" y="392" width="346" height="76" rx="11" fill="#FFFFFF" stroke="#34669C" stroke-width="1.8"/>
+  <text x="229" y="423" text-anchor="middle" class="box-title-blue">Timing（时序）</text>
+  <text x="229" y="452" text-anchor="middle" class="box-sub">要更强 Cell、更短连线</text>
+
+  <rect x="427" y="392" width="346" height="76" rx="11" fill="#FFFFFF" stroke="#34669C" stroke-width="1.8"/>
+  <text x="600" y="423" text-anchor="middle" class="box-title-blue">Congestion（拥塞）</text>
+  <text x="600" y="452" text-anchor="middle" class="box-sub">要留布线空间、避免堆积</text>
+
+  <rect x="798" y="392" width="346" height="76" rx="11" fill="#FFFFFF" stroke="#34669C" stroke-width="1.8"/>
+  <text x="971" y="423" text-anchor="middle" class="box-title-blue">Power / IR Drop / EM</text>
+  <text x="971" y="452" text-anchor="middle" class="box-sub">控制功耗密度与供电网络</text>
+
+  <!-- Center Coupling Pill -->
+  <rect x="270" y="482" width="660" height="38" rx="19" fill="#FDF3E3" stroke="#D18120" stroke-width="2"/>
+  <text x="600" y="507" text-anchor="middle" class="box-title-amber" style="font-size:18px;">多约束互相牵制：一个局部漂亮优化，易给下阶段留下更大问题</text>
+
+  <!-- Bottom 2 constraints -->
+  <rect x="136" y="532" width="436" height="70" rx="11" fill="#FFFFFF" stroke="#34669C" stroke-width="1.8"/>
+  <text x="354" y="562" text-anchor="middle" class="box-title-blue">DFM / 可制造性</text>
+  <text x="354" y="590" text-anchor="middle" class="box-sub">版图规则、物理验证与良率约束</text>
+
+  <rect x="628" y="532" width="436" height="70" rx="11" fill="#FFFFFF" stroke="#34669C" stroke-width="1.8"/>
+  <text x="846" y="562" text-anchor="middle" class="box-title-blue">跨团队与系统接口</text>
+  <text x="846" y="590" text-anchor="middle" class="box-sub">RTL / IP / 封装与顶层集成对齐</text>
+
+  <!-- Band 3: 工程师核心责任 -->
+  <rect x="34" y="638" width="1132" height="104" rx="16" fill="#FDF3E3" stroke="#D18120" stroke-width="2"/>
+  <text x="56" y="672" class="lane-amber">工程师不可替代的核心责任（我们需要有边界、懂查证据、知何时找人的 AI）</text>
+
+  <rect x="56" y="686" width="254" height="42" rx="9" fill="#FFFFFF" stroke="#DC9E4E" stroke-width="1.6"/>
+  <text x="183" y="714" text-anchor="middle" class="box-title-amber" style="font-size:19px;">理解设计意图</text>
+
+  <rect x="334" y="686" width="254" height="42" rx="9" fill="#FFFFFF" stroke="#DC9E4E" stroke-width="1.6"/>
+  <text x="461" y="714" text-anchor="middle" class="box-title-amber" style="font-size:19px;">确定优化目标</text>
+
+  <rect x="612" y="686" width="254" height="42" rx="9" fill="#FFFFFF" stroke="#DC9E4E" stroke-width="1.6"/>
+  <text x="739" y="714" text-anchor="middle" class="box-title-amber" style="font-size:19px;">协调跨约束取舍</text>
+
+  <rect x="890" y="686" width="254" height="42" rx="9" fill="#FFFFFF" stroke="#DC9E4E" stroke-width="1.6"/>
+  <text x="1017" y="714" text-anchor="middle" class="box-title-amber" style="font-size:19px;">承担签核结果</text>
+
+</svg>

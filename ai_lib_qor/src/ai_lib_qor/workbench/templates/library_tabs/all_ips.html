@@ -1,0 +1,131 @@
+<!-- TAB 3.5（多业务 IP 库专属）：本库全部业务 IP 合成有效版本横向总览与批量检查 -->
+{% if library_ip_overview %}
+<div id="tab-all-ips" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-all-ips" hidden>
+  <section id="inline-all-ips-dashboard" class="card" aria-label="本库全部业务 IP 合成有效版本检查总览">
+    <div class="card-head">
+      <div>
+        <h2>全部业务 IP 合成有效版本检查总览 · <span translate="no">{{ library }}</span></h2>
+        <p class="num">
+          共 <strong>{{ library_ip_overview.counts.total }}</strong> 个业务 IP · 范围通过 <strong class="stat-ok">{{ library_ip_overview.counts.pass }}</strong> · 失败 <strong class="stat-bad">{{ library_ip_overview.counts.fail }}</strong> · 部分/无法判定 <strong>{{ library_ip_overview.counts.partial }}</strong> · 尚未检查 <strong>{{ library_ip_overview.counts.unchecked }}</strong>{% if library_ip_overview.counts.no_rev %} · 未建有效版 <strong>{{ library_ip_overview.counts.no_rev }}</strong>{% endif %}
+        </p>
+      </div>
+      <div class="toolbar-group">
+        <form class="inline-form" method="post" action="{{ url_for('api_job_check') }}" data-async-url="{{ url_for('api_job_check') }}"
+              data-confirm-title="批量检查待检 IP"
+              data-confirm="将自动跳过已检查且规则未变更的业务 IP，仅对本库尚未检查的业务 IP 最新合成有效版本执行检查。"
+              data-confirm-label="开始检查" data-confirm-tone="primary">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="vendor" value="{{ vendor }}">
+          <input type="hidden" name="library" value="{{ library }}">
+          <input type="hidden" name="kind" value="pending">
+          <input type="hidden" name="include_outdated" value="1">
+          <input type="hidden" name="lazy_excel" value="1">
+          <button type="submit" class="btn-sm">批量检查待检 IP</button>
+        </form>
+        <form class="inline-form" method="post" action="{{ url_for('api_job_check') }}" data-async-url="{{ url_for('api_job_check') }}"
+              data-confirm-title="全量重检本库全部 IP"
+              data-confirm="将重新检查本库全部 {{ library_ip_overview.counts.total }} 个业务 IP 的最新合成有效版本（默认对比各 IP 上一合成有效版本）。"
+              data-confirm-label="全部重检" data-confirm-tone="primary">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="vendor" value="{{ vendor }}">
+          <input type="hidden" name="library" value="{{ library }}">
+          <input type="hidden" name="kind" value="pending">
+          <input type="hidden" name="rerun" value="1">
+          <input type="hidden" name="lazy_excel" value="1">
+          <button type="submit" class="secondary btn-sm">重检全部 IP 最新版</button>
+        </form>
+      </div>
+    </div>
+    {% set _ip_acc_cnt = library_ip_overview.rows|selectattr('accepted_revision')|list|length %}
+    {% set _ip_unacc_cnt = library_ip_overview.rows|length - _ip_acc_cnt %}
+    <div class="toolbar">
+      <div class="toolbar-group">
+        <div class="seg" id="all-ips-status-seg" role="group" aria-label="按业务 IP 检查状态筛选">
+          <button type="button" class="active" aria-pressed="true" data-ip-status="all">全部 <span class="seg-cnt num">{{ library_ip_overview.counts.total }}</span></button>
+          <button type="button" aria-pressed="false" data-ip-status="FAIL">失败 <span class="seg-cnt num">{{ library_ip_overview.counts.fail }}</span></button>
+          <button type="button" aria-pressed="false" data-ip-status="PARTIAL">部分/无法判定 <span class="seg-cnt num">{{ library_ip_overview.counts.partial }}</span></button>
+          <button type="button" aria-pressed="false" data-ip-status="UNCHECKED">尚未检查 <span class="seg-cnt num">{{ library_ip_overview.counts.unchecked }}</span></button>
+          <button type="button" aria-pressed="false" data-ip-status="SCOPE_PASS">范围通过 <span class="seg-cnt num">{{ library_ip_overview.counts.pass }}</span></button>
+        </div>
+        <div class="filter-chip-group" id="all-ips-acc-chips" role="group" aria-label="按签核状态筛选业务 IP">
+          <button type="button" class="filter-chip active" aria-pressed="true" data-ip-acc="all">全部签核</button>
+          <button type="button" class="filter-chip" aria-pressed="false" data-ip-acc="accepted">已签核 <span class="num">{{ _ip_acc_cnt }}</span></button>
+          <button type="button" class="filter-chip" aria-pressed="false" data-ip-acc="unaccepted">待签核 <span class="num">{{ _ip_unacc_cnt }}</span></button>
+        </div>
+      </div>
+      <div class="toolbar-group">
+        <div class="search-wrap">
+          <svg class="ico ico-sm search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input type="search" id="all-ips-search" class="search-input ctrl-sm" aria-label="搜索业务 IP" placeholder="搜索业务 IP 名称…" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="filter-feedback">
+          <span id="all-ips-count" class="muted text-xs num" aria-live="polite">共 {{ library_ip_overview.rows|length }} 个 IP</span>
+          <button type="button" id="all-ips-reset" class="ghost btn-xs" hidden>重置</button>
+        </div>
+      </div>
+    </div>
+    <div class="table-wrap scroll-box">
+      <table id="all-ips-matrix-table" class="table-dense" aria-label="本库全部业务 IP 最新合成有效版本检查总表">
+        <thead>
+          <tr>
+            <th scope="col">业务 IP</th>
+            <th scope="col" class="w-150">合成有效版本 / 交付</th>
+            <th scope="col" class="w-120">版本签核</th>
+            <th scope="col" class="w-210">最新有效版检查结论</th>
+            <th scope="col" class="w-140 align-right">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for r in library_ip_overview.rows %}
+          <tr data-ip-status="{{ r.status_code }}" data-ip-acc="{{ 'accepted' if r.accepted_revision else 'unaccepted' }}" data-search="{{ r.business_ip|lower }}">
+            <td class="nowrap">
+              <span class="inline-cell-row">
+                <strong class="mono" translate="no">{{ r.business_ip }}</strong>
+                {% if r.business_ip == business_ip %}<span class="chip chip-accent">当前</span>{% endif %}
+              </span>
+            </td>
+            <td class="num text-xs nowrap">
+              {% if r.latest_revision %}
+                <span class="inline-cell-row">
+                  <strong class="mono" translate="no">{{ r.latest_revision }}</strong>
+                  <span class="muted">· {{ r.revision_count }}版 / {{ r.version_count }}次交付</span>
+                </span>
+              {% else %}
+                <span class="muted">未建有效版（{{ r.version_count }}次交付）</span>
+              {% endif %}
+            </td>
+            <td class="text-xs nowrap">
+              {% if r.accepted_revision %}
+                <span class="state-ok-quiet mono" translate="no"><span class="dot" aria-hidden="true"></span>{{ r.accepted_revision }}</span>
+              {% else %}
+                <span class="state-quiet">待签核</span>
+              {% endif %}
+            </td>
+            <td class="nowrap">
+              {% if r.latest_check %}
+                <span class="inline-cell-row">
+                  <span class="tag {{ r.latest_check.quality_cls }} tag-sm"><span class="dot" aria-hidden="true"></span>{{ r.latest_check.quality_text|web_quality_label }}</span>
+                  {% if r.latest_check.failed_checks or r.latest_check.inconclusive_checks %}<span class="muted text-xs num">失败 {{ r.latest_check.failed_checks }} / 无法判定 {{ r.latest_check.inconclusive_checks }}</span>{% endif %}
+                </span>
+              {% elif r.latest_revision %}
+                <span class="state-quiet">尚未检查</span>
+              {% else %}
+                <span class="muted text-xs">—</span>
+              {% endif %}
+            </td>
+            <td class="align-right nowrap">
+              <span class="inline-cell-row" style="justify-content:flex-end">
+                {% if r.latest_check and r.latest_check.check_name %}
+                  <a class="cell-link-muted" href="{{ url_for('check_view_page',vendor=vendor,library=library,name=r.latest_check.check_name) }}">查看报告</a>
+                {% endif %}
+                <a class="btn secondary btn-xs" href="{{ url_for('library_page',vendor=vendor,library=library,ip=r.business_ip) }}#checks">进入</a>
+              </span>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>
+{% endif %}

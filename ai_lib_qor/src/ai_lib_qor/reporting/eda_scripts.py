@@ -2,13 +2,15 @@
 from pathlib import Path
 import re
 
-from jinja2 import Environment, FileSystemLoader, StrictUndefined
+from jinja2 import DictLoader, StrictUndefined
+from jinja2.sandbox import SandboxedEnvironment
 
 from ai_lib_qor.application.path_query import PathDataQuery
 from ai_lib_qor.sources.timestamps import utc_text
 
 BUILTIN_TEMPLATES_DIR = Path(__file__).resolve().parent / 'script_templates'
 _SAFE_TEMPLATE_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\Z')
+_UNSAFE_OUT_DIR_RE = re.compile(r'["\'`$;|&\[\]{}()<>\\\r\n\x00]')
 
 BUILTIN_TEMPLATE_META = {
     'pt_check': {
@@ -191,6 +193,8 @@ def render_eda_script(
     ip_part = f'__{business_ip}' if business_ip else ''
     default_out_dir = f'./run_{resolved_name}_{library}{ip_part}_{revision}'
     out_dir_str = str(output_dir).strip() if output_dir else default_out_dir
+    if not out_dir_str or _UNSAFE_OUT_DIR_RE.search(out_dir_str):
+        raise ValueError('output_dir 包含不安全的 Shell/Tcl 特殊字符，请使用常规目录路径')
     download_filename = f'{resolved_name}_{library}{ip_part}_{revision}.csh'
 
     counts = {
@@ -209,8 +213,9 @@ def render_eda_script(
     if resolved_name == 'innovus_check' and counts['LEF'] == 0:
         warnings.append(f'当前有效版本 {revision} 尚未选入 .lef 文件，Innovus 物理检查前需确认 LEF 交付。')
 
-    env = Environment(
-        loader=FileSystemLoader(str(tpl_path.parent)),
+    tpl_text = tpl_path.read_text(encoding='utf-8')
+    env = SandboxedEnvironment(
+        loader=DictLoader({tpl_path.name: tpl_text}),
         autoescape=False,
         keep_trailing_newline=True,
         undefined=StrictUndefined,

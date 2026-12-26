@@ -1,0 +1,127 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="540" viewBox="0 0 1200 540">
+
+  <defs>
+    <style>
+      text { font-family: 'Noto Sans CJK SC', 'PingFang SC', 'Microsoft YaHei', sans-serif; }
+      .card-title { font-size: 21px; font-weight: 700; fill: #182B3A; }
+      .lane-title-teal { font-size: 14.8px; font-weight: 700; fill: #0E6660; }
+      .lane-title-blue { font-size: 14.8px; font-weight: 700; fill: #28527F; }
+      .lane-title-amber { font-size: 14.8px; font-weight: 700; fill: #9A5B13; }
+      .lane-title-rose { font-size: 14.8px; font-weight: 700; fill: #9B3630; }
+      .lane-title-slate { font-size: 14.8px; font-weight: 700; fill: #33475B; }
+      .box-title { font-size: 15px; font-weight: 700; fill: #1A2D3D; }
+      .box-title-teal { font-size: 15px; font-weight: 700; fill: #0D5953; }
+      .box-title-blue { font-size: 15px; font-weight: 700; fill: #1F4773; }
+      .box-title-amber { font-size: 15px; font-weight: 700; fill: #8C4E0B; }
+      .box-title-rose { font-size: 15px; font-weight: 700; fill: #8E2C27; }
+      .box-sub { font-size: 12.2px; font-weight: 400; fill: #4E6375; }
+      .box-sub-dark { font-size: 12.3px; font-weight: 500; fill: #33485C; }
+      .badge-text { font-size: 12px; font-weight: 700; fill: #FFFFFF; }
+      .footnote { font-size: 12.2px; font-weight: 400; fill: #5A6F82; }
+      .arrow-label { font-size: 12px; font-weight: 600; fill: #0F6B66; }
+      .arrow-label-blue { font-size: 12px; font-weight: 600; fill: #2B598A; }
+    </style>
+    <marker id="arr-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#0F766E"/>
+    </marker>
+    <marker id="arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#3B6EA5"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#B96E18"/>
+    </marker>
+    <marker id="arr-rose" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#C4564F"/>
+    </marker>
+  </defs>
+
+  <rect x="6" y="6" width="1188" height="528" rx="18" ry="18" fill="#F3F7F9" stroke="#D5E1E8" stroke-width="1.5"/>
+
+  <text x="34" y="42" class="card-title">不只是写死的检查脚本：稳态数据底座如何支撑规则与能力持续扩展</text>
+
+  <!-- Bottom Layer (Foundation): 稳态数据底座 (drawn conceptually as bottom platform, top-to-bottom or bottom-up; let's do Left-to-Right / Top-to-Bottom clean 3-tier platform!) -->
+  <!-- Tier 1 (Top): 研发团队可持续接入的新业务需求 -->
+  <rect x="34" y="64" width="1132" height="122" rx="14" fill="#FDF3E3" stroke="#D98A2B" stroke-width="1.5"/>
+  <text x="54" y="90" class="lane-title-amber">业务演进层：团队按需新增规则、接入既有孤立脚本或扩展新视图（无需改动底层数据链）</text>
+
+  <rect x="54" y="104" width="256" height="66" rx="9" fill="#FFFFFF" stroke="#E0A85E" stroke-width="1.2"/>
+  <text x="182" y="129" text-anchor="middle" class="box-title-amber" style="font-size:14px;">1. 新工程 View 注册</text>
+  <text x="182" y="150" text-anchor="middle" class="box-sub">扩展新文件后缀与视图映射</text>
+  <text x="182" y="164" text-anchor="middle" class="box-sub" style="font-size:11px; fill:#7A8E9F;">如 OASIS / UPF / 侧证报告</text>
+
+  <rect x="332" y="104" width="256" height="66" rx="9" fill="#FFFFFF" stroke="#E0A85E" stroke-width="1.2"/>
+  <text x="460" y="129" text-anchor="middle" class="box-title-amber" style="font-size:14px;">2. 可插拔 Parser 扩展</text>
+  <text x="460" y="150" text-anchor="middle" class="box-sub">解析新字段进 FileFacts</text>
+  <text x="460" y="164" text-anchor="middle" class="box-sub" style="font-size:11px; fill:#7A8E9F;">按物理哈希跨版本共享复用</text>
+
+  <rect x="610" y="104" width="256" height="66" rx="9" fill="#FFFFFF" stroke="#E0A85E" stroke-width="1.2"/>
+  <text x="738" y="129" text-anchor="middle" class="box-title-amber" style="font-size:14px;">3. 检查插件与规则配置</text>
+  <text x="738" y="150" text-anchor="middle" class="box-sub">既有脚本插件化 + Corner 验收表</text>
+  <text x="738" y="164" text-anchor="middle" class="box-sub" style="font-size:11px; fill:#7A8E9F;">PVT/RC 规则、配对与豁免</text>
+
+  <rect x="888" y="104" width="258" height="66" rx="9" fill="#FFFFFF" stroke="#E0A85E" stroke-width="1.2"/>
+  <text x="1017" y="129" text-anchor="middle" class="box-title-amber" style="font-size:14px;">4. 侧证槽位 &amp; AI 审查剧本</text>
+  <text x="1017" y="150" text-anchor="middle" class="box-sub">EDA 报告侧证与非结构化检查</text>
+  <text x="1017" y="164" text-anchor="middle" class="box-sub" style="font-size:11px; fill:#7A8E9F;">不污染 L2 有效版本成员表</text>
+
+  <!-- 4 Arrows Down into Standard Contract Strip -->
+  <line x1="182" y1="186" x2="182" y2="216" stroke="#0F766E" stroke-width="2" marker-end="url(#arr-teal)"/>
+  <line x1="460" y1="186" x2="460" y2="216" stroke="#0F766E" stroke-width="2" marker-end="url(#arr-teal)"/>
+  <line x1="738" y1="186" x2="738" y2="216" stroke="#0F766E" stroke-width="2" marker-end="url(#arr-teal)"/>
+  <line x1="1017" y1="186" x2="1017" y2="216" stroke="#0F766E" stroke-width="2" marker-end="url(#arr-teal)"/>
+
+  <!-- Tier 2 (Middle): 稳态数据与契约底座 -->
+  <rect x="34" y="222" width="1132" height="162" rx="14" fill="#EAF5F3" stroke="#0F766E" stroke-width="1.7"/>
+  <text x="54" y="249" class="lane-title-teal">ai_lib 稳态数据底座（统一解决最容易出错的公共难题，屏蔽目录扫描、基线定位与重复造轮子）</text>
+
+  <!-- 5 Foundation Pillars inside Base -->
+  <rect x="54" y="264" width="204" height="64" rx="9" fill="#FFFFFF" stroke="#8AC2BC" stroke-width="1.2"/>
+  <text x="156" y="289" text-anchor="middle" class="box-title-teal" style="font-size:13.8px;">统一文件身份 &amp; L1 归档</text>
+  <text x="156" y="311" text-anchor="middle" class="box-sub">路径归一化、交付排序与快照</text>
+
+  <rect x="276" y="264" width="204" height="64" rx="9" fill="#FFFFFF" stroke="#8AC2BC" stroke-width="1.2"/>
+  <text x="378" y="289" text-anchor="middle" class="box-title-teal" style="font-size:13.8px;">L2 有效版本 &amp; IP 分轨</text>
+  <text x="378" y="311" text-anchor="middle" class="box-sub">完整成员集与基线自动选定</text>
+
+  <rect x="498" y="264" width="204" height="64" rx="9" fill="#FFFFFF" stroke="#8AC2BC" stroke-width="1.2"/>
+  <text x="600" y="289" text-anchor="middle" class="box-title-teal" style="font-size:13.8px;">L3 索引 &amp; 共享事实池</text>
+  <text x="600" y="311" text-anchor="middle" class="box-sub">FileIndex + FileFacts 免重解析</text>
+
+  <rect x="720" y="264" width="204" height="64" rx="9" fill="#FFFFFF" stroke="#8AC2BC" stroke-width="1.2"/>
+  <text x="822" y="289" text-anchor="middle" class="box-title-teal" style="font-size:13.8px;">统一契约与失效重算</text>
+  <text x="822" y="311" text-anchor="middle" class="box-sub">规则/参数变则自动失效重检</text>
+
+  <rect x="942" y="264" width="204" height="64" rx="9" fill="#FFFFFF" stroke="#8AC2BC" stroke-width="1.2"/>
+  <text x="1044" y="289" text-anchor="middle" class="box-title-teal" style="font-size:13.8px;">四态结论与审计留痕</text>
+  <text x="1044" y="311" text-anchor="middle" class="box-sub">标准 CheckResult 落盘与追溯</text>
+
+  <!-- Highlight bar inside base -->
+  <rect x="54" y="340" width="1092" height="30" rx="7" fill="#0F766E"/>
+  <text x="600" y="360" text-anchor="middle" class="badge-text" style="font-size:12.6px;">核心价值：新规则只需专注“怎么判”，无需再写一遍目录扫描、版本拼装、缓存失效、Excel 渲染与 Web 页面</text>
+
+  <!-- Arrow Down to Tier 3 -->
+  <line x1="600" y1="384" x2="600" y2="412" stroke="#3B6EA5" stroke-width="2.2" marker-end="url(#arr-blue)"/>
+  <text x="614" y="403" class="arrow-label-blue">一次接入，全消费入口自动复用</text>
+
+  <!-- Tier 3 (Bottom): 自动生效的多消费入口 -->
+  <rect x="34" y="418" width="1132" height="82" rx="12" fill="#EDF3FA" stroke="#3B6EA5" stroke-width="1.5"/>
+  <text x="54" y="443" class="lane-title-blue" style="font-size:13.8px;">自动承接层（新插件 / 规则接入底座后，所有下游查询与交付入口立即可见）</text>
+
+  <rect x="54" y="454" width="198" height="34" rx="8" fill="#FFFFFF" stroke="#8BB0D6" stroke-width="1.2"/>
+  <text x="153" y="476" text-anchor="middle" class="box-title-blue" style="font-size:13.5px;">批量增量质检 CLI</text>
+
+  <rect x="274" y="454" width="206" height="34" rx="8" fill="#FFFFFF" stroke="#8BB0D6" stroke-width="1.2"/>
+  <text x="377" y="476" text-anchor="middle" class="box-title-blue" style="font-size:13.5px;">Web 工作台 &amp; 静态门户</text>
+
+  <rect x="502" y="454" width="198" height="34" rx="8" fill="#FFFFFF" stroke="#8BB0D6" stroke-width="1.2"/>
+  <text x="601" y="476" text-anchor="middle" class="box-title-blue" style="font-size:13.5px;">Excel / 离线 HTML 报告</text>
+
+  <rect x="722" y="454" width="202" height="34" rx="8" fill="#FFFFFF" stroke="#8BB0D6" stroke-width="1.2"/>
+  <text x="823" y="476" text-anchor="middle" class="box-title-blue" style="font-size:13.5px;">SQLite 可重建检索投影</text>
+
+  <rect x="946" y="454" width="200" height="34" rx="8" fill="#FDF3E3" stroke="#D98A2B" stroke-width="1.2"/>
+  <text x="1046" y="476" text-anchor="middle" class="box-title-amber" style="font-size:13.5px;">Agent 审查与库问答</text>
+
+  <text x="34" y="522" class="footnote">工程启示：把稳定的数据底座与易变的业务规则解耦，平台才能随工艺演进与团队经验不断“长出新能力”。</text>
+
+</svg>

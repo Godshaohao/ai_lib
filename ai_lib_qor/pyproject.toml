@@ -7,7 +7,7 @@ name = "ai-lib-qor"
 version = "0.4.0"
 description = "File-driven IP library provenance, effective versioning, FileFacts parsing, and pluggable QoR checks."
 readme = "README.md"
-requires-python = ">=3.11"
+requires-python = ">=3.11.10"
 dependencies = [
     "Flask>=3.0,<4",
     "XlsxWriter>=3.0,<4",
@@ -16,6 +16,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
+    "openpyxl>=3.1,<4",
     "ruff>=0.6",
 ]
 
@@ -29,8 +30,8 @@ package-dir = {"" = "src"}
 where = ["src"]
 
 [tool.setuptools.package-data]
-"ai_lib_qor.workbench" = ["templates/*.html", "static/*"]
-"ai_lib_qor.reporting" = ["script_templates/*"]
+"ai_lib_qor.workbench" = ["templates/*.html", "templates/*/*.html", "static/*"]
+"ai_lib_qor.reporting" = ["script_templates/*", "web_assets/*.css", "web_fragments/**/*.html"]
 
 [tool.setuptools.data-files]
 "share/ai_lib_qor/schemas" = ["schemas/*.schema.json"]

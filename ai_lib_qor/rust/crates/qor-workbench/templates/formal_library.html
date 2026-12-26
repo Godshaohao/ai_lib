@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% block title %}Formal · {{ library }}{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <div class="muted" style="font-size:12px;margin-bottom:3px"><a href="/path/formal">Formal 正式资产 (NL)</a> / {{ vendor }} / {{ library }}</div>
+    <h1 class="page-title">{{ library }} · 正式区资产</h1>
+    <div class="page-sub">阶段：{{ ws.nl_version or '未配置' }} · 快照数：{{ ws.snapshots|length }} · 文件数：{{ ws.file_count }} · 已采纳版本：{{ ws.accepted_revision or '尚未人工采纳' }}</div>
+  </div>
+  <div class="actions">
+    <a class="btn btn-sm" href="/path/library?vendor={{ vendor }}&library={{ library }}">切回 RAW 审查页 →</a>
+  </div>
+</div>
+
+<div class="card" data-qor-panel>
+  <div class="card-head">
+    <h2>正式快照历史（{{ ws.snapshots|length }} 份）</h2>
+    <span class="qt-count" data-qt-count></span>
+  </div>
+  <div class="card-body">
+    {% if ws.snapshots %}
+    <div class="filter-bar">
+      <div class="filter-group">
+        <input class="input" style="min-width:240px" data-qt-search placeholder="搜索快照 ID、阶段或采集时间…">
+        <button type="button" class="btn btn-xs" data-qt-reset hidden>重置</button>
+      </div>
+    </div>
+    <div class="table-frame">
+      <table>
+        <thead><tr><th data-sort="text">快照 ID</th><th data-sort="text">阶段</th><th data-sort="num">文件数</th><th data-sort="text">采集时间</th></tr></thead>
+        <tbody>
+          {% for s in ws.snapshots %}
+          <tr>
+            <td class="mono"><strong>{{ s.snapshot_id }}</strong></td>
+            <td class="mono">{{ s.nl_version }}</td>
+            <td class="mono">{{ s.file_count }}</td>
+            <td class="mono muted">{{ s.captured_at or '—' }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="empty">尚无快照记录。</div>
+    {% endif %}
+  </div>
+</div>
+
+<div class="card" data-qor-panel>
+  <div class="card-head">
+    <h2>正式文件溯源清单（{{ ws.file_count }} 个）</h2>
+    <span class="qt-count" data-qt-count></span>
+  </div>
+  <div class="card-body">
+    {% if ws.files %}
+    <div class="filter-bar">
+      <div class="filter-group">
+        <select class="input" data-qt-filter="view">
+          <option value="">全部视图</option>
+          {% for vk, _ in ws.view_counts.items() %}<option value="{{ vk }}">{{ vk }}</option>{% endfor %}
+        </select>
+        <select class="input" data-qt-filter="smatch">
+          <option value="">全部核验状态</option>
+          <option value="MATCHED_RAW">已匹配 RAW</option>
+          <option value="UNVERIFIED">未核验</option>
+          <option value="BROKEN">软链失效</option>
+        </select>
+      </div>
+      <div class="filter-group">
+        <input class="input" style="min-width:260px" data-qt-search placeholder="搜索正式路径或软链目标…">
+        <button type="button" class="btn btn-xs" data-qt-reset hidden>重置</button>
+      </div>
+    </div>
+    <div class="table-frame">
+      <table>
+        <thead><tr><th data-sort="text">视图</th><th data-sort="text">正式路径</th><th data-sort="text">软链目标</th><th data-sort="text">来源核验</th><th style="text-align:right">操作</th></tr></thead>
+        <tbody>
+          {% for f in ws.files %}
+          <tr data-view="{{ f.view }}" data-smatch="{{ f.source_match }}">
+            <td class="mono"><strong>{{ f.view }}</strong></td>
+            <td class="mono">{{ f.path }}</td>
+            <td class="mono muted">{{ f.resolved_target or '—' }}</td>
+            <td class="muted">{{ f.source_match | source_match_label }}</td>
+            <td style="text-align:right"><button type="button" class="btn btn-xs" onclick="copyText({{ f.path|tojson }}, '正式路径')">复制</button></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="empty">暂无文件记录。</div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>多版本质量汇总 · {{ scope_label }}</title>
+<style>{{ load_shared_css('tokens.css', 'report_panels.css', 'offline_shell.css') }}</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="head">
+    <div>
+      <div class="eyebrow">AI LIB 离线多版本质量汇总报告 · {{ scope_label }}</div>
+      <h1>{{ library }}{% if business_ip %} / {{ business_ip }}{% endif %} · 跨版本演进矩阵</h1>
+      <p class="sub">来源汇总文件 <span class="mono">{{ overall_name }}</span> · 人工采纳版本：{{ accepted_revision or '尚未人工采纳' }}</p>
+    </div>
+    <div><span class="tag tag-accent">共 {{ totals.revisions }} 个合成有效版本</span></div>
+  </div>
+
+  <div class="kpis num">
+    <div class="kpi"><div class="kpi-lbl">覆盖合成有效版本</div><div class="kpi-val">{{ totals.revisions }} 版</div><div class="kpi-sub">已采纳：{{ accepted_revision or '无' }}</div></div>
+    <div class="kpi"><div class="kpi-lbl">已覆盖范围通过</div><div class="kpi-val">{{ totals.pass_count }} 版</div><div class="kpi-sub">部分覆盖 / 无法判定 {{ totals.partial_count }} 版</div></div>
+    <div class="kpi"><div class="kpi-lbl">存在质检失败</div><div class="kpi-val">{{ totals.fail_count }} 版</div><div class="kpi-sub">累计失败规则 {{ totals.failed_checks_total }} 项</div></div>
+    <div class="kpi"><div class="kpi-lbl">累计内容差异文件</div><div class="kpi-val">{{ totals.content_diff_files_total }} 文件</div><div class="kpi-sub">按跨版本对比统计</div></div>
+  </div>
+
+  {% if view_trend_html %}{{ view_trend_html|safe }}{% endif %}
+
+  <div class="card">
+    <div class="card-h"><h2>各合成有效版本检查汇总矩阵</h2><span class="sub num">按版本演进顺序</span></div>
+    <table>
+      <thead><tr><th style="width:180px">合成有效版本与基线</th><th style="width:200px">质量结论与时间</th><th style="width:150px">文件解析覆盖</th><th style="width:170px">差异与规则统计</th><th>规则明细</th></tr></thead>
+      <tbody>
+      {% if versions %}
+        {% for row in versions %}
+        <tr>
+          <td class="mono"><strong>{{ row.revision }}</strong>{% if row.is_accepted %} <span class="tag tag-new">当前已采纳</span>{% endif %}<div class="sub">{{ row.base_label }}</div></td>
+          <td><span class="tag {{ row.quality.cls }}">{{ row.quality.text }}</span><div class="sub mono">{{ row.run_at_short }}</div></td>
+          <td class="num"><strong>{{ row.parsed_files }} / {{ row.total_files }}</strong> ({{ '%.0f'|format(row.parsed_pct) }}%)<div class="sub">解析失败 {{ row.failed_files }}</div></td>
+          <td class="num">内容有变 <strong>{{ row.diff_files }}</strong> 文件<div class="sub">规则失败 {{ row.failed_checks }} · 无法判定 {{ row.inconclusive_checks }}</div></td>
+          <td class="mono" style="font-size:12px">
+            {% if row.rules_summary %}
+              {% for line in row.rules_summary %}{{ line }}{% if not loop.last %}<br>{% endif %}{% endfor %}
+            {% else %}
+              <span class="sub">—</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      {% else %}
+        <tr><td colspan="5" class="sub">暂无版本汇总记录</td></tr>
+      {% endif %}
+      </tbody>
+    </table>
+  </div>
+
+  <div class="foot">AI LIB 库质量工作台 · 自包含离线 HTML 汇总报告（基于已归档 JSON 渲染，无外部依赖）</div>
+</div>
+</body>
+</html>

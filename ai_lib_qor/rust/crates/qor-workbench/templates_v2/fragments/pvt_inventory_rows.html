@@ -1,0 +1,73 @@
+{# Shared PVT / RC Corner table rows (Single Source for Web SSR, Web AJAX ?include_html=1, and Offline HTML) #}
+{% if rows %}
+  {% for row in rows %}
+  {% set _proc = row.process or '未识别' %}
+  {% set _volt = row.voltage or '未识别' %}
+  {% set _temp = row.temperature or '未识别' %}
+  {% set _rc_base = row.rc_base or '' %}
+  {% set _cc = row.cc_axis or '' %}
+  {% set _rc = row.rc or '未识别' %}
+  {% set _models = row.models or [] %}
+  {% set _ctx = row.context or '' %}
+  {% set _pair = row.pair_status or 'LIB_ONLY' %}
+  {% set _stem = row.stem or '' %}
+  {% set _lib_p = row.lib_path or '' %}
+  {% set _db_p = row.db_path or '' %}
+  {% set _primary_p = _lib_p or _db_p or _stem %}
+  {% set _search_hay = (_stem ~ ' ' ~ _lib_p ~ ' ' ~ _db_p ~ ' ' ~ _proc ~ ' ' ~ _volt ~ ' ' ~ _temp ~ ' ' ~ _rc ~ ' ' ~ _rc_base ~ ' ' ~ _cc ~ ' ' ~ (row.rc_raw or '') ~ ' ' ~ _ctx ~ ' ' ~ (_models|join(' ')))|lower %}
+  <tr{% if emit_filter_attrs %} data-proc="{{ _proc }}" data-volt="{{ _volt }}" data-temp="{{ _temp }}" data-rc-base="{{ _rc_base or '未识别' }}" data-cc="{{ _cc }}" data-tscale="{{ '1' if row.temp_scaled else '0' }}" data-rc="{{ _rc }}" data-models="{{ _models|join(',') }}" data-ctx="{{ _ctx }}" data-pair="{{ _pair }}" data-text="{{ _search_hay }}" data-q="{{ _search_hay }}"{% endif %}>
+    <td class="nowrap">
+      {% if _proc != '未识别' %}
+      <span class="chip mono" translate="no">{{ _proc }}</span>
+      {% else %}
+      <span class="muted text-xs">未识别</span>
+      {% endif %}
+    </td>
+    <td class="mono num nowrap" translate="no">{{ _volt }}</td>
+    <td class="mono num nowrap" translate="no">{{ _temp }}</td>
+    <td class="nowrap">
+      {% if _rc_base or _cc %}
+      <span class="chip mono" translate="no" title="原文: {{ row.rc_raw or _rc }}">{{ _rc_base or '—' }}</span>{% if _cc %} <span class="chip mono" translate="no">{{ _cc }}</span>{% endif %}{% if row.temp_scaled %} <span class="tag tag-accent tag-sm" translate="no" title="温度缩放 T 版">T</span>{% endif %}
+      {% elif _rc and _rc != '未识别' %}
+      <span class="chip mono" translate="no">{{ _rc }}</span>
+      {% else %}
+      <span class="muted text-xs">—</span>
+      {% endif %}
+    </td>
+    <td class="nowrap">
+      {% if _models %}
+        {% for m in _models %}<span class="chip mono" translate="no">{{ m }}</span>{% if not loop.last %} {% endif %}{% endfor %}
+      {% else %}
+        <span class="muted text-xs">—</span>
+      {% endif %}
+    </td>
+    {% if show_ctx %}
+    <td class="mono text-xs muted nowrap" translate="no" title="{{ _ctx }}">{{ _ctx or '—' }}</td>
+    {% endif %}
+    <td class="nowrap">
+      {% if _pair == 'BOTH' %}
+        {% if offline_mode %}
+        <span class="tag tag-new">LIB + DB</span>
+        {% else %}
+        <span class="state-ok-quiet"><span class="dot" aria-hidden="true"></span>LIB + DB</span>
+        {% endif %}
+      {% elif _pair == 'LIB_ONLY' %}
+        {% if offline_mode %}
+        <span class="tag tag-inherited">仅 .lib</span>
+        {% else %}
+        <span class="state-quiet">仅 .lib</span>
+        {% endif %}
+      {% else %}
+        <span class="tag tag-partial tag-sm">仅 .db</span>
+      {% endif %}
+    </td>
+    {% if offline_mode %}
+    <td class="mono pvt-col-path" translate="no" title="{{ _primary_p }}"><strong class="pvt-ellip" title="{{ _stem }}">{{ _stem }}</strong>{% if _lib_p %}<div class="sub mono pvt-ellip" title="{{ _lib_p }}">{{ _lib_p }}</div>{% endif %}{% if _db_p and _db_p != _lib_p %}<div class="sub mono pvt-ellip" title="{{ _db_p }}">{{ _db_p }}</div>{% endif %}</td>
+    {% else %}
+    <td class="mono col-path" translate="no" title="{{ _primary_p }}"><strong class="pvt-stem" title="{{ _stem }}">{{ _stem }}</strong>{% if _lib_p %}<div class="sub-text mono pvt-path-line" title="{{ _lib_p }}">{{ _lib_p }}</div>{% endif %}{% if _db_p and _db_p != _lib_p %}<div class="sub-text mono pvt-path-line" title="{{ _db_p }}">{{ _db_p }}</div>{% endif %}</td>
+    {% endif %}
+  </tr>
+  {% endfor %}
+{% elif empty_message %}
+  <tr><td colspan="{{ 8 if show_ctx else 7 }}" class="muted">{{ empty_message }}</td></tr>
+{% endif %}

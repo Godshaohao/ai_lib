@@ -1,0 +1,761 @@
+{% extends "path_base.html" %}
+{% block title %}正式库 (NL) 管理与资产门户{% if overview.nl_version %} · {{ overview.nl_version }}{% endif %}{% endblock %}
+{% block breadcrumbs %}
+  <span class="crumb-curr">正式库 (NL) 门户{% if overview.nl_version %} · <span translate="no">{{ overview.nl_version }}</span>{% endif %}</span>
+{% endblock %}
+
+{% macro copy_btn(path_text, aria_lbl) -%}
+<button type="button" class="copy-icon-btn" aria-label="{{ aria_lbl }}" title="{{ aria_lbl }}"
+        data-copy-text="{{ path_text|e }}"
+        onclick="window.aiLibCopy(this.getAttribute('data-copy-text'), this, '已复制正式 NL 路径')">
+  <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+</button>
+{%- endmacro %}
+
+{% block content %}
+{% set _tot = overview.totals %}
+{% set _st = overview.active_stage %}
+<div class="page-head page-head-compact page-head-tight">
+  <div class="page-title-group">
+    <div class="page-h1-row">
+      <h1>正式库 (NL) 管理与资产服务门户</h1>
+      {% if _st %}
+      <span class="tag {{ _st.health_cls }}"><span class="dot" aria-hidden="true"></span><span translate="no">{{ _st.nl_version }}</span> · {{ _st.health_text }}</span>
+      {% endif %}
+    </div>
+    <div class="header-meta-strip">
+      <span class="policy-meta-text">面向库管理员与下游 PD / STA / APR / FE / 验证团队 · 仅展示正式 NL 资产（不含未签核 RAW 草稿）</span>
+    </div>
+  </div>
+  {% if overview.has_formal %}
+  {% set _pend_n = _tot.pending_check_libraries|default(0) %}
+  <div class="toolbar-group">
+    <details class="action-menu">
+      <summary class="btn secondary btn-sm">导出与维护 ▾</summary>
+      <div class="action-menu-pop">
+        <a class="action-menu-item" href="{{ url_for('formal_catalog_excel_download', nl_version=overview.nl_version) }}">导出阶段总台账 Excel</a>
+        <a class="action-menu-item" href="{{ url_for('formal_filelist_download', nl_version=overview.nl_version) }}">导出阶段 Filelist (.txt)</a>
+        <form method="post" action="{{ url_for('run_formal_stage_check_action') }}"
+              data-async-url="{{ url_for('api_job_check') }}"
+              data-confirm="将强制重新核验 {{ overview.nl_version }} 全部 {{ _tot.libraries }} 个正式库（含已检库，大型工作区耗时较长，可随时终止）。确认继续？"
+              data-confirm-title="全量重检本阶段"
+              data-confirm-label="确认全量重检"
+              data-confirm-tone="primary">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="kind" value="formal_stage">
+          <input type="hidden" name="nl_version" value="{{ overview.nl_version }}">
+          <input type="hidden" name="baseline_mode" value="auto">
+          <input type="hidden" name="only_pending" value="0">
+          <input type="hidden" name="lazy_excel" value="1">
+          <button type="submit" class="action-menu-item">全量强制重检本阶段 ({{ _tot.libraries }} 库)</button>
+        </form>
+        <div class="action-menu-item" title="仅适用于只读归档 RAW + 大型 NFS：当文件 size+mtime 与已归档观测一致且 Facts 缓存命中时免重读字节计算 sha256（报告将诚实标注 STAT_TRUSTED）">
+          <label class="formal-inline-form">
+            <input type="checkbox" id="formal-trust-stat-toggle" {% if trust_raw_stat %}checked{% endif %} onchange="toggleFormalTrustStat(this)">
+            <span>只读 RAW 快模式（免重算 sha256）</span>
+          </label>
+        </div>
+      </div>
+    </details>
+    <form method="post" action="{{ url_for('run_formal_stage_check_action') }}" class="formal-inline-form"
+          data-async-url="{{ url_for('api_job_check') }}">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <input type="hidden" name="kind" value="formal_stage">
+      <input type="hidden" name="nl_version" value="{{ overview.nl_version }}">
+      <input type="hidden" name="baseline_mode" value="auto">
+      <input type="hidden" name="only_pending" value="1">
+      <input type="hidden" name="lazy_excel" value="1">
+      <button type="submit" class="btn {{ 'primary' if _pend_n > 0 else 'secondary' }} btn-sm"
+              title="前置零 I/O 跳过未变化已检快照，仅后台异步体检新快照/未检/配置变更库（支持实时进度与随时终止）">
+        {% if _pend_n > 0 %}增量体检待检库 ({{ _pend_n }}){% else %}增量复核（全部已最新）{% endif %}
+      </button>
+    </form>
+  </div>
+  {% endif %}
+</div>
+
+{% if not overview.has_formal %}
+<section class="card">
+  <div class="card-body">
+    <p class="mt-0"><strong>当前工作区尚未归档 Formal (NL) 正式库快照。</strong></p>
+    <p class="formal-card-sub">请在「<a href="{{ url_for('overview', view='pipeline') }}">RAW 审查 · 同步与系统设置</a>」中配置 NL 根目录并执行一次 L1 同步，系统将自动把展平的 NL 软链接目录切分归档为结构化正式库资产。</p>
+  </div>
+</section>
+{% else %}
+
+<!-- NL 阶段切换条（去重强调色，突出主按钮） -->
+<div class="formal-stage-bar" role="region" aria-label="Formal NL 阶段切换">
+  <div class="formal-stage-pills">
+    <span class="formal-stage-label">发布阶段</span>
+    {% for s in overview.stages %}
+    <a class="formal-stage-pill {{ 'is-active' if s.nl_version == overview.nl_version else '' }}"
+       data-stage-pill="1"
+       data-nl-version="{{ s.nl_version }}"
+       {% if s.nl_version == overview.nl_version %}aria-current="page"{% endif %}
+       href="{{ url_for('formal_portal_page', nl_version=s.nl_version, tab=active_tab) }}">
+      <span translate="no">{{ s.nl_version }}</span>
+      <span class="formal-stage-meta">{{ s.library_count }}库 · {{ s.file_count }}件</span>
+    </a>
+    {% endfor %}
+  </div>
+  {% if _st and _st.formal_root %}
+  <div class="copy-path-row">
+    <span class="copy-path-code" title="{{ _st.formal_root }}" translate="no">{{ _st.formal_root }}</span>
+    {{ copy_btn(_st.formal_root, '复制正式库根目录路径') }}
+  </div>
+  {% endif %}
+</div>
+
+<!-- 克制高信息密度 KPI 分诊条（点击直达对应筛选视图） -->
+<div class="kpi-strip kpi-strip-compact kpi-strip-calm" role="group" aria-label="正式库阶段指标与快捷分诊">
+  <button type="button" class="kpi-cell" data-kpi-triage="all" onclick="applyFormalKpiTriage('all')">
+    <div class="kpi-head">
+      <span class="kpi-label">反展平正式库</span>
+      <span class="kpi-signal">{{ overview.vendors|length }} 供应商</span>
+    </div>
+    <div class="kpi-val num">{{ _tot.libraries }}<span class="kpi-denom">库 · {{ _tot.files }} 文件</span></div>
+    <div class="kpi-sub num">阶段累计 {{ _tot.snapshots }} 份历史快照 · {{ overview.view_totals|length }} 类视图</div>
+  </button>
+  <button type="button" class="kpi-cell {{ 'is-blocker' if _tot.fail_libraries > 0 else '' }}" data-kpi-triage="attention" onclick="applyFormalKpiTriage('attention')">
+    <div class="kpi-head">
+      <span class="kpi-label">正式库体检状态</span>
+      {% if _tot.fail_libraries > 0 %}
+      <span class="kpi-signal is-fail"><span class="dot" aria-hidden="true"></span>{{ _tot.fail_libraries }} 失败</span>
+      {% elif _tot.unchecked_libraries > 0 or _tot.warn_libraries > 0 %}
+      <span class="kpi-signal is-warn"><span class="dot" aria-hidden="true"></span>{{ _tot.unchecked_libraries + _tot.warn_libraries }} 待处理</span>
+      {% else %}
+      <span class="kpi-signal is-ok"><span class="dot" aria-hidden="true"></span>全部通过</span>
+      {% endif %}
+    </div>
+    <div class="kpi-val num">{{ _tot.pass_libraries }}<span class="kpi-denom">通过 · {{ _tot.fail_libraries }} 失败</span></div>
+    <div class="kpi-sub num">待复核 {{ _tot.warn_libraries }} · 未体检 {{ _tot.unchecked_libraries }}（点击筛选需关注库）</div>
+  </button>
+  <button type="button" class="kpi-cell" data-kpi-triage="pending" onclick="applyFormalKpiTriage('pending')">
+    <div class="kpi-head">
+      <span class="kpi-label">签核 RAW → NL 同步</span>
+      {% if _tot.pending_promotion_libraries > 0 %}
+      <span class="kpi-signal is-warn"><span class="dot" aria-hidden="true"></span>待合入</span>
+      {% else %}
+      <span class="kpi-signal is-ok"><span class="dot" aria-hidden="true"></span>已同步</span>
+      {% endif %}
+    </div>
+    <div class="kpi-val num">{{ _tot.pending_promotion_libraries }}<span class="kpi-denom">库待合入更新</span></div>
+    <div class="kpi-sub">仅统计已人工签核 RAW 较当前 NL 有新增/更新的库</div>
+  </button>
+  <button type="button" class="kpi-cell {{ 'is-blocker' if _tot.unresolved > 0 else '' }}" data-kpi-triage="external" onclick="applyFormalKpiTriage('external')">
+    <div class="kpi-head">
+      <span class="kpi-label">Formal 来源治理</span>
+      {% if _tot.unresolved > 0 %}
+      <span class="kpi-signal is-fail"><span class="dot" aria-hidden="true"></span>{{ _tot.unresolved }} 条待处理</span>
+      {% else %}
+      <span class="kpi-signal is-ok"><span class="dot" aria-hidden="true"></span>无待处理记录</span>
+      {% endif %}
+    </div>
+    <div class="kpi-val num">{{ _tot.external_links }}<span class="kpi-denom">外部软链 · {{ _tot.unresolved }} 条待处理</span></div>
+    <div class="kpi-sub">指向非本区 RAW 的合法外链均独立登记备查</div>
+  </button>
+</div>
+
+<!-- WAI-ARIA 完整三标签工作面 -->
+{% set _ext_total = _tot.external_links + _tot.unresolved + _tot.standalone_files + _tot.excluded %}
+<div class="formal-tab-bar" role="tablist" aria-label="正式库工作面标签" onkeydown="handleFormalTabKeydown(event)">
+  <button type="button" id="formal-tab-libraries" class="activity-tab-btn {{ 'active' if active_tab == 'libraries' else '' }}"
+          role="tab" data-formal-tab="libraries" aria-controls="formal-pane-libraries"
+          aria-selected="{{ 'true' if active_tab == 'libraries' else 'false' }}"
+          tabindex="{{ '0' if active_tab == 'libraries' else '-1' }}"
+          onclick="switchFormalPortalTab('libraries')">
+    正式库台账与管理 <span class="activity-tab-count num">{{ _tot.libraries }}</span>
+  </button>
+  <button type="button" id="formal-tab-assets" class="activity-tab-btn {{ 'active' if active_tab == 'assets' else '' }}"
+          role="tab" data-formal-tab="assets" aria-controls="formal-pane-assets"
+          aria-selected="{{ 'true' if active_tab == 'assets' else 'false' }}"
+          tabindex="{{ '0' if active_tab == 'assets' else '-1' }}"
+          onclick="switchFormalPortalTab('assets')">
+    工作人员正式资产检索 <span class="activity-tab-count num">{{ _tot.files }}</span>
+  </button>
+  <button type="button" id="formal-tab-external" class="activity-tab-btn {{ 'active' if active_tab == 'external' else '' }}"
+          role="tab" data-formal-tab="external" aria-controls="formal-pane-external"
+          aria-selected="{{ 'true' if active_tab == 'external' else 'false' }}"
+          tabindex="{{ '0' if active_tab == 'external' else '-1' }}"
+          onclick="switchFormalPortalTab('external')">
+    来源治理 <span class="activity-tab-count num">{{ _ext_total }}</span>
+  </button>
+</div>
+
+<!-- TAB 1: 反展平正式库台账与管理 -->
+<section id="formal-pane-libraries" class="formal-tab-pane card" role="tabpanel" aria-labelledby="formal-tab-libraries" {% if active_tab != 'libraries' %}hidden{% endif %}>
+  <div class="card-head">
+    <div>
+      <h2><span class="sec-idx">01</span>{{ overview.nl_version }} 正式库反展平台账</h2>
+      <p class="formal-card-sub">按 Vendor → Library 还原物理展平的 NL 软链；点进任意库可查文件结构、快照演进与跨快照体检</p>
+    </div>
+    <div class="formal-head-controls">
+      <select id="formal-lib-vendor" class="ctrl-sm" aria-label="按供应商筛选正式库" onchange="filterFormalLibsTable()">
+        <option value="">全部供应商</option>
+        {% for v in overview.vendors %}<option value="{{ v }}">{{ v }}</option>{% endfor %}
+      </select>
+      <select id="formal-lib-triage" class="ctrl-sm" aria-label="按状态筛选正式库" onchange="filterFormalLibsTable()">
+        <option value="all">全部状态</option>
+        <option value="attention">需关注（失败 / 待复核 / 未检）</option>
+        <option value="pending">已签核 RAW 待合入</option>
+        <option value="pass">体检已覆盖通过</option>
+      </select>
+      <input type="search" id="formal-lib-filter" class="ctrl-sm" aria-label="搜索正式库名、供应商或 RAW 版本"
+             placeholder="筛选库名或供应商…" autocomplete="off" spellcheck="false" oninput="filterFormalLibsTable()">
+      <button type="button" id="formal-lib-reset" class="btn ghost btn-xs" hidden onclick="resetFormalLibFilters()">重置</button>
+    </div>
+  </div>
+  <div id="formal-libs-status" class="formal-status-strip" aria-live="polite" hidden>
+    <span id="formal-libs-match-text"></span>
+    <button type="button" class="btn ghost btn-xs" onclick="resetFormalLibFilters()">显示全部 {{ _tot.libraries }} 库</button>
+  </div>
+  <div class="table-wrap">
+    <table class="data-table table-dense" id="formal-libs-table">
+      <thead>
+        <tr>
+          <th>正式库 (Vendor / Library)</th>
+          <th>资产与来源 RAW</th>
+          <th>最近合入变化</th>
+          <th>正式体检结论</th>
+          <th>签核 RAW 同步</th>
+          <th class="align-right">操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in overview.libraries %}
+        {% set _chk = row.latest_check %}
+        {% set _pr = row.promotion %}
+        {% set _triage_state = 'unchecked' if not _chk or _chk.is_stale_snapshot else ('fail' if _chk.quality_code == 'FAIL' else ('pass' if _chk.quality_code == 'SCOPE_PASS' else 'warn')) %}
+        {% set _vc_list = row.view_counts.items()|list %}
+        <tr data-vendor="{{ row.vendor }}"
+            data-triage="{{ _triage_state }}"
+            data-promo="{{ _pr.status }}"
+            data-search="{{ (row.vendor ~ ' ' ~ row.library ~ ' ' ~ row.ip_type ~ ' ' ~ (row.raw_versions|join(' ')))|lower }}">
+          <td>
+            <a class="formal-lib-link" href="{{ url_for('formal_library_page', vendor=row.vendor, library=row.library, nl_version=overview.nl_version) }}" translate="no">{{ row.library }}</a>
+            <div class="formal-lib-meta" translate="no">{{ row.vendor }}{% if row.ip_type %} · {{ row.ip_type }}{% endif %} · {{ row.snapshot_count }} 快照</div>
+          </td>
+          <td>
+            <div class="inline-cell-row">
+              <strong class="num">{{ row.file_count }} 份</strong>
+              {% if row.raw_versions %}
+              <span class="formal-ver-cell" title="{{ row.raw_versions|join(', ') }}" translate="no">· {{ row.raw_versions[0] }}{% if row.raw_versions|length > 1 %} +{{ row.raw_versions|length - 1 }}{% endif %}</span>
+              {% endif %}
+            </div>
+            <div class="formal-view-inline" title="{% for vk, vc in _vc_list %}{{ vk }}:{{ vc }}{% if not loop.last %}, {% endif %}{% endfor %}">
+              {% for vk, vc in _vc_list[:4] %}
+                {% if not loop.first %}<span class="formal-view-sep" aria-hidden="true">·</span>{% endif %}
+                <span class="formal-view-tok" translate="no">{{ vk }}<b>{{ vc }}</b></span>
+              {% endfor %}
+              {% if _vc_list|length > 4 %}<span class="formal-view-sep" aria-hidden="true">·</span><span class="formal-view-tok">+{{ _vc_list|length - 4 }}</span>{% endif %}
+            </div>
+          </td>
+          <td class="formal-delta-cell">
+            <div>{{ row.delta_text }}</div>
+            <div class="formal-delta-time js-local-ts" data-utc-iso="{{ row.observed_at }}" data-fmt="short" translate="no">{{ row.observed_at[:16].replace('T', ' ') }}</div>
+          </td>
+          <td>
+            {% if _chk and _chk.is_stale_snapshot %}
+              <a href="{{ url_for('formal_check_view_page', vendor=row.vendor, library=row.library, name=_chk.check_name) }}" class="tag tag-partial">
+                旧快照报告 · 建议重检
+              </a>
+            {% elif _chk %}
+              <a href="{{ url_for('formal_check_view_page', vendor=row.vendor, library=row.library, name=_chk.check_name) }}" class="tag {{ _chk.quality_cls }}">
+                <span class="dot" aria-hidden="true"></span>{{ _chk.quality_text }}
+              </a>
+            {% else %}
+              <span class="state-quiet"><span class="dot-hollow" aria-hidden="true"></span>未体检</span>
+            {% endif %}
+          </td>
+          <td>
+            {% if _pr.status == 'SYNCED' %}
+              <span class="state-ok-quiet"><span class="dot" aria-hidden="true"></span>{{ _pr.status_text }}</span>
+            {% elif _pr.status == 'UNACCEPTED_RAW' %}
+              <span class="state-quiet">{{ _pr.status_text }}</span>
+            {% else %}
+              <span class="tag {{ _pr.status_cls }} tag-sm">{{ _pr.status_text }}</span>
+            {% endif %}
+          </td>
+          <td class="formal-table-actions">
+            <form method="post" action="{{ url_for('check') }}" class="inline-form" data-async-url="{{ url_for('api_job_check') }}">
+              <input type="hidden" name="csrf" value="{{ csrf }}">
+              <input type="hidden" name="kind" value="formal">
+              <input type="hidden" name="vendor" value="{{ row.vendor }}">
+              <input type="hidden" name="library" value="{{ row.library }}">
+              <input type="hidden" name="nl_version" value="{{ overview.nl_version }}">
+              <input type="hidden" name="baseline_snapshot_id" value="auto">
+              <input type="hidden" name="lazy_excel" value="1">
+              <button type="submit" class="btn secondary btn-xs" title="后台异步执行：对比同阶段上一 NL 快照体检">体检</button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+        <tr id="formal-libs-empty-row" hidden>
+          <td colspan="6" class="formal-empty-cell">
+            当前筛选条件下无匹配正式库。<button type="button" class="btn ghost btn-xs" onclick="resetFormalLibFilters()">清除筛选</button>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<!-- TAB 2: 工作人员正式资产检索 -->
+<section id="formal-pane-assets" class="formal-tab-pane card" role="tabpanel" aria-labelledby="formal-tab-assets" {% if active_tab != 'assets' %}hidden{% endif %}>
+  <div class="card-head">
+    <div>
+      <h2><span class="sec-idx">02</span>工作人员正式资产检索（{{ overview.nl_version }}）</h2>
+      <p class="formal-card-sub">按 Macro / Cell / Pin / PVT Corner / View 跨库秒搜正式 NL 绝对路径，一键复制给 EDA 工具或同事</p>
+    </div>
+    <div class="formal-head-controls">
+      <button type="button" class="btn secondary btn-xs" id="formal-copy-all-paths-btn" onclick="copyAllFormalAssetPaths(this)">复制当前列表路径</button>
+      <a class="btn secondary btn-xs" id="formal-download-filelist-link" href="{{ url_for('formal_filelist_download', nl_version=overview.nl_version, q=init_q or none, vendor=init_vendor or none, library=init_library or none, view=init_view or none, corner=init_corner or none, macro=init_macro or none) }}">下载 Filelist</a>
+    </div>
+  </div>
+  <div class="formal-search-grid">
+    <input type="search" id="fa-q" class="ctrl-sm" aria-label="按关键字、Macro、Pin 或文件名搜索正式资产"
+           placeholder="搜 Macro / Pin / 文件名 / 路径…" value="{{ init_q or '' }}" autocomplete="off" spellcheck="false"
+           onkeydown="if(event.key==='Enter'){loadFormalAssets();}">
+    <select id="fa-vendor" class="ctrl-sm" aria-label="按供应商筛选正式资产" onchange="loadFormalAssets()">
+      <option value="">全部供应商</option>
+      {% for v in overview.vendors %}<option value="{{ v }}" {% if init_vendor == v %}selected{% endif %}>{{ v }}</option>{% endfor %}
+    </select>
+    <select id="fa-library" class="ctrl-sm" aria-label="按正式库筛选正式资产" onchange="loadFormalAssets()">
+      <option value="">全部正式库</option>
+      {% for row in overview.libraries %}<option value="{{ row.library }}" {% if init_library == row.library %}selected{% endif %}>{{ row.library }}</option>{% endfor %}
+    </select>
+    <select id="fa-view" class="ctrl-sm" aria-label="按 View 筛选正式资产" onchange="loadFormalAssets()">
+      <option value="">全部 View</option>
+      {% for vk in overview.view_totals.keys() %}<option value="{{ vk }}" {% if init_view == vk %}selected{% endif %}>{{ vk }}</option>{% endfor %}
+    </select>
+    <input type="text" id="fa-corner" class="ctrl-sm" aria-label="按 PVT 或 Corner 筛选正式资产"
+           placeholder="Corner（如 ssg）…" value="{{ init_corner or '' }}" autocomplete="off" spellcheck="false"
+           onkeydown="if(event.key==='Enter'){loadFormalAssets();}">
+    <button type="button" class="btn primary btn-sm" onclick="loadFormalAssets()">检索</button>
+  </div>
+  <div id="formal-assets-status" class="formal-status-strip" aria-live="polite">
+    <span>共匹配 <strong id="fa-count">{{ init_assets.matched_count }}</strong> 份正式文件{% if init_assets.truncated %}（当前展示前 {{ init_assets['items']|length }} 份，完整清单请点「下载 Filelist」）{% endif %}</span>
+    <span class="formal-head-controls">
+      <input type="text" id="fa-macro" class="ctrl-sm" aria-label="精确筛选 Macro 或 Cell 名称"
+             placeholder="精确 Macro / Cell 名…" value="{{ init_macro or '' }}" autocomplete="off" spellcheck="false"
+             onkeydown="if(event.key==='Enter'){loadFormalAssets();}">
+      <button type="button" class="btn ghost btn-xs" onclick="resetFormalAssetsFilters()">重置</button>
+    </span>
+  </div>
+  <div class="table-wrap">
+    <table class="data-table table-dense">
+      <thead>
+        <tr>
+          <th class="w-80">View</th>
+          <th>资产与正式路径</th>
+          <th>PVT / Corner</th>
+          <th>Macro / 尺寸 / Pin</th>
+          <th>来源 RAW</th>
+        </tr>
+      </thead>
+      <tbody id="formal-assets-tbody">
+        {% for a in init_assets['items'] %}
+        <tr data-nl-path="{{ a.full_nl_path }}">
+          <td><span class="chip chip-xs" translate="no">{{ a.view }}</span></td>
+          <td>
+            <div class="inline-cell-row" translate="no">
+              <strong class="mono text-xs">{{ a.filename }}</strong>
+              <span class="muted text-xs">·</span>
+              <a class="formal-lib-link formal-lib-meta" href="{{ url_for('formal_library_page', vendor=a.vendor, library=a.library, nl_version=overview.nl_version) }}">{{ a.vendor }}/{{ a.library }}</a>
+            </div>
+            <div class="copy-path-row">
+              <span class="copy-path-code" title="{{ a.full_nl_path }}" translate="no">{{ a.full_nl_path }}</span>
+              {{ copy_btn(a.full_nl_path, '复制 ' ~ a.filename ~ ' 正式路径') }}
+            </div>
+          </td>
+          <td class="formal-corner-cell" translate="no">{{ a.corner or '—' }}</td>
+          <td class="formal-spec-cell">
+            {% if a.macros %}
+              <div class="formal-spec-macro" title="{{ a.macros|join(', ') }}" translate="no">{{ a.macros[:3]|join(', ') }}{% if a.macro_count > 3 %} 等{{ a.macro_count }}个{% endif %}</div>
+              {% if a.macro_sizes %}<div class="formal-spec-sub">{{ a.macro_sizes[:2]|join('; ') }}</div>{% elif a.pin_count %}<div class="formal-spec-sub">{{ a.pin_count }} pins</div>{% endif %}
+            {% else %}
+              <span class="muted">—</span>
+            {% endif %}
+          </td>
+          <td class="formal-ver-cell" translate="no">{{ a.raw_version }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="5" class="formal-empty-cell">暂无匹配的正式文件。</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<!-- TAB 3: 来源治理 -->
+<section id="formal-pane-external" class="formal-tab-pane formal-stack" role="tabpanel" aria-labelledby="formal-tab-external" {% if active_tab != 'external' %}hidden{% endif %}>
+  <section class="card" aria-labelledby="formal-issues-title">
+    <div class="card-head">
+      <div>
+        <h2 id="formal-issues-title"><span class="sec-idx">03A</span>来源待办</h2>
+        <p class="formal-card-sub">{{ overview.issue_groups|length }} 组 · {{ _tot.unresolved }} 条文件或目录记录。打开一组查看证据和处理方法。</p>
+      </div>
+    </div>
+    {% if issue_group and issue_detail %}
+    <div class="card-body">
+      <a href="{{ url_for('formal_portal_page', nl_version=overview.nl_version, tab='external', issue_reason=issue_filters.reason or none, issue_scope=issue_filters.scope or none, group_page=issue_pages.current, _anchor='formal-issues-title') }}">返回来源待办</a>
+      <h3>{{ issue_group.reason_label }} · {{ issue_detail.total }} 条</h3>
+      <p class="mono text-xs" translate="no">{% for source in issue_group.sources %}{{ source.vendor }}/{{ source.library }}{% if source.version %} · {{ source.version }}{% endif %}{% if not loop.last %}<br>{% endif %}{% else %}待确认范围{% endfor %}</p>
+      <p>{{ issue_group.action }}</p>
+      {% if issue_detail.shared_detail %}<p class="mono text-xs formal-ext-path">{{ issue_detail.shared_detail }}</p>{% endif %}
+      <div class="table-wrap">
+        <table class="data-table table-dense">
+          <thead><tr><th scope="col">正式路径</th><th scope="col">链接目标</th><th scope="col">解析路径</th>{% if not issue_detail.shared_detail %}<th scope="col">核对证据</th>{% endif %}</tr></thead>
+          <tbody>
+            {% for item in issue_detail['items'] %}
+            <tr>
+              <td class="mono text-xs" translate="no">{{ item.path }}</td>
+              <td class="formal-ext-path" translate="no">{{ item.target or '—' }}</td>
+              <td class="formal-ext-path" translate="no">{{ item.resolved or '—' }}</td>
+              {% if not issue_detail.shared_detail %}<td class="formal-ext-path">{{ item.detail or '旧观察记录，重新同步可补充证据。' }}</td>{% endif %}
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% if issue_detail.page_count > 1 %}
+      <nav class="toolbar-group mt-xs" aria-label="证据分页">
+        {% if issue_detail.page > 1 %}<a class="btn ghost btn-xs" href="{{ url_for('formal_portal_page', nl_version=overview.nl_version, tab='external', issue=issue_group.id, issue_page=issue_detail.page-1, issue_reason=issue_filters.reason or none, issue_scope=issue_filters.scope or none, group_page=issue_pages.current, _anchor='formal-issues-title') }}">上一页</a>{% endif %}
+        <span class="num">第 {{ issue_detail.page }} / {{ issue_detail.page_count }} 页</span>
+        {% if issue_detail.page < issue_detail.page_count %}<a class="btn ghost btn-xs" href="{{ url_for('formal_portal_page', nl_version=overview.nl_version, tab='external', issue=issue_group.id, issue_page=issue_detail.page+1, issue_reason=issue_filters.reason or none, issue_scope=issue_filters.scope or none, group_page=issue_pages.current, _anchor='formal-issues-title') }}">下一页</a>{% endif %}
+      </nav>
+      {% endif %}
+    </div>
+    {% elif overview.issue_groups %}
+    <form class="card-body toolbar-group" action="{{ url_for('formal_portal_page', _anchor='formal-issues-title') }}" method="get">
+      <input type="hidden" name="tab" value="external">
+      <input type="hidden" name="nl_version" value="{{ overview.nl_version }}">
+      <label>原因 <select name="issue_reason" class="ctrl-sm">
+        <option value="">全部原因</option>
+        {% for code, label in issue_filters.reasons.items() %}<option value="{{ code }}" {% if code == issue_filters.reason %}selected{% endif %}>{{ label }}</option>{% endfor %}
+      </select></label>
+      <label>供应商 / 库 <select name="issue_scope" class="ctrl-sm">
+        <option value="">全部库</option>
+        <option value="unassigned" {% if issue_filters.scope == 'unassigned' %}selected{% endif %}>待确认范围</option>
+        {% for name in issue_filters.libraries %}<option value="{{ name }}" {% if name == issue_filters.scope %}selected{% endif %}>{{ name }}</option>{% endfor %}
+      </select></label>
+      <button class="btn secondary btn-sm" type="submit">筛选</button>
+    </form>
+    <div class="table-wrap">
+      <table class="data-table table-dense">
+        <thead><tr><th scope="col">原因</th><th scope="col">供应商 / 库</th><th scope="col">RAW 版本</th><th scope="col">记录数</th><th scope="col">处理</th></tr></thead>
+        <tbody>
+          {% for group in issue_groups %}
+          <tr>
+            <th scope="row">{{ group.reason_label }}</th>
+            <td>{% for source in group.sources %}<div class="mono text-xs" translate="no">{{ source.vendor }}/{{ source.library }}</div>{% else %}待确认范围{% endfor %}</td>
+            <td>{% for source in group.sources %}<div class="mono text-xs" translate="no">{{ source.version or '—' }}</div>{% else %}—{% endfor %}</td>
+            <td class="num">{{ group.count }}</td>
+            <td><a href="{{ url_for('formal_portal_page', nl_version=overview.nl_version, tab='external', issue=group.id, issue_reason=issue_filters.reason or none, issue_scope=issue_filters.scope or none, group_page=issue_pages.current, _anchor='formal-issues-title') }}">查看证据<span class="sr-only"> · {{ group.reason_label }} · {{ group.library or '待确认范围' }}</span></a></td>
+          </tr>
+          {% else %}<tr><td colspan="5" class="formal-empty-cell">当前筛选范围没有待办。</td></tr>{% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if issue_pages.total > 1 %}
+    <nav class="card-body toolbar-group" aria-label="待办分页">
+      {% if issue_pages.current > 1 %}<a class="btn ghost btn-xs" href="{{ url_for('formal_portal_page', nl_version=overview.nl_version, tab='external', issue_reason=issue_filters.reason or none, issue_scope=issue_filters.scope or none, group_page=issue_pages.current-1, _anchor='formal-issues-title') }}">上一页</a>{% endif %}
+      <span class="num">第 {{ issue_pages.current }} / {{ issue_pages.total }} 页</span>
+      {% if issue_pages.current < issue_pages.total %}<a class="btn ghost btn-xs" href="{{ url_for('formal_portal_page', nl_version=overview.nl_version, tab='external', issue_reason=issue_filters.reason or none, issue_scope=issue_filters.scope or none, group_page=issue_pages.current+1, _anchor='formal-issues-title') }}">下一页</a>{% endif %}
+    </nav>
+    {% endif %}
+    {% else %}
+    <p class="card-body muted">本阶段暂无来源待办。</p>
+    {% endif %}
+  </section>
+  {% if overview.excluded_paths %}
+  <details class="card panel">
+    <summary>按配置排除 · {{ _tot.excluded }} 项</summary>
+    <ul class="card-body">
+      {% for item in overview.excluded_paths %}<li class="mono" translate="no">{{ item.path }}</li>{% endfor %}
+    </ul>
+  </details>
+  {% endif %}
+
+  <div class="card">
+    <div class="card-head">
+      <div>
+        <h2><span class="sec-idx">03B</span>指向外部库（非本 RAW 源）的正式软链接（{{ overview.external_links|length }} 项）</h2>
+        <p class="formal-card-sub">这些软链接有效且指向其他团队/工艺库目录（不属于本工作区管理的 RAW 地址），已独立建账备查</p>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table class="data-table table-dense">
+        <thead><tr><th class="w-120">链接类型</th><th>NL 相对路径</th><th>目标路径 (resolved)</th><th class="w-80 align-right">复制</th></tr></thead>
+        <tbody>
+          {% for x in overview.external_links %}
+          {% set _full_ext = (_st.formal_root.rstrip('/') ~ '/' ~ x.path.lstrip('/')) if (_st and _st.formal_root) else x.path %}
+          <tr>
+            <td><span class="chip chip-xs">{{ '目录软链' if 'DIRECTORY' in (x.kind or '') else '外部文件软链' }}</span></td>
+            <td class="mono text-xs" translate="no"><strong>{{ x.path }}</strong></td>
+            <td class="formal-ext-path" title="{{ x.resolved or x.target or '' }}" translate="no">{{ x.resolved or x.target or '—' }}</td>
+            <td class="formal-table-actions">{{ copy_btn(_full_ext, '复制外部软链 ' ~ x.path ~ ' 路径') }}</td>
+          </tr>
+          {% else %}
+          <tr><td colspan="4" class="formal-empty-cell">本阶段没有指向外部非本 RAW 目录的软链接。</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  {% if overview.standalone_files %}
+  <div class="card">
+    <div class="card-head">
+      <div>
+        <h2><span class="sec-idx">03C</span>NL 独立实体文件（非软链 · {{ overview.standalone_files|length }} 项）</h2>
+        <p class="formal-card-sub">以下条目为直接存放在 NL 目录中的实体文件，未指向任何 RAW 源</p>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table class="data-table table-dense">
+        <thead><tr><th class="w-120">类型</th><th>NL 相对路径</th><th>磁盘路径</th><th class="w-80 align-right">复制</th></tr></thead>
+        <tbody>
+          {% for x in overview.standalone_files %}
+          {% set _full_sf = (_st.formal_root.rstrip('/') ~ '/' ~ x.path.lstrip('/')) if (_st and _st.formal_root) else x.path %}
+          <tr>
+            <td><span class="chip chip-xs">独立文件</span></td>
+            <td class="mono text-xs" translate="no">{{ x.path }}</td>
+            <td class="formal-ext-path" translate="no">{{ x.resolved or _full_sf }}</td>
+            <td class="formal-table-actions">{{ copy_btn(_full_sf, '复制独立文件 ' ~ x.path ~ ' 路径') }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+  {% endif %}
+</section>
+
+<script>
+var _formalTabIds = ['libraries', 'assets', 'external'];
+var _formalFetchCtrl = null;
+var _COPY_ICON_SVG = '<svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+
+function _syncFormalUrl(patch) {
+  try {
+    var u = new URL(window.location.href);
+    Object.keys(patch).forEach(function(k) {
+      if (patch[k]) u.searchParams.set(k, patch[k]);
+      else u.searchParams.delete(k);
+    });
+    window.history.replaceState(null, '', u.pathname + (u.search || ''));
+  } catch (e) {}
+}
+
+function switchFormalPortalTab(tab) {
+  if (_formalTabIds.indexOf(tab) === -1) tab = 'libraries';
+  document.querySelectorAll('[data-formal-tab]').forEach(function(btn) {
+    var active = btn.getAttribute('data-formal-tab') === tab;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    btn.setAttribute('tabindex', active ? '0' : '-1');
+  });
+  _formalTabIds.forEach(function(id) {
+    var el = document.getElementById('formal-pane-' + id);
+    if (el) el.hidden = (id !== tab);
+  });
+  document.querySelectorAll('[data-stage-pill]').forEach(function(a) {
+    try {
+      var u = new URL(a.href, window.location.origin);
+      u.searchParams.set('tab', tab);
+      a.href = u.pathname + u.search;
+    } catch (e) {}
+  });
+  _syncFormalUrl({ tab: tab });
+}
+
+function handleFormalTabKeydown(ev) {
+  var idx = _formalTabIds.indexOf(document.activeElement && document.activeElement.getAttribute('data-formal-tab'));
+  if (idx === -1) return;
+  var next = idx;
+  if (ev.key === 'ArrowRight') next = (idx + 1) % _formalTabIds.length;
+  else if (ev.key === 'ArrowLeft') next = (idx - 1 + _formalTabIds.length) % _formalTabIds.length;
+  else if (ev.key === 'Home') next = 0;
+  else if (ev.key === 'End') next = _formalTabIds.length - 1;
+  else return;
+  ev.preventDefault();
+  var targetTab = _formalTabIds[next];
+  switchFormalPortalTab(targetTab);
+  var btn = document.getElementById('formal-tab-' + targetTab);
+  if (btn) btn.focus();
+}
+
+function applyFormalKpiTriage(mode) {
+  document.querySelectorAll('[data-kpi-triage]').forEach(function(b) {
+    b.classList.toggle('is-triage-active', b.getAttribute('data-kpi-triage') === mode && mode !== 'all');
+  });
+  if (mode === 'external') {
+    switchFormalPortalTab('external');
+    return;
+  }
+  switchFormalPortalTab('libraries');
+  var sel = document.getElementById('formal-lib-triage');
+  if (sel) sel.value = mode;
+  filterFormalLibsTable();
+}
+
+function filterFormalLibsTable() {
+  var q = (document.getElementById('formal-lib-filter').value || '').trim().toLowerCase();
+  var vf = (document.getElementById('formal-lib-vendor').value || '').trim();
+  var tf = (document.getElementById('formal-lib-triage').value || 'all').trim();
+  var rows = Array.prototype.slice.call(document.querySelectorAll('#formal-libs-table tbody tr[data-search]'));
+  var shown = 0;
+  rows.forEach(function(tr) {
+    var hay = tr.getAttribute('data-search') || '';
+    var rv = tr.getAttribute('data-vendor') || '';
+    var trState = tr.getAttribute('data-triage') || '';
+    var prState = tr.getAttribute('data-promo') || '';
+    var okQ = !q || hay.indexOf(q) !== -1;
+    var okV = !vf || rv === vf;
+    var okT = (tf === 'all')
+      || (tf === 'attention' && (trState === 'fail' || trState === 'warn' || trState === 'unchecked'))
+      || (tf === 'pending' && prState === 'PENDING_PROMOTION')
+      || (tf === 'pass' && trState === 'pass');
+    var vis = okQ && okV && okT;
+    tr.style.display = vis ? '' : 'none';
+    if (vis) shown++;
+  });
+  var filtered = Boolean(q || vf || tf !== 'all');
+  var emptyRow = document.getElementById('formal-libs-empty-row');
+  if (emptyRow) emptyRow.hidden = (shown > 0);
+  var statusStrip = document.getElementById('formal-libs-status');
+  var matchText = document.getElementById('formal-libs-match-text');
+  var resetBtn = document.getElementById('formal-lib-reset');
+  if (resetBtn) resetBtn.hidden = !filtered;
+  if (statusStrip) statusStrip.hidden = !filtered;
+  if (matchText) matchText.textContent = '已筛选显示 ' + shown + ' / 共 ' + rows.length + ' 个正式库';
+}
+
+function resetFormalLibFilters() {
+  document.getElementById('formal-lib-filter').value = '';
+  document.getElementById('formal-lib-vendor').value = '';
+  document.getElementById('formal-lib-triage').value = 'all';
+  document.querySelectorAll('[data-kpi-triage]').forEach(function(b) { b.classList.remove('is-triage-active'); });
+  filterFormalLibsTable();
+}
+
+function copyAllFormalAssetPaths(btn) {
+  var paths = [];
+  document.querySelectorAll('#formal-assets-tbody tr[data-nl-path]').forEach(function(tr) {
+    var p = tr.getAttribute('data-nl-path');
+    if (p) paths.push(p);
+  });
+  if (!paths.length) return;
+  window.aiLibCopy(paths.join('\n'), btn, '已复制 ' + paths.length + ' 条正式 NL 路径');
+}
+
+function escHtml(s) {
+  return String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+function resetFormalAssetsFilters() {
+  ['fa-q', 'fa-vendor', 'fa-library', 'fa-view', 'fa-corner', 'fa-macro'].forEach(function(id) {
+    var el = document.getElementById(id);
+    if (el) el.value = '';
+  });
+  loadFormalAssets();
+}
+
+function toggleFormalTrustStat(cb) {
+  var val = Boolean(cb && cb.checked);
+  var tok = (document.querySelector('meta[name="csrf-token"]') || {}).content || '';
+  fetch({{ url_for('api_formal_settings')|tojson }}, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': tok },
+    body: JSON.stringify({ trust_raw_stat_for_formal: val })
+  })
+    .then(function(r) { return r.json(); })
+    .then(function(d) {
+      if (d && d.ok) {
+        if (window.aiLibCopy) {
+          var t = document.getElementById('copy-toast');
+          if (t) {
+            t.textContent = d.trust_raw_stat_for_formal
+              ? '已开启只读 RAW 快模式（Formal 体检按已归档 stat 沿用 sha256）'
+              : '已恢复严格模式（Formal 体检逐文件计算 sha256）';
+            t.hidden = false;
+            setTimeout(function() { t.hidden = true; }, 2200);
+          }
+        }
+      } else if (cb) {
+        cb.checked = !val;
+      }
+    })
+    .catch(function() { if (cb) cb.checked = !val; });
+}
+
+function loadFormalAssets() {
+  var nlVer = {{ overview.nl_version|tojson }};
+  var params = new URLSearchParams();
+  if (nlVer) params.set('nl_version', nlVer);
+  var q = document.getElementById('fa-q').value.trim();
+  var v = document.getElementById('fa-vendor').value.trim();
+  var lib = document.getElementById('fa-library').value.trim();
+  var vw = document.getElementById('fa-view').value.trim();
+  var c = document.getElementById('fa-corner').value.trim();
+  var m = document.getElementById('fa-macro').value.trim();
+  if (q) params.set('q', q);
+  if (v) params.set('vendor', v);
+  if (lib) params.set('library', lib);
+  if (vw) params.set('view', vw);
+  if (c) params.set('corner', c);
+  if (m) params.set('macro', m);
+  _syncFormalUrl({ tab: 'assets', q: q, vendor: v, library: lib, view: vw, corner: c, macro: m });
+
+  var dl = document.getElementById('formal-download-filelist-link');
+  if (dl) dl.href = {{ url_for('formal_filelist_download')|tojson }} + '?' + params.toString();
+
+  var tbody = document.getElementById('formal-assets-tbody');
+  var statusEl = document.getElementById('formal-assets-status');
+  var countEl = document.getElementById('fa-count');
+  if (statusEl) statusEl.setAttribute('aria-busy', 'true');
+  tbody.innerHTML = '<tr><td colspan="5" class="formal-empty-cell">正在检索正式库资产…</td></tr>';
+
+  if (_formalFetchCtrl) { try { _formalFetchCtrl.abort(); } catch (e) {} }
+  _formalFetchCtrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+  var opts = _formalFetchCtrl ? { signal: _formalFetchCtrl.signal } : {};
+
+  fetch({{ url_for('api_formal_assets')|tojson }} + '?' + params.toString(), opts)
+    .then(function(r) { return r.json(); })
+    .then(function(data) {
+      if (statusEl) statusEl.removeAttribute('aria-busy');
+      if (countEl) countEl.textContent = data.matched_count || 0;
+      var items = data.items || [];
+      if (!items.length) {
+        tbody.innerHTML = '<tr><td colspan="5" class="formal-empty-cell">未找到符合条件的正式 NL 文件。<button type="button" class="btn ghost btn-xs" onclick="resetFormalAssetsFilters()">清除筛选</button></td></tr>';
+        return;
+      }
+      tbody.innerHTML = items.map(function(a) {
+        var libUrl = {{ url_for('formal_library_page')|tojson }} + '?vendor=' + encodeURIComponent(a.vendor) + '&library=' + encodeURIComponent(a.library) + '&nl_version=' + encodeURIComponent(data.nl_version || '');
+        var specHtml = '<span class="muted">—</span>';
+        if (a.macros && a.macros.length) {
+          var more = (a.macro_count > 3) ? (' 等' + a.macro_count + '个') : '';
+          var sub = (a.macro_sizes && a.macro_sizes.length) ? ('<div class="formal-spec-sub">' + escHtml(a.macro_sizes.slice(0,2).join('; ')) + '</div>') : (a.pin_count ? ('<div class="formal-spec-sub">' + a.pin_count + ' pins</div>') : '');
+          specHtml = '<div class="formal-spec-macro" title="' + escHtml(a.macros.join(', ')) + '">' + escHtml(a.macros.slice(0,3).join(', ') + more) + '</div>' + sub;
+        }
+        return '<tr data-nl-path="' + escHtml(a.full_nl_path) + '">'
+          + '<td><span class="chip chip-xs">' + escHtml(a.view) + '</span></td>'
+          + '<td><div class="inline-cell-row"><strong class="mono text-xs">' + escHtml(a.filename) + '</strong><span class="muted text-xs">·</span><a class="formal-lib-link formal-lib-meta" href="' + libUrl + '">' + escHtml(a.vendor + '/' + a.library) + '</a></div>'
+          + '<div class="copy-path-row"><span class="copy-path-code" title="' + escHtml(a.full_nl_path) + '">' + escHtml(a.full_nl_path) + '</span><button type="button" class="copy-icon-btn" aria-label="复制 ' + escHtml(a.filename) + ' 正式路径" title="复制正式路径" data-copy-text="' + escHtml(a.full_nl_path) + '" onclick="window.aiLibCopy(this.getAttribute(\'data-copy-text\'), this, \'已复制正式 NL 路径\')">' + _COPY_ICON_SVG + '</button></div></td>'
+          + '<td class="formal-corner-cell">' + escHtml(a.corner || '—') + '</td>'
+          + '<td class="formal-spec-cell">' + specHtml + '</td>'
+          + '<td class="formal-ver-cell">' + escHtml(a.raw_version) + '</td>'
+          + '</tr>';
+      }).join('');
+    })
+    .catch(function(err) {
+      if (err && err.name === 'AbortError') return;
+      if (statusEl) statusEl.removeAttribute('aria-busy');
+      tbody.innerHTML = '<tr><td colspan="5" class="formal-empty-cell">检索失败，请刷新重试。</td></tr>';
+    });
+}
+</script>
+{% endif %}
+{% endblock %}

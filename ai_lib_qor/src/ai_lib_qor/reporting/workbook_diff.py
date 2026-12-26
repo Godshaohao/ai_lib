@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 import re
 
+from ai_lib_qor.checks.path_plugins import diff_type_label
+
 from .excel_style import PLUGIN_DIFF_TYPE_ZH
 
 MAX_PIN_DIFF_ROWS_PER_CHECK = 500
@@ -51,7 +53,15 @@ def extract_corner_hint(rel_path: str) -> str:
         name = name[:-3]
     stem = Path(name).stem
     m = _CORNER_HINT_RE.search(stem)
-    return m.group(1) if m else '未识别'
+    if m:
+        return m.group(1)
+    from ai_lib_qor.checks.plugins.pvt_inventory import parse_pvt_from_path
+    parsed = parse_pvt_from_path(rel_path, view='LIBERTY')
+    parts = [
+        p for p in (parsed['process'], parsed['voltage'], parsed['temperature'], parsed['rc'])
+        if p and p != '未识别'
+    ]
+    return '_'.join(parts) if parts else '未识别'
 
 
 def evidence_label(ref, facts_evidence):
@@ -82,7 +92,7 @@ def evidence_list_label(refs, facts_evidence):
 
 
 def format_lef_change(ch, facts_evidence):
-    """Format one LEF_MACRO_DIFF change dict into clean human-readable fields."""
+    """Format one structured LEF macro/pin change dict into clean human-readable fields."""
     attr = ch.get('attribute', '')
     obj_type = ch.get('object_type', '')
     obj_name = _norm_obj_name(ch.get('object_name', ''))
@@ -137,18 +147,86 @@ def format_lef_change(ch, facts_evidence):
     }
 
 
+def _pin_finding_bucket(diff_type: str) -> str:
+    dt = str(diff_type or '').upper()
+    if dt == 'MISSING_CELL':
+        return 'Cell缺失'
+    if dt == 'MISSING_PIN':
+        return 'Pin缺失'
+    if dt == 'EXTRA_PIN':
+        return 'Pin多余'
+    if dt == 'DIRECTION_MISMATCH':
+        return '方向冲突'
+    if dt == 'MISSING_PG_PIN':
+        return '缺PG Pin'
+    if dt == 'EXTRA_PG_PIN':
+        return '多PG Pin'
+    return PLUGIN_DIFF_TYPE_ZH.get(dt, dt or '不一致')
+
+
 def analyze_pin_match_check(check, facts):
-    """Extract structured per-pin mismatch records and concise summary for one failing LEF_LIBERTY_PIN_MATCH check."""
+    """Extract structured per-pin mismatch records and concise summary for one cross-view pin match check.
+
+    Consumes canonical `check['findings']` first (preserving `<> <-> []` bus normalization,
+    `direction: internal` skipping, and PG pin rules); falls back to raw facts only for
+    legacy pre-`findings[]` CheckResult JSONs.
+    """
     refs = check.get('facts_refs') or []
     scope = check.get('scope_file_keys') or []
+    lef_path = scope[0] if len(scope) >= 1 else ''
+    lib_path = scope[1] if len(scope) >= 2 else ''
+
+    # Preferred path: consume canonical findings[] emitted by Layer 3 plugin
+    findings = check.get('findings')
+    if isinstance(findings, list) and findings and lef_path and lib_path:
+        items = []
+        counts = Counter()
+        sample_pins = []
+        for f in findings:
+            if not isinstance(f, dict):
+                continue
+            dt = str(f.get('diff_type') or '').upper()
+            bucket = _pin_finding_bucket(dt)
+            obj_type = str(f.get('object_type') or 'PIN').upper()
+            raw_obj = str(f.get('object_name') or '')
+            obj_name = raw_obj.replace('.', ' / ', 1) if ('.' in raw_obj and ' / ' not in raw_obj) else raw_obj
+            old_v = _text(f.get('old_value'))
+            new_v = _text(f.get('new_value'))
+            detail = str(f.get('detail') or '')
+            counts[bucket] += 1
+            if len(sample_pins) < 8:
+                pin_short = raw_obj.rsplit('.', 1)[-1] if '.' in raw_obj else raw_obj
+                if dt in ('MISSING_PIN', 'MISSING_PG_PIN'):
+                    sample_pins.append(f'-{pin_short}')
+                elif dt in ('EXTRA_PIN', 'EXTRA_PG_PIN'):
+                    sample_pins.append(f'+{pin_short}')
+                elif dt == 'DIRECTION_MISMATCH':
+                    sample_pins.append(f'{pin_short}({old_v}→{new_v})')
+                else:
+                    sample_pins.append(pin_short)
+            items.append((lef_path, obj_type, obj_name, bucket, old_v, new_v, detail))
+        if items:
+            return {
+                'lef_path': lef_path,
+                'lib_path': lib_path,
+                'refs': refs,
+                'items': items,
+                'counts': counts,
+                'sample_pins': sample_pins,
+            }
+
+    # Legacy fallback for historical pre-findings[] CheckResult JSONs (shares Layer 3 normalization)
     if len(refs) != 2:
         return None
     lef_fact = facts.get(refs[0]) or facts.get(Path(refs[0]).name)
     lib_fact = facts.get(refs[1]) or facts.get(Path(refs[1]).name)
     if not lef_fact or not lib_fact or lef_fact.get('view') != 'LEF' or lib_fact.get('view') != 'LIBERTY':
         return None
-    lef_path = scope[0] if len(scope) >= 1 else (lef_fact.get('source') or {}).get('relative_path', '')
-    lib_path = scope[1] if len(scope) >= 2 else (lib_fact.get('source') or {}).get('relative_path', '')
+    lef_path = lef_path or (lef_fact.get('source') or {}).get('relative_path', '')
+    lib_path = lib_path or (lib_fact.get('source') or {}).get('relative_path', '')
+
+    from ai_lib_qor.checks.plugins.lef_liberty_pin_match import _norm_pin_direction, _normalize_pin_map
+
     macros = {m['name']: m for m in lef_fact.get('objects', {}).get('macros', [])}
     cells = {c['name']: c for c in lib_fact.get('objects', {}).get('cells', [])}
     items = []
@@ -159,15 +237,18 @@ def analyze_pin_match_check(check, facts):
             counts['Cell缺失'] += 1
             items.append((lef_path, 'CELL', name, 'Cell缺失', 'LEF存在', 'Liberty缺失', 'Liberty 中未找到同名 Cell'))
             continue
-        lp = {
-            p['name']: (p.get('direction') or '').upper()
+        raw_lp = {
+            p['name']: _norm_pin_direction(p.get('direction'))
             for p in macros[name].get('pins', [])
             if str(p.get('use') or '').upper() not in ('POWER', 'GROUND')
         }
-        bp = {
-            p['name']: (p.get('direction') or '').upper()
+        raw_bp = {
+            p['name']: _norm_pin_direction(p.get('direction'))
             for p in cells[name].get('pins', [])
+            if _norm_pin_direction(p.get('direction')) != 'INTERNAL'
         }
+        lp, _ = _normalize_pin_map(raw_lp)
+        bp, _ = _normalize_pin_map(raw_bp)
         for pin in sorted(set(lp) - set(bp), key=_nat_key):
             counts['Pin缺失'] += 1
             if len(sample_pins) < 8:
@@ -225,6 +306,10 @@ def build_deduped_pin_diff_rows(fail_checks, facts, facts_evidence):
             parts.append(f"多Pin {c['Pin多余']}")
         if c['方向冲突']:
             parts.append(f"方向冲突 {c['方向冲突']}")
+        if c['缺PG Pin']:
+            parts.append(f"缺PG {c['缺PG Pin']}")
+        if c['多PG Pin']:
+            parts.append(f"多PG {c['多PG Pin']}")
         total_cnt = len(ana['items'])
         badge = f"{' / '.join(parts)} →" if parts else f'{total_cnt} 项差异 →'
         if total_cnt > 12:
@@ -311,7 +396,9 @@ def unpack_partial_diff(item, facts_evidence):
     rows = []
     overflow = 0
     is_verilog = view == 'VERILOG'
-    obj_kind = 'MODULE' if is_verilog else ('SUBCKT' if view in ('CDL', 'SPICE') else 'OBJECT')
+    is_liberty = view == 'LIBERTY'
+    src_lbl = '跨版本Liberty接口对比' if is_liberty else '网表部分对比'
+    obj_kind = 'CELL' if is_liberty else ('MODULE' if is_verilog else ('SUBCKT' if view in ('CDL', 'SPICE') else 'OBJECT'))
 
     def push(row):
         nonlocal overflow
@@ -321,13 +408,25 @@ def unpack_partial_diff(item, facts_evidence):
             overflow += 1
 
     for name in sorted(diffs.get('added') or [], key=_nat_key):
-        push(['网表部分对比', view, path, obj_kind, name, '新增 Module' if is_verilog else '新增对象', '不存在', '存在', '轻量接口观察（PARTIAL）', ev_label])
+        lbl = '新增 Cell' if is_liberty else ('新增 Module' if is_verilog else '新增对象')
+        push([src_lbl, view, path, obj_kind, name, lbl, '不存在', '存在', '接口结构观察（PARTIAL）' if is_liberty else '轻量接口观察（PARTIAL）', ev_label])
     for name in sorted(diffs.get('removed') or [], key=_nat_key):
-        push(['网表部分对比', view, path, obj_kind, name, '移除 Module' if is_verilog else '移除对象', '存在', '不存在', '轻量接口观察（PARTIAL）', ev_label])
+        lbl = '移除 Cell' if is_liberty else ('移除 Module' if is_verilog else '移除对象')
+        push([src_lbl, view, path, obj_kind, name, lbl, '存在', '不存在', '接口结构观察（PARTIAL）' if is_liberty else '轻量接口观察（PARTIAL）', ev_label])
 
     changed = diffs.get('changed') or {}
     for name, detail in sorted(changed.items(), key=lambda kv: _nat_key(kv[0])):
-        if is_verilog and isinstance(detail, dict) and isinstance(detail.get('ports'), dict):
+        if is_liberty and isinstance(detail, dict) and isinstance(detail.get('pins'), dict):
+            pins = detail['pins']
+            for p in sorted(pins.get('added') or [], key=_nat_key):
+                push([src_lbl, view, path, 'PIN', f'{name} / {p}', '新增信号 Pin', '不存在', '存在', 'Liberty 接口变化（未解析时序表）', ev_label])
+            for p in sorted(pins.get('removed') or [], key=_nat_key):
+                push([src_lbl, view, path, 'PIN', f'{name} / {p}', '移除信号 Pin', '存在', '不存在', 'Liberty 接口变化（未解析时序表）', ev_label])
+            for p, pair in sorted((pins.get('direction_changed') or {}).items(), key=lambda kv: _nat_key(kv[0])):
+                old_v = pair.get('old') if isinstance(pair, dict) else ''
+                new_v = pair.get('new') if isinstance(pair, dict) else ''
+                push([src_lbl, view, path, 'PIN', f'{name} / {p}', 'Pin 方向变化', _text(old_v), _text(new_v), 'Liberty 接口变化（未解析时序表）', ev_label])
+        elif is_verilog and isinstance(detail, dict) and isinstance(detail.get('ports'), dict):
             ports = detail['ports']
             for p in sorted(ports.get('added') or [], key=_nat_key):
                 push(['网表部分对比', view, path, 'PORT', f'{name} / {p}', '新增端口', '不存在', '存在', '轻量接口观察（PARTIAL）', ev_label])
@@ -368,11 +467,14 @@ def unpack_partial_diff(item, facts_evidence):
     return rows
 
 
-def unpack_plugin_findings(checks, facts_evidence):
+def unpack_plugin_findings(checks, facts_evidence, *, exclude_object_ids=None):
     """Automatically unpack structured `findings[]` emitted by any custom or built-in check plugin."""
+    skip_ids = set(exclude_object_ids or ())
     rows = []
     per_check_badges = {}
     for q in checks:
+        if id(q) in skip_ids:
+            continue
         findings = q.get('findings')
         if not isinstance(findings, list) or not findings:
             continue
@@ -387,7 +489,7 @@ def unpack_plugin_findings(checks, facts_evidence):
             count += 1
             if count <= MAX_PLUGIN_FINDINGS_PER_CHECK:
                 raw_dt = str(item.get('diff_type') or '').strip()
-                dt_label = PLUGIN_DIFF_TYPE_ZH.get(raw_dt, raw_dt or '异常项')
+                dt_label = diff_type_label(raw_dt, fallback=raw_dt or '异常项', rule_id=check_id)
                 rows.append([
                     f'插件:{check_id}',
                     item.get('view') or check_id,

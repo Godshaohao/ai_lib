@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{ title }}</title>
+<style>{{ load_shared_css('tokens.css', 'report_panels.css', 'offline_shell.css') }}</style>
+</head>
+<body>
+<div class="wrap">
+{{ body_html|safe }}
+{% if extra_panels %}
+  {% for panel_html in extra_panels %}
+  {{ panel_html|safe }}
+  {% endfor %}
+{% endif %}
+</div>
+{% if script_html %}
+<script>{{ script_html|safe }}</script>
+{% endif %}
+</body>
+</html>

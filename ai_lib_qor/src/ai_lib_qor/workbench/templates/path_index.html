@@ -42,7 +42,7 @@
       {% endfor %}
     </div>
   </div>
-  <span class="muted text-xs">物理文件索引共享，有效版本归属按所选业务 IP 展示</span>
+  <span class="muted text-xs">物理文件索引共享，合成有效版本归属按所选业务 IP 展示</span>
 </nav>
 {% endif %}
 
@@ -59,8 +59,8 @@
       <div class="toolbar-group">
         <span class="context-strip-label">对照基准</span>
         {% if index.revisions %}
-        <label for="idx-rev-select" class="context-field-label">有效版本</label>
-        <select id="idx-rev-select" name="revision" class="ctrl-sm ctrl-bold" aria-label="目标有效版本">
+        <label for="idx-rev-select" class="context-field-label">合成有效版本</label>
+        <select id="idx-rev-select" name="revision" class="ctrl-sm ctrl-bold" aria-label="目标合成有效版本">
           {% for r in index.revisions|reverse %}
           <option value="{{ r }}" {% if r==revision %}selected{% endif %}>{{ r }}</option>
           {% endfor %}
@@ -73,7 +73,7 @@
         </select>
         {% endif %}
       </div>
-      <span class="muted num text-xs">匹配 {{ total }} 个文件路径 · 切换条件自动生效</span>
+      <span class="muted num text-xs">匹配 {{ total }} 个文件路径</span>
     </div>
     <!-- 行筛选条：高频采用状态分段 + 交付下拉 + 搜索 + 重置 -->
     {% set fc = facet_counts or {'views': {}, 'adoption': {'all': total, 'adopted': 0, 'unadopted': 0}, 'nl_rel': {}} %}
@@ -88,7 +88,7 @@
     <input type="hidden" name="adoption" value="{{ adoption }}">
     {% if use_view_chips %}<input type="hidden" name="view" value="{{ view }}">{% endif %}
     {% if use_nl_chips %}<input type="hidden" name="nl_rel" value="{{ nl_rel }}">{% endif %}
-    <div class="toolbar">
+    <div class="toolbar toolbar-compact">
       <div class="toolbar-group">
         <div class="seg" role="group" aria-label="按有效版纳入状态筛选">
           <a class="{{ 'active' if not adoption else '' }}" href="{{ url_for('index_page',vendor=vendor,library=library,ip=business_ip,revision=revision,nl_version=nl_version,view=view,delivery=delivery,adoption='',nl_rel=nl_rel,q=q) }}">全部 <span class="seg-cnt num">{{ fc_adopt.all }}</span></a>
@@ -156,7 +156,7 @@
           <th scope="col">相对路径</th>
           <th scope="col" class="w-170">RAW 交付</th>
           <th scope="col" class="w-150">Formal (<span translate="no">{{ nl_version or '无' }}</span>)</th>
-          <th scope="col" class="w-130"><span translate="no">{{ revision or '有效版本' }}</span> 纳入状态</th>
+          <th scope="col" class="w-130"><span translate="no">{{ revision or '合成有效版本' }}</span> 纳入状态</th>
           <th scope="col" class="w-70 align-right">时间线</th>
         </tr>
       </thead>
@@ -165,8 +165,12 @@
         <tr>
           <td class="mono text-xs muted nowrap" translate="no">{{ row.view }}</td>
           <td>
+            {% set _pp = row.path.rsplit('/', 1) %}
             <div class="path-cell">
-              <strong class="mono path-main" title="{{ row.path }}" translate="no">{{ row.path }}</strong>
+              <div class="path-stack" title="{{ row.path }}" translate="no">
+                <span class="path-file">{{ _pp[-1] }}</span>
+                {% if _pp|length > 1 %}<span class="path-dir">{{ _pp[0] }}/</span>{% endif %}
+              </div>
               <button type="button" class="copy-icon-btn" aria-label="复制路径 {{ row.path }}" title="复制路径" onclick="copyPath(this,'{{ row.path }}')">
                 <svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
               </button>
@@ -246,15 +250,15 @@
                 </div>
               </div>
               <div class="tl-col">
-                <h4><span>有效版本收录记录</span><span class="muted num">{{ row.effective|length }}</span></h4>
+                <h4><span>合成有效版本收录记录</span><span class="muted num">{{ row.effective|length }}</span></h4>
                 <div class="tl-scroll">
                   {% for x in row.effective %}
                   <div class="tl-item">
                     <div><span class="chip chip-accent" translate="no">{{ x.revision }}</span> <span class="mono ml-xs" translate="no">{{ x.version }}</span></div>
                     <div class="mono muted tl-path" translate="no">{{ x.path }}</div>
                   </div>
-                  {% else %}<p class="muted text-xs">尚未纳入有效版本</p>{% endfor %}
-                  {% if row.view in ['LEF','LIBERTY','VERILOG','CDL','SPICE'] and row.raw %}
+                  {% else %}<p class="muted text-xs">尚未纳入合成有效版本</p>{% endfor %}
+                  {% if row.view in parseable_views and row.raw %}
                   <form class="mt-sm" method="post" action="{{ url_for('facts') }}">
                     <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="vendor" value="{{ vendor }}"><input type="hidden" name="library" value="{{ library }}"><input type="hidden" name="view" value="{{ row.view }}"><input type="hidden" name="path" value="{{ row.path }}"><input type="hidden" name="version" value="{{ row.raw[-1].version }}">
                     <button type="submit" class="secondary btn-xs" title="立即解析最新交付 {{ row.raw[-1].version }} 的 Macro / Cell / Pin 结构明细">立即解析最新文件</button>
@@ -288,14 +292,14 @@
 {% if index.revisions and rows %}
 <details class="card panel">
   <summary>
-    <span>高级维护：手工批量调整有效版本成员</span>
+    <span>高级维护：手工批量调整合成有效版本成员</span>
     <span class="toolbar-group">
       <span class="chip">批量调整</span>
       <svg class="ico chevron muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
     </span>
   </summary>
   <form class="card-body panel-divider" method="post" action="{{ url_for('effective_preview') }}">
-    <p class="muted text-sm mb-md" style="margin-top:0">以最新有效版本 <strong class="mono" translate="no">{{ index.revisions[-1] }}</strong>{% if business_ip %}（轨道 <span translate="no">{{ business_ip }}</span>）{% endif %} 为父版本生成新版本；历史版本只读不可改写，常规更新建议通过自动同步推进。</p>
+    <p class="muted text-sm mb-md" style="margin-top:0">以最新合成有效版本 <strong class="mono" translate="no">{{ index.revisions[-1] }}</strong>{% if business_ip %}（轨道 <span translate="no">{{ business_ip }}</span>）{% endif %} 为父版本生成新版本；历史版本只读不可改写，常规更新建议通过自动同步推进。</p>
     <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="vendor" value="{{ vendor }}"><input type="hidden" name="library" value="{{ library }}">{% if business_ip %}<input type="hidden" name="ip" value="{{ business_ip }}">{% endif %}<input type="hidden" name="action" value="batch">
     {% for row in rows %}
     {% set row_number=loop.index0 %}

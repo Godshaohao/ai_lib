@@ -4,14 +4,15 @@ import json
 import os
 import re
 import time
+import uuid
 from datetime import date
 from pathlib import Path, PurePosixPath
 
-from ai_lib_qor.sources.layout import library_folder,archive_files
+from ai_lib_qor.sources.layout import library_folder,archive_files,storage_dir
 from ai_lib_qor.sources.minimal_delivery import order_deliveries
 from ai_lib_qor.sources.timestamps import instant,utc_text
-from ai_lib_qor.versions.store import locked, read_json_readonly, validate, write_atomic
-from .minimal_effective import _deliveries,_history
+from ai_lib_qor.versions.store import locked, read_json_readonly, validate, write_atomic, write_bytes_atomic
+from ._archive_readers import _deliveries, _history
 
 
 def _relative(value):
@@ -35,21 +36,33 @@ def _ordered(records,times):
 
 
 def build_index(work,vendor,library):
+    from .file_identity import analyze_delivery_identities, format_logical_key
+    from .path_config import effective_path_normalization
     folder=library_folder(work,vendor,library);deliveries=_deliveries(folder,vendor,library)
     ordered=_ordered(list(deliveries.values()),_configured_times(work,vendor,library))
     if not ordered:raise ValueError('没有来源交付')
+    norm_policy = effective_path_normalization(work, vendor, library)
     index={'vendor':vendor,'library':library,'deliveries':[],'nl_snapshots':[],'revisions':[],'views':{}}
     def node(view,path):return index['views'].setdefault(view,{}).setdefault(path,{'raw':[],'nl':[],'effective':[]})
     known={}
     for d in ordered:
-        root=_root(d['root']);index['deliveries'].append({'version':d['version'],'version_date':d['version_date'],'root':root})
+        root=_root(d['root'])
+        id_info = analyze_delivery_identities(d.get('views') or {}, policy=norm_policy)
+        d_entry = {'version':d['version'],'version_date':d['version_date'],'root':root}
+        if id_info['detected_strip_prefix']:
+            d_entry['strip_prefix'] = id_info['detected_strip_prefix']
+        index['deliveries'].append(d_entry)
         for view,paths in d['views'].items():
             if not isinstance(view,str) or not isinstance(paths,list):raise ValueError('交付 View 无效')
             for rel in paths:
                 _relative(rel);key=(view,d['version'],rel)
                 if key in known:raise ValueError('同一来源文件重复')
                 absolute=os.path.join(root,rel);known[key]=absolute
-                node(view,rel)['raw'].append({'version':d['version'],'path':absolute})
+                entry = node(view,rel)
+                entry['raw'].append({'version':d['version'],'path':absolute})
+                canon = id_info['by_rel'].get((view, rel), rel)
+                entry['canonical_path'] = canon
+                entry['logical_key'] = format_logical_key(view, canon)
     snapshots=[]
     for p in archive_files(folder,'formal','formal_*.json'):
         if p.is_symlink():raise ValueError('正式快照不能为软链接')
@@ -98,7 +111,7 @@ def build_index(work,vendor,library):
 
 
 def without_formal_snapshot_ids(index):
-    """Project the rebuilt index into the old storage shape for read-only verification."""
+    """Project the rebuilt index into the pre-snapshot_id shape for read-only verification."""
     def without_id(row):
         return {key: value for key, value in row.items() if key != 'snapshot_id'}
     return {
@@ -107,6 +120,29 @@ def without_formal_snapshot_ids(index):
         'views': {
             view: {path: {**row, 'nl': [without_id(link) for link in row['nl']]}
                    for path, row in group.items()}
+            for view, group in index['views'].items()
+        },
+    }
+
+
+def without_optional_index_fields(index):
+    """Project the rebuilt index into the legacy minimal storage shape (stripping optional snapshot_id & logical identity fields)."""
+    def without_id(row):
+        return {key: value for key, value in row.items() if key != 'snapshot_id'}
+    def legacy_delivery(row):
+        return {key: value for key, value in row.items() if key != 'strip_prefix'}
+    def legacy_node(row):
+        return {
+            'raw': row['raw'],
+            'nl': [without_id(link) for link in row['nl']],
+            'effective': row['effective'],
+        }
+    return {
+        **index,
+        'deliveries': [legacy_delivery(row) for row in index['deliveries']],
+        'nl_snapshots': [without_id(row) for row in index['nl_snapshots']],
+        'views': {
+            view: {path: legacy_node(row) for path, row in group.items()}
             for view, group in index['views'].items()
         },
     }
@@ -128,6 +164,40 @@ def _archive_candidates(folder,library):
 _RACY_WINDOW_NS = 50_000_000  # 50ms racy-git guard for coarse-grained filesystem clocks
 
 
+FILE_INDEX_MANIFEST_SCHEMA = 'file_index_manifest.v2'
+_READABLE_MANIFEST_SCHEMAS = ('file_index_manifest.v1', FILE_INDEX_MANIFEST_SCHEMA)
+
+
+def _identity_semantics_digest() -> str:
+    from .file_identity import identity_semantics_sha256
+    return identity_semantics_sha256()
+
+
+def _effective_scope_digest(work, vendor, library) -> str:
+    from .path_config import effective_exclude_patterns, effective_scope_policy
+    try:
+        payload = {
+            'scope': effective_scope_policy(work, vendor, library),
+            'exclude_patterns': effective_exclude_patterns(work, vendor, library),
+        }
+    except (OSError, ValueError, TypeError):
+        payload = {}
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    ).hexdigest()
+
+
+def _path_normalization_digest(work, vendor, library) -> str:
+    from .path_config import effective_path_normalization
+    try:
+        cfg = effective_path_normalization(work, vendor, library)
+    except (OSError, ValueError, TypeError):
+        cfg = {}
+    return hashlib.sha256(
+        json.dumps(cfg or {}, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+    ).hexdigest()
+
+
 def _archive_stat_summary(work, vendor, library, index_path):
     """Single unified stat summary (size, mtime_ns, ctime_ns, ino) serving both fast overview and tamper-aware reads."""
     folder = library_folder(work, vendor, library)
@@ -145,6 +215,9 @@ def _archive_stat_summary(work, vendor, library, index_path):
         'entries': entries,
         'index': [idx_st.st_size, idx_st.st_mtime_ns, idx_st.st_ctime_ns, idx_st.st_ino],
         'registration_times_sha256': times_hash,
+        'path_normalization_sha256': _path_normalization_digest(work, vendor, library),
+        'identity_semantics_sha256': _identity_semantics_digest(),
+        'effective_scope_sha256': _effective_scope_digest(work, vendor, library),
     }
 
 
@@ -164,8 +237,14 @@ def _manifest_stat_entries(manifest: dict):
 
 
 def _fast_stat_matches(saved_stat: dict, cur_stat: dict) -> bool:
-    """Compare (rel, size, mtime_ns) + index (size, mtime_ns) + registration_times_sha256 (works for both 3-tuple and 5-tuple manifests)."""
+    """Compare (rel, size, mtime_ns) + index (size, mtime_ns) + registration_times + path_normalization + identity_semantics."""
     if saved_stat.get('registration_times_sha256') != cur_stat.get('registration_times_sha256'):
+        return False
+    if 'path_normalization_sha256' in saved_stat and saved_stat.get('path_normalization_sha256') != cur_stat.get('path_normalization_sha256'):
+        return False
+    if saved_stat.get('identity_semantics_sha256') != cur_stat.get('identity_semantics_sha256'):
+        return False
+    if 'effective_scope_sha256' in saved_stat and saved_stat.get('effective_scope_sha256') != cur_stat.get('effective_scope_sha256'):
         return False
     s_idx = saved_stat.get('index') or []
     c_idx = cur_stat.get('index') or []
@@ -207,7 +286,13 @@ def archive_fingerprint(work, vendor, library, *, prev_manifest=None):
         files[rel] = _sha256_file(entry)
     times = _configured_times(work, vendor, library)
     times_hash = hashlib.sha256(json.dumps(times, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode('utf-8')).hexdigest()
-    return {'files': files, 'registration_times_sha256': times_hash}
+    return {
+        'files': files,
+        'registration_times_sha256': times_hash,
+        'path_normalization_sha256': _path_normalization_digest(work, vendor, library),
+        'identity_semantics_sha256': _identity_semantics_digest(),
+        'effective_scope_sha256': _effective_scope_digest(work, vendor, library),
+    }
 
 
 def _manifest_path(folder):
@@ -223,7 +308,8 @@ def _ignored_unadopted_digest(work, vendor, library):
     return items, hashlib.sha256(json.dumps(items, ensure_ascii=False, separators=(',', ':')).encode('utf-8')).hexdigest()
 
 
-def _unadopted_count_from_index(index_obj, ignored_set):
+def _unadopted_count_from_index(index_obj, ignored_set, *, scope_mode: str = 'auto', exclude_patterns=None):
+    from .file_identity import is_technical_entry, matches_exclude_patterns
     if not index_obj or not index_obj.get('revisions') or not index_obj.get('deliveries'):
         return 0
     latest_rev = index_obj['revisions'][-1]
@@ -235,32 +321,52 @@ def _unadopted_count_from_index(index_obj, ignored_set):
             if not in_deliv:
                 continue
             in_eff = any(e.get('revision') == latest_rev for e in row.get('effective') or [])
-            if not in_eff and (view, rel) not in ignored_set:
-                cnt += 1
+            if in_eff or (view, rel) in ignored_set:
+                continue
+            if matches_exclude_patterns(rel, row.get('canonical_path'), exclude_patterns):
+                continue
+            if scope_mode == 'technical_only' and not is_technical_entry(view, rel):
+                continue
+            cnt += 1
     return cnt
 
 
 def _write_manifest(work, vendor, library, index_path, *, index_obj=None, prev_manifest=None):
+    from .path_config import effective_exclude_patterns, effective_scope_policy
     folder = library_folder(work, vendor, library)
     mpath = _manifest_path(folder)
     if mpath.is_symlink():
         raise ValueError('索引清单不能为软链接')
     ignored_tokens, ignored_sha = _ignored_unadopted_digest(work, vendor, library)
     ignored_set = {tuple(tok.split(':', 1)) for tok in ignored_tokens}
+    try:
+        scope_mode = effective_scope_policy(work, vendor, library)
+        excl_pats = effective_exclude_patterns(work, vendor, library)
+    except (OSError, ValueError, TypeError):
+        scope_mode = 'auto'
+        excl_pats = []
     if index_obj is None:
         index_obj = json.loads(index_path.read_text(encoding='utf-8'))
     unified_stat = _archive_stat_summary(work, vendor, library, index_path)
+    id_sem_sha = _identity_semantics_digest()
     manifest = {
-        'schema': 'file_index_manifest.v1',
+        'schema': FILE_INDEX_MANIFEST_SCHEMA,
         'vendor': vendor,
         'library': library,
         'refreshed_at': utc_text(),
         'written_at_ns': time.time_ns(),
+        'identity_semantics_sha256': id_sem_sha,
+        'effective_scope_sha256': _effective_scope_digest(work, vendor, library),
         'archive': archive_fingerprint(work, vendor, library, prev_manifest=prev_manifest),
         'fast_stat': unified_stat,
         'file_index_sha256': _sha256_file(index_path),
         'formal_snapshot_ids': True,
-        'unadopted_new_files_count': _unadopted_count_from_index(index_obj, ignored_set),
+        'unadopted_new_files_count': _unadopted_count_from_index(
+            index_obj,
+            ignored_set,
+            scope_mode=scope_mode,
+            exclude_patterns=excl_pats,
+        ),
         'ignored_unadopted_sha256': ignored_sha,
     }
     write_atomic(mpath, manifest)
@@ -274,7 +380,7 @@ def read_manifest(work, vendor, library):
         return None
     try:
         data = read_json_readonly(mpath)
-        if isinstance(data, dict) and data.get('schema') == 'file_index_manifest.v1' and (data.get('vendor'), data.get('library')) == (vendor, library):
+        if isinstance(data, dict) and data.get('schema') in _READABLE_MANIFEST_SCHEMAS and (data.get('vendor'), data.get('library')) == (vendor, library):
             return data
     except (OSError, ValueError, TypeError):
         return None
@@ -287,7 +393,12 @@ def index_manifest_matches(work, vendor, library, *, fast=False, strict_hash=Fal
     if path.is_symlink() or not path.is_file():
         return False, None
     manifest = read_manifest(work, vendor, library)
-    if not manifest or not manifest.get('formal_snapshot_ids'):
+    if (
+        not manifest
+        or manifest.get('schema') != FILE_INDEX_MANIFEST_SCHEMA
+        or not manifest.get('formal_snapshot_ids')
+        or manifest.get('identity_semantics_sha256') != _identity_semantics_digest()
+    ):
         return False, manifest
     try:
         saved_stat = _manifest_stat_entries(manifest)
@@ -330,27 +441,46 @@ def refresh_index_locked(work, vendor, library, *, force_verify=False):
         if matched:
             return {'state': 'UNCHANGED', 'path': str(path), 'refreshed_at': manifest.get('refreshed_at'), 'skipped_rebuild': True}
     new = build_index(work, vendor, library)
+    recovered_from = None
+    old = None
     if path.exists():
-        old = json.loads(path.read_text(encoding='utf-8'))
+        try:
+            old = json.loads(path.read_text(encoding='utf-8'))
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            if not force_verify:
+                raise
+            recovered_from = storage_dir(folder, 'log') / f'file_index_corrupt_{uuid.uuid4().hex}.json'
+            write_bytes_atomic(recovered_from, path.read_bytes(), immutable=True)
+    if path.exists() and recovered_from is None:
         if not isinstance(old, dict) or set(old) != {'vendor', 'library', 'deliveries', 'nl_snapshots', 'revisions', 'views'} or (old['vendor'], old['library']) != (vendor, library):
             raise ValueError('已有索引属于其他格式，拒绝覆盖')
         if old == new:
             manifest = _write_manifest(work, vendor, library, path, index_obj=new, prev_manifest=prev_manifest)
             return {'state': 'UNCHANGED', 'path': str(path), 'refreshed_at': manifest['refreshed_at'], 'skipped_rebuild': False}
-        def contains(before, after, *, formal=False):
+        def contains(before, after, *, formal=False, deliveries=False):
             candidates = iter(after)
             for expected in before:
+                exp_cmp = (
+                    {k: v for k, v in expected.items() if k != 'strip_prefix'}
+                    if (deliveries and isinstance(expected, dict))
+                    else expected
+                )
                 for actual in candidates:
-                    if formal and 'snapshot_id' not in expected:
-                        actual = {key: value for key, value in actual.items() if key != 'snapshot_id'}
-                    if expected == actual:
+                    act_cmp = actual
+                    if formal and 'snapshot_id' not in expected and isinstance(act_cmp, dict):
+                        act_cmp = {key: value for key, value in act_cmp.items() if key != 'snapshot_id'}
+                    if deliveries and isinstance(act_cmp, dict):
+                        act_cmp = {key: value for key, value in act_cmp.items() if key != 'strip_prefix'}
+                    if exp_cmp == act_cmp:
                         break
                 else:
                     return False
             return True
         try:
-            preserved = all(contains(old[key], new[key], formal=key == 'nl_snapshots')
-                            for key in ('deliveries', 'nl_snapshots', 'revisions'))
+            preserved = all(
+                contains(old[key], new[key], formal=(key == 'nl_snapshots'), deliveries=(key == 'deliveries'))
+                for key in ('deliveries', 'nl_snapshots', 'revisions')
+            )
             for view, files in old['views'].items():
                 for relative, row in files.items():
                     target = new['views'].get(view, {}).get(relative)
@@ -363,7 +493,10 @@ def refresh_index_locked(work, vendor, library, *, force_verify=False):
             raise ValueError('已发布索引的历史记录或顺序发生变更，拒绝覆盖')
     write_atomic(path, new)
     manifest = _write_manifest(work, vendor, library, path, index_obj=new, prev_manifest=prev_manifest)
-    return {'state': 'UPDATED', 'path': str(path), 'refreshed_at': manifest['refreshed_at'], 'skipped_rebuild': False}
+    result = {'state': 'UPDATED', 'path': str(path), 'refreshed_at': manifest['refreshed_at'], 'skipped_rebuild': False}
+    if recovered_from is not None:
+        result['recovered_from'] = str(recovered_from)
+    return result
 
 
 def refresh_index(work,vendor,library,*,force_verify=False):
@@ -372,6 +505,41 @@ def refresh_index(work,vendor,library,*,force_verify=False):
     with locked(folder):return refresh_index_locked(work,vendor,library,force_verify=force_verify)
 
 
-def query_path(work,vendor,library,view,path,*,revision=None,version=None):
-    from .path_query import PathDataQuery
-    return PathDataQuery(work).file(vendor,library,view,path,revision=revision,version=version)
+def read_verified_index_locked(work, vendor, library, *, verify='manifest', cur_stat=None):
+    """Read and verify `file_index.json` assuming the caller ALREADY holds `locked(folder)`."""
+    folder = library_folder(work, vendor, library)
+    path = folder / 'file_index.json'
+    if path.is_symlink() or not path.is_file():
+        raise ValueError('文件索引不存在')
+    if verify == 'fast':
+        matched, _ = index_manifest_matches(work, vendor, library, fast=True, _cur_stat=cur_stat)
+        if matched:
+            return read_json_readonly(path)
+    if verify in ('manifest', 'fast'):
+        matched, _ = index_manifest_matches(work, vendor, library, fast=False, strict_hash=False, _cur_stat=cur_stat)
+        if matched:
+            return read_json_readonly(path)
+    elif verify == 'strict':
+        matched, _ = index_manifest_matches(work, vendor, library, fast=False, strict_hash=True)
+        if matched:
+            return read_json_readonly(path)
+    saved = read_json_readonly(path)
+    try:
+        current = build_index(work, vendor, library)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ValueError('文件索引过期或来源无效: ' + str(exc)) from exc
+    if (
+        saved != current
+        and without_optional_index_fields(saved) != without_optional_index_fields(current)
+        and without_formal_snapshot_ids(saved) != without_formal_snapshot_ids(current)
+    ):
+        raise ValueError('文件索引过期，请先刷新索引')
+    return saved
+
+
+def query_path(work, vendor, library, view, path, *, revision=None, version=None):
+    from ai_lib_qor.versions.runtime import get_hook
+    hook = get_hook('query.file')
+    if hook is None:
+        raise RuntimeError('未注册 query.file 钩子')
+    return hook(work, vendor, library, view, path, revision=revision, version=version)

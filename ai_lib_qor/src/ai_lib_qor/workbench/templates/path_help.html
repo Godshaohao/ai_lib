@@ -34,7 +34,7 @@
   <div class="card-head">
     <div>
       <h2 id="help-workflows-title">1. 核心流程框图</h2>
-      <p>工作台严格隔离“外部观察 → 不可变归档 → 有效版本 → 质量检查 → 版本签核”五个阶段，打开页面仅读本地已保存数据。</p>
+      <p>工作台严格隔离“外部观察 → 不可变归档 → 合成有效版本 → 质量检查 → 版本签核”五个阶段，打开页面仅读本地已保存数据。</p>
     </div>
   </div>
   <div class="card-body help-diagrams-stack">
@@ -48,7 +48,7 @@
       <div class="help-svg-wrap">
         <svg class="help-flow-svg" viewBox="0 0 1080 260" role="img" aria-labelledby="svg-flow1-title svg-flow1-desc">
           <title id="svg-flow1-title">AI LIB 三层可信数据链与检查签核主流程</title>
-          <desc id="svg-flow1-desc">展示外部 RAW 与 Formal (NL) 目录经来源归档、业务 IP 分组、有效版本、文件索引与跨库检索索引、质量检查，最终由人工确认签核的完整数据流与只读边界。</desc>
+          <desc id="svg-flow1-desc">展示外部 RAW 与 Formal (NL) 目录经来源归档、业务 IP 分组、合成有效版本、文件索引与跨库检索索引、质量检查，最终由人工确认签核的完整数据流与只读边界。</desc>
           <defs>
             <marker id="arrow-ink" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
               <path d="M 0 1.5 L 8.5 5 L 0 8.5 z" fill="#64748b"/>
@@ -207,27 +207,30 @@
 {% set glossary_items = [
   {'term': 'RAW', 'full': '原始交付根目录', 'cat': 'source', 'cat_label': '来源与分组', 'desc': '供应商送达的原始只读文件目录（按 Vendor / Library / Delivery 组织）。', 'note': 'RAW 扫描观察 ≠ 可信交付，需经来源归档与校验；工作台永不修改 RAW 目录。'},
   {'term': 'Formal (NL)', 'full': '正式软链接目录（如 NL1 / NL2.5）', 'cat': 'source', 'cat_label': '来源与分组', 'desc': '项目正式工作流使用的软链接聚合目录，可混放多个库，扫描时按真实链接目标拆分归档。', 'note': 'Formal (NL) 软链观察 ≠ 可信版本快照，需对照其指向的 RAW 交付才能建立有效版。'},
-  {'term': '三步同步链', 'full': '外部来源 → 有效版本 → 文件索引', 'cat': 'layer', 'cat_label': '数据层级', 'desc': '先扫描归档外部 RAW / Formal (NL) 来源，再按交付顺序增量演进有效版本，最后更新文件索引与跨库检索索引。', 'note': '单向推进，Web / Excel / Agent 均只消费已保存数据，打开页面绝不反向扫描 RAW。'},
-  {'term': '交付包 (Delivery)', 'full': '供应商单次交付记录', 'cat': 'source', 'cat_label': '来源与分组', 'desc': '扫描归档记录的单次交付目录清单（deliveries/delivery_*.json），可能是全量包或零散补丁包。', 'note': '单次补丁交付缺失某文件 ≠ 该文件已删除，有效版本会自动继承之前交付的未变文件。'},
-  {'term': '有效版本 (rev_XXXX)', 'full': '可信合并后的完整文件快照', 'cat': 'layer', 'cat_label': '数据层级', 'desc': '按交付先后合并出的完整可用文件清单（全集 + 相对父版差异）。', 'note': '已发布的有效版本不可变；手工调整或「恢复历史版本」都会追加发布新版本编号。'},
+  {'term': '三步同步链', 'full': '外部来源 → 合成有效版本 → 文件索引', 'cat': 'layer', 'cat_label': '数据层级', 'desc': '先扫描归档外部 RAW / Formal (NL) 来源，再按交付顺序增量演进合成有效版本，最后更新文件索引与跨库检索索引。', 'note': '单向推进，Web / Excel / Agent 均只消费已保存数据，打开页面绝不反向扫描 RAW。'},
+  {'term': '交付包 (Delivery)', 'full': '供应商单次交付记录', 'cat': 'source', 'cat_label': '来源与分组', 'desc': '扫描归档记录的单次交付目录清单（deliveries/delivery_*.json），可能是全量包或零散补丁包。', 'note': '单次补丁交付缺失某文件 ≠ 该文件已删除，合成有效版本会自动继承之前交付的未变文件。'},
+  {'term': '合成有效版本 (rev_XXXX)', 'full': '可信合并后的完整文件快照', 'cat': 'layer', 'cat_label': '数据层级', 'desc': '按交付先后合并出的完整可用文件清单（全集 + 相对父版差异）。', 'note': '已发布的合成有效版本不可变；手工调整或「恢复历史版本」都会追加发布新版本编号。'},
   {'term': '版本签核', 'full': '人工确认的生产基线指针', 'cat': 'layer', 'cat_label': '数据层级', 'desc': '经工程师复核并填写原因后确认的生产签核版本（acceptance.json）。', 'note': '质量检查「范围通过」≠ 自动签核；自动同步推进最新有效版不会覆盖已签核版本。'},
-  {'term': '业务 IP / 多轨', 'full': '同一物理库内的独立业务 IP 轨道', 'cat': 'source', 'cat_label': '来源与分组', 'desc': '当同一物理库目录包含多个子 IP（如 DDR5_PHY、PCIE5_PHY）时，各业务 IP 拥有独立有效版本线与签核状态。', 'note': '单 IP 库直接以整库为唯一轨道；切换顶部轨道胶囊可隔离查看各业务 IP 的文件与报告。'},
+  {'term': '业务 IP / 多轨', 'full': '同一物理库内的独立业务 IP 轨道', 'cat': 'source', 'cat_label': '来源与分组', 'desc': '当同一物理库目录包含多个子 IP（如 DDR5_PHY、PCIE5_PHY）时，各业务 IP 拥有独立合成有效版本线与签核状态。', 'note': '单 IP 库直接以整库为唯一轨道；切换顶部轨道胶囊可隔离查看各业务 IP 的文件与报告。'},
   {'term': '轨道独占 (EXCLUSIVE)', 'full': '明确归属单一业务 IP 的文件', 'cat': 'source', 'cat_label': '来源与分组', 'desc': '文件级分组中路径/名称明确命中唯一业务 IP 的交付文件，仅纳入该轨道有效版。', 'note': '避免串轨：例如 pcie5_phy.lib 不会因交付目录名含 ddr5 而误入 DDR5_PHY 轨道。'},
   {'term': '多 IP 共用 (SHARED)', 'full': '混装交付默认共用文件', 'cat': 'source', 'cat_label': '来源与分组', 'desc': '混装交付中无法归入单一 IP 的通用技术文件或文档，默认进入该交付涉及的多条轨道。', 'note': '可在「交付顺序与分组 → 文件归属」抽屉查看明细，必要时手工调整归属。'},
   {'term': '显式多轨 (MULTI_TRACK)', 'full': '指定服务多条轨道的文件', 'cat': 'source', 'cat_label': '来源与分组', 'desc': '经显式规则或人工确认同时服务于指定多条业务 IP 轨道的文件。', 'note': '各轨分别跟踪该文件的纳入与检查状态，汇总于交付覆盖视图。'},
-  {'term': '显式忽略 (IGNORED)', 'full': '不纳入有效版本的辅助文件', 'cat': 'source', 'cat_label': '来源与分组', 'desc': '明确标记不纳入有效版本的文件（如临时说明或无关辅助文件），仍保留在交付覆盖统计中。', 'note': '不会从 RAW 删除，随时可在文件索引或分组配置中恢复纳入。'},
+  {'term': '显式忽略 (IGNORED)', 'full': '不纳入合成有效版本的辅助文件', 'cat': 'source', 'cat_label': '来源与分组', 'desc': '明确标记不纳入合成有效版本的文件（如临时说明或无关辅助文件），仍保留在交付覆盖统计中。', 'note': '不会从 RAW 删除，随时可在文件索引或分组配置中恢复纳入。'},
   {'term': 'View', 'full': 'EDA 文件视图类别', 'cat': 'check', 'cat_label': '检查与视图', 'desc': '按 EDA 用途识别的文件分类：LEF（物理抽象）、Liberty（.lib 时序）、.db、GDS、Verilog、CDL、SPICE、DOC 等。', 'note': '不同 View 对应不同解析器与检查规则；可在工作区设置或单库策略中配置忽略解析的大网表 View。'},
-  {'term': '文件索引 (FileIndex)', 'full': '跨交付与跨版本文件查询索引', 'cat': 'layer', 'cat_label': '数据层级', 'desc': '以 (View, 相对路径) 为主键汇总某库全部 RAW 交付、Formal (NL) 快照与有效版本收录记录。', 'note': '属于可重建派生索引，仅在来源或有效版本变更时增量更新。'},
+  {'term': '文件索引 (FileIndex)', 'full': '跨交付与跨版本文件查询索引', 'cat': 'layer', 'cat_label': '数据层级', 'desc': '以 (View, 相对路径) 为主键汇总某库全部 RAW 交付、Formal (NL) 快照与合成有效版本收录记录。', 'note': '属于可重建派生索引，仅在来源或合成有效版本变更时增量更新。'},
   {'term': '质量检查报告', 'full': '单次检查不可变权威 JSON 证据', 'cat': 'check', 'cat_label': '检查与视图', 'desc': '存放在 log/check_*.json 的检查结论、文件解析覆盖率与对象级差异。', 'note': '属不可变权威留痕，切勿整目录删除 log/。'},
   {'term': '文件解析缓存', 'full': '按内容去重的结构解析缓存池', 'cat': 'storage', 'cat_label': '存储与架构', 'desc': '从 LEF/Liberty 等提取的 Macro/Cell/Pin/尺寸解析明细，按 SHA-256 + 解析器版本去重存放在 facts/fact_ca_*.json.gz。', 'note': '同一文件在不同交付间字节未变时直接复用缓存，避免重复解析与磁盘膨胀。'},
-  {'term': '检查规则三大分类', 'full': '文件清单检查 / 内容解析检查 / 跨版本对比', 'cat': 'check', 'cat_label': '检查与视图', 'desc': '文件清单检查核验 .lib/.db 命名对应与 Corner 齐全性；内容解析检查核验单版内部接口一致性（LEF/Liberty 信号 Pin 匹配）；跨版本对比（LEF_MACRO_DIFF 等）在规则结论与 Excel 概览中汇总展示 Macro 尺寸与 Pin 变化。', 'note': 'LEF_MACRO_DIFF 的正常对比会生成汇总行与结构化变化表；Verilog/CDL/SPICE 轻量对比严格标为 PARTIAL，不冒充全量通过。'},
-  {'term': 'LEF ↔ Liberty 谨慎配对', 'full': '1 LEF ↔ 多 .lib 与目录上下文消歧', 'cat': 'check', 'cat_label': '检查与视图', 'desc': '真实交付通常为 1 份物理 LEF 对应数十个 PVT Corner 的 .lib；系统会结合模块/金属层栈目录上下文精准配对，并按 Macro 粒度自动分离互补 LEF（如 cm.lef 与 txrx.lef）。', 'note': '若同目录存在更匹配但解析失败的 LEF，系统会触发跨目录误配拦截（宁可判无法判定也不跨目录盲配）；同目录同名多变体可通过单库「检查策略」配置排除规则或 check_all_variants。'},
+  {'term': '检查规则三大分类', 'full': '文件清单检查 / 内容解析检查 / 跨版本对比', 'cat': 'check', 'cat_label': '检查与视图', 'desc': '文件清单检查包含「.lib 与 .db 双向配对核验」「Liberty Corner 完备性验收」；内容解析检查包含「LEF / Liberty 信号 Pin 一致性」；跨版本对比包含「LEF Macro 跨版本对比」「Liberty 跨版本接口对比」「PVT / RC Corner 跨版本增删对比」「Verilog 模块端口对比」「CDL / SPICE 子电路对比」。', 'note': '全部 8 项规则在策略配置、检查结论、时间线总表与 Excel 中统一名称与分类；Verilog/CDL/SPICE 轻量对比严格标为 PARTIAL，不冒充全量通过。'},
+  {'term': 'LEF ↔ Liberty 谨慎配对', 'full': '1 LEF ↔ 多 .lib、目录上下文消歧与差异分级', 'cat': 'check', 'cat_label': '检查与视图', 'desc': '真实交付通常为 1 份物理 LEF 对应数十个 PVT Corner 的 .lib；系统结合模块/金属层栈目录上下文精准配对，按 Macro 粒度分离互补 LEF，并自动按规范跳过 Liberty internal 内部节点。', 'note': 'LEF 缺 Pin（MISSING_PIN）或方向冲突（DIRECTION_MISMATCH）严格判失败；仅 Liberty 多出非 internal Pin（EXTRA_PIN）判「无法判定」待人工复核；同目录解析失败的 LEF 会触发跨目录误配拦截。'},
   {'term': '质量结论等级', 'full': '范围通过 / 部分覆盖 / 无法判定 / 质检失败 / 尚未检查', 'cat': 'check', 'cat_label': '检查与视图', 'desc': '「范围通过」表示当前已解析范围内全部规则通过；「部分覆盖 / 无法判定」表示存在未解析、跳过或证据不足项；「质检失败」表示存在失败规则；「尚未检查」表示该有效版尚未执行检查。', 'note': '严格避免把「未解析」误报为全量通过。'},
   {'term': '按文件上一交付', 'full': '推荐的日常增量对比模式', 'cat': 'check', 'cat_label': '检查与视图', 'desc': '对目标有效版里的每个文件，独立向前寻找该文件自身的上一次交付做内容比对。', 'note': '即使有效版由零散补丁拼装而成，也能准确还原每个文件的真实增量变化。'},
-  {'term': 'PVT / Corner 统计表', 'full': '零扫描 .lib / .db 工艺角清点表', 'cat': 'check', 'cat_label': '检查与视图', 'desc': '自动从有效版本的 .lib 与 .db 文件名及目录中提取 Process（SSGNP/SS/TT/FF 等）、Voltage（支持多电源轨）、Temp（-40C/25C/125C）、模型（CCS/NLDM/LVF/PG）与目录上下文，支持按 PVT 组合条件即时筛选。', 'note': '无 .lib 且无 .db 的库（如纯 LEF/GDS/Bump IP）自动跳过 Corner 核验且不显示该表；有 .lib/.db 时可先看统计表，再按需维护 work/corner_acceptance.json。'},
+  {'term': 'PVT / RC Corner 统计表', 'full': '零扫描 .lib / .db 工艺角与 RC 角清点表', 'cat': 'check', 'cat_label': '检查与视图', 'desc': '自动从合成有效版本的 .lib 与 .db 文件名及目录中提取 Process（支持粘连命名如 ssgnp0p675v125c）、Voltage（支持多电源轨及 v072/0v72）、Temp（-40C/25C/125C，防 8c/16c 通道数误判）、RC Corner（cworst_CCworst_T / cbest / rcworst / SIGRCMAX 等）、模型（CCS/NLDM/LVF/PG）与目录上下文，支持按 PVT + RC 组合条件即时筛选。', 'note': '无 .lib 且无 .db 的库（如纯 LEF/GDS/Bump IP）自动跳过 Corner 核验且不显示该表；有 .lib/.db 时同时输出至离线 HTML 与 Excel「08-PVT与RC统计」工作表。'},
   {'term': '跨库检索索引', 'full': '支撑跨库快速检索的可重建索引', 'cat': 'storage', 'cat_label': '存储与架构', 'desc': '存放在工作区 .catalog/projection.sqlite 的可重建索引，支撑「跨库检索」快速查询规则风险、Macro / Cell 跨版本变更与 Corner 覆盖。', 'note': '非权威主存储，随时可通过「重建检索索引」重建，不影响数据归档文件。'},
-  {'term': '无损归档旧版并重建', 'full': '调整历史交付顺序后的安全重建', 'cat': 'storage', 'cat_label': '存储与架构', 'desc': '在「交付顺序与分组」调整历史交付先后顺序时，将旧有效版无损移入 archive/ 目录后按新顺序重算有效版本与文件索引。', 'note': '已签核的轨道受保护，不会被静默覆盖；保存前会清晰展示影响范围。'},
-  {'term': 'cache-clean', 'full': '安全缓存清理命令', 'cat': 'storage', 'cat_label': '存储与架构', 'desc': 'CLI 维护命令，默认演练模式（dry-run），加 --apply 后仅清理可重建的 Excel 缓存、冗余解析缓存与跨库检索索引。', 'note': '绝不会触碰来源归档、有效版本、检查报告或审计日志。'}
+  {'term': '无损归档旧版并重建', 'full': '调整历史交付顺序后的安全重建', 'cat': 'storage', 'cat_label': '存储与架构', 'desc': '在「交付顺序与分组」调整历史交付先后顺序时，将旧有效版无损移入 archive/ 目录后按新顺序重算合成有效版本与文件索引。', 'note': '已签核的轨道受保护，不会被静默覆盖；保存前会清晰展示影响范围。'},
+  {'term': 'cache-clean', 'full': '安全缓存清理命令', 'cat': 'storage', 'cat_label': '存储与架构', 'desc': 'CLI 维护命令，默认演练模式（dry-run），加 --apply 后仅清理可重建的 Excel 缓存、冗余解析缓存与跨库检索索引。', 'note': '绝不会触碰来源归档、合成有效版本、检查报告或审计日志。'},
+  {'term': 'view_pairing.json', 'full': '显性视图配对决策槽', 'cat': 'check', 'cat_label': '检查与视图', 'desc': '存放于单库目录下的跨版本稳定配对规则表，用于显式确认或忽略 LEF ↔ Liberty 对应关系（优先于启发式目录匹配）。', 'note': '仅存相对路径/通配符/目录上下文，禁止绝对路径或版本号；修改后旧检查报告自动标为配置变更过期（STALE_TOOLING）。'},
+  {'term': '静态总览门户 (index.html)', 'full': '免起服务的离线共享总览与库详情门户', 'cat': 'storage', 'cat_label': '存储与架构', 'desc': '输出在 <work>/index.html（附带各库静态详情页、portal_search_index.js 跨库检索与 Formal 正式区视图），Web 操作后在后台静默增量同步并自动补齐缺失的离线 HTML/Excel。', 'note': '纯相对路径且零网络请求，支持 NFS 共享盘直接双击打开，亦可用 export-portal --bundle-out 打包外发。'},
+  {'term': 'pd_lib_agent (OpenCode)', 'full': '依托 OpenCode 的 PD 库治理与审查 Agent', 'cat': 'storage', 'cat_label': '存储与架构', 'desc': '通过 OpenCode 原生工具调用官方 CLI 与 .agents/skills/ 专精技能包，覆盖 QoR 审查归因、L 层健康治理（audit-hygiene / organize-sequence）、规则与模板扩展及日常发布运维。', 'note': '权威写操作严守“只读诊断 → Dry-Run 预览等人工确认 → 官方 CLI 执行”闭环，绝不直改底层 JSON/SQLite 或代签核。'}
 ] %}
 
 {% set _gl_cnt = namespace(layer=0, source=0, check=0, storage=0) %}
@@ -295,27 +298,28 @@
 
 <!-- ==================== 3. Web 操作按钮逐项解释 ==================== -->
 {% set action_items = [
-  {'btn': '同步全部数据', 'page': 'overview', 'page_label': '总览与同步', 'level': 'append', 'level_label': '追加留痕', 'scans_raw': '是（扫描来源）', 'effect': '按顺序执行扫描外部来源 → 更新有效版本 → 更新文件索引与跨库检索索引。', 'boundary': '仅追加新发现的交付与新有效版，不覆写历史；大工作区在后台异步执行并可随时终止。'},
-  {'btn': '扫描外部来源 / 更新有效版本 / 更新文件索引', 'page': 'overview', 'page_label': '总览与同步', 'level': 'append', 'level_label': '追加留痕', 'scans_raw': '仅扫描来源', 'effect': '分步执行同步：扫描来源仅采集 RAW 与 Formal (NL)；更新有效版本仅基于已归档交付重算版本；更新索引仅刷新文件索引。', 'boundary': '排查问题或手工调完分组后可单独更新有效版本与索引，无需重复扫描外部 RAW 目录。'},
+  {'btn': '同步全部数据', 'page': 'overview', 'page_label': '总览与同步', 'level': 'append', 'level_label': '追加留痕', 'scans_raw': '是（扫描来源）', 'effect': '按顺序执行扫描外部来源 → 更新合成有效版本 → 更新文件索引与跨库检索索引。', 'boundary': '仅追加新发现的交付与新有效版，不覆写历史；大工作区在后台异步执行并可随时终止。'},
+  {'btn': '扫描外部来源 / 更新合成有效版本 / 更新文件索引', 'page': 'overview', 'page_label': '总览与同步', 'level': 'append', 'level_label': '追加留痕', 'scans_raw': '仅扫描来源', 'effect': '分步执行同步：扫描来源仅采集 RAW 与 Formal (NL)；更新合成有效版本仅基于已归档交付重算版本；更新索引仅刷新文件索引。', 'boundary': '排查问题或手工调完分组后可单独更新合成有效版本与索引，无需重复扫描外部 RAW 目录。'},
   {'btn': '检查待检库', 'page': 'overview', 'page_label': '总览与同步', 'level': 'append', 'level_label': '追加留痕', 'scans_raw': '按需读源解析', 'effect': '批量跳过已检查且规则未变更的库/轨道，仅对新增有效版或规则升级的轨道执行增量检查。', 'boundary': '后台异步执行，结果写入不可变 log/check_*.json，不会自动变更版本签核状态。'},
   {'btn': '导出总览 Excel', 'page': 'overview', 'page_label': '总览与同步', 'level': 'readonly', 'level_label': '只读查询', 'scans_raw': '否', 'effect': '汇总全工作区全部库/业务 IP 轨道的最新版本、签核状态、待复核项与质检结论生成 Excel。', 'boundary': '纯只读读取已保存业务数据，不触发任何扫描或重跑检查。'},
   {'btn': '重建检索索引', 'page': 'overview', 'page_label': '总览与同步', 'level': 'readonly', 'level_label': '只读查询', 'scans_raw': '否', 'effect': '在「跨库检索」页由本地数据归档文件重建跨库检索索引（.catalog/projection.sqlite）。', 'boundary': '完全幂等安全；索引仅用于加速查询，重建不会改动任何数据归档文件或检查结论。'},
   {'btn': '保存并立即同步 / 仅保存配置', 'page': 'overview', 'page_label': '总览与同步', 'level': 'confirm', 'level_label': '修改配置', 'scans_raw': '同步时扫描', 'effect': '在「工作区设置」更新 RAW / Formal (NL) 路径、首次建版保留最近演进版数、Liberty 筛选与全局默认检查策略。', 'boundary': '「仅保存配置」不触发扫描；策略变化后检查页会提示“检查配置或工具已更新”。'},
-  {'btn': '移除（版本文件清单行内）', 'page': 'library', 'page_label': '库与有效版本', 'level': 'confirm', 'level_label': '需预览确认', 'scans_raw': '否', 'effect': '从最新有效版本中移除指定文件，先进入变更预览页，确认后发布新编号 rev_XXXX。', 'boundary': '历史旧版按钮呈“只读”不可移除；原版本快照保持完整不可改写，随时可恢复。'},
-  {'btn': '预览选用 / 预览批量变更（文件索引页）', 'page': 'library', 'page_label': '库与有效版本', 'level': 'confirm', 'level_label': '需预览确认', 'scans_raw': '否', 'effect': '手工指定某文件纳入特定历史 RAW 交付或批量增删文件，经预览确认后发布新有效版。', 'boundary': '常规演进建议用自动同步；单批最多 50 项，所有操作均记入审计日志 TSV。'},
-  {'btn': '立即解析最新文件（文件索引展开区）', 'page': 'library', 'page_label': '库与有效版本', 'level': 'append', 'level_label': '追加留痕', 'scans_raw': '读单文件', 'effect': '对单个 LEF/Liberty/Verilog/CDL/SPICE 文件即时解析出 Macro/Cell/Pin 明细供在线查看。', 'boundary': '仅解析该单个文件，不触发整库检查或版本变动。'},
+  {'btn': '移除（版本文件清单行内）', 'page': 'library', 'page_label': '库与合成有效版本', 'level': 'confirm', 'level_label': '需预览确认', 'scans_raw': '否', 'effect': '从最新合成有效版本中移除指定文件，先进入变更预览页，确认后发布新编号 rev_XXXX。', 'boundary': '历史旧版按钮呈“只读”不可移除；原版本快照保持完整不可改写，随时可恢复。'},
+  {'btn': '预览选用 / 预览批量变更（文件索引页）', 'page': 'library', 'page_label': '库与合成有效版本', 'level': 'confirm', 'level_label': '需预览确认', 'scans_raw': '否', 'effect': '手工指定某文件纳入特定历史 RAW 交付或批量增删文件，经预览确认后发布新有效版。', 'boundary': '常规演进建议用自动同步；单批最多 50 项，所有操作均记入审计日志 TSV。'},
+  {'btn': '立即解析最新文件（文件索引展开区）', 'page': 'library', 'page_label': '库与合成有效版本', 'level': 'append', 'level_label': '追加留痕', 'scans_raw': '读单文件', 'effect': '对单个 LEF/Liberty/Verilog/CDL/SPICE 文件即时解析出 Macro/Cell/Pin 明细供在线查看。', 'boundary': '仅解析该单个文件，不触发整库检查或版本变动。'},
   {'btn': '重新匹配业务 IP', 'page': 'organizer', 'page_label': '交付顺序与分组', 'level': 'append', 'level_label': '追加留痕', 'scans_raw': '否', 'effect': '基于已归档的交付清单重新增量匹配未归类交付并更新 ip_partition.json。', 'boundary': '严格保留已有的人工确认分组记录，不会推翻人工调整过的归属。'},
   {'btn': '看证据 / 文件归属', 'page': 'organizer', 'page_label': '交付顺序与分组', 'level': 'readonly', 'level_label': '只读查询', 'scans_raw': '否', 'effect': '打开右侧抽屉，查看该交付命中了哪些 IP 规则、每个文件的归属（独占 / 多 IP 共用）与各轨检查覆盖。', 'boundary': '只读预览不打断当前草稿；抽屉内也可一键切换筛选轨道与 View。'},
-  {'btn': '保存并更新有效版与索引', 'page': 'organizer', 'page_label': '交付顺序与分组', 'level': 'confirm', 'level_label': '需确认/影响版本', 'scans_raw': '否', 'effect': '将拖拽调序、切轨、排除交付等草稿一次性写回配置，并按新顺序增量更新有效版本与文件索引。', 'boundary': '若调整了已建版轨道的历史顺序，可按需勾选「无损归档旧版并按新顺序重建有效版与索引」（已签核轨道受保护）。'},
+  {'btn': '保存并更新有效版与索引', 'page': 'organizer', 'page_label': '交付顺序与分组', 'level': 'confirm', 'level_label': '需确认/影响版本', 'scans_raw': '否', 'effect': '将拖拽调序、切轨、排除交付等草稿一次性写回配置，并按新顺序增量更新合成有效版本与文件索引。', 'boundary': '若调整了已建版轨道的历史顺序，可按需勾选「无损归档旧版并按新顺序重建有效版与索引」（已签核轨道受保护）。'},
   {'btn': '检查当前有效版', 'page': 'check', 'page_label': '检查与导出', 'level': 'append', 'level_label': '追加留痕', 'scans_raw': '读目标版文件', 'effect': '按控制台所选目标有效版与对比方式执行全部启用规则，保存不可变检查报告 JSON。', 'boundary': '重复对完全相同的版本+配置重跑会自动幂等复用已有报告与解析缓存，不堆叠重复文件。'},
   {'btn': '批量检查 ▾（增量补检 / 全部重查 / 批量检查全库待检 IP）', 'page': 'check', 'page_label': '检查与导出', 'level': 'confirm', 'level_label': '需确认/批量运行', 'scans_raw': '读目标版文件', 'effect': '对当前轨道全部版本或多轨库全部业务 IP 批量执行检查，并生成多版本汇总与版本演进时间线。', 'boundary': '全量重查会弹出二次确认框；增量模式自动跳过已检查且规则未变更的版本。'},
   {'btn': '导出脚本 ▾ / 选 .db/.lef 导出 (.csh)', 'page': 'check', 'page_label': '检查与导出', 'level': 'readonly', 'level_label': '只读查询', 'scans_raw': '否', 'effect': '按当前有效版文件清单勾选 .db / .lef / .lib 文件（支持 ss/tt/ff 快捷筛选），生成 PT / Innovus 等 EDA 检查脚本。', 'boundary': '纯模板渲染与下载，不修改任何库数据或触发检查。'},
-  {'btn': '离线 HTML / 导出 Excel / JSON / 演进时间线', 'page': 'check', 'page_label': '检查与导出', 'level': 'readonly', 'level_label': '只读查询', 'scans_raw': '否', 'effect': '基于已保存的检查报告 JSON 渲染并下载自包含离线 HTML 或 Excel，下载文件名自动附带库名、轨道、版本与基线。', 'boundary': '磁盘权威 JSON 文件名保持原规范不变；Excel 属可重建派生缓存。'},
-  {'btn': 'PVT / Corner 统计表筛选（P / V / T / 目录）', 'page': 'check', 'page_label': '检查与导出', 'level': 'readonly', 'level_label': '只读查询', 'scans_raw': '否', 'effect': '在库详情「质量检查」与单版报告中按 Process、Voltage、Temp、模型、目录上下文及 .lib/.db 齐全状态筛选查看本版全部时序 Corner。', 'boundary': '纯清单级零磁盘读取；无 .lib 且无 .db 的库自动隐藏，不产生无关噪音；超过 60 项自动切换后端分页。'},
+  {'btn': '静态门户（顶栏 · 后台自动增量同步）', 'page': 'overview', 'page_label': '总览与同步', 'level': 'readonly', 'level_label': '只读派生', 'scans_raw': '否', 'effect': 'Web 完成刷新、发版、检查或签核后会在后台静默增量更新 <work>/index.html 与变动库静态详情页，并顺手补齐已跑检查缺失的离线 HTML/Excel；点击按钮可立即同步并查看生成耗时与入口路径。', 'boundary': '仅读取已保存归档与检查结果，不扫描 RAW；输出属可重建派生静态页面，供研发与项目管理免起服务直接浏览。'},
+  {'btn': '离线 HTML / 导出 Excel / JSON / 演进时间线', 'page': 'check', 'page_label': '检查与导出', 'level': 'readonly', 'level_label': '只读查询', 'scans_raw': '否', 'effect': '基于已保存的检查报告 JSON 渲染自包含离线 HTML 与 Excel，并在库目录 log/ 下以与 Excel 完全相同的命名并排落盘（同步维护 latest_check.html / latest_overall.html 指针）；内含异常根因去重摘要、对象差异表与 PVT/RC 统计。', 'boundary': '磁盘权威 JSON 文件名保持原规范不变；.xlsx 与 .html 均属可重建派生缓存，可用 cache-clean 安全清理。'},
+  {'btn': 'PVT / RC Corner 统计表筛选（P / V / T / RC / 目录）', 'page': 'check', 'page_label': '检查与导出', 'level': 'readonly', 'level_label': '只读查询', 'scans_raw': '否', 'effect': '在库详情「质量检查」、单版在线/离线报告与 Excel 中按 Process、Voltage、Temp、RC Corner、模型、目录上下文及 .lib/.db 齐全状态筛选查看本版全部时序 Corner。', 'boundary': '纯清单级零磁盘读取；无 .lib 且无 .db 的库自动隐藏，不产生无关噪音；超过 60 项自动切换后端分页。'},
   {'btn': '检查策略', 'page': 'check', 'page_label': '检查与导出', 'level': 'confirm', 'level_label': '修改配置', 'scans_raw': '否', 'effect': '打开单库配置抽屉，可按本库自定义启用的检查规则、LEF 变体过滤/配对策略、Liberty 筛选与忽略视图。', 'boundary': '本库自定义仅影响当前库，未自定义项自动继承工作区全局默认策略，可随时点击「恢复默认」。'},
   {'btn': '提交签核变更（确认签核 / 签核回退）', 'page': 'ops', 'page_label': '签核与维护', 'level': 'confirm', 'level_label': '需确认/写审计', 'scans_raw': '否', 'effect': '将当前库或当前业务 IP 轨道的生产签核指针切换至指定有效版（必须填写签核或回退原因）。', 'boundary': '回退操作会触发二次确认；所有签核与回退均永久写入审计历史。'},
-  {'btn': '预览恢复 rev_XXXX', 'page': 'ops', 'page_label': '签核与维护', 'level': 'confirm', 'level_label': '需预览确认', 'scans_raw': '否', 'effect': '以最新有效版本为父版本，复制指定历史版本的完整文件清单，预览确认后发布为新版本。', 'boundary': '属于向前追加新版本，绝不会删除或改写中间的历史有效版本。'},
-  {'btn': '导出审计 TSV', 'page': 'ops', 'page_label': '签核与维护', 'level': 'readonly', 'level_label': '只读查询', 'scans_raw': '否', 'effect': '下载本库或本轨道全部自动与人工有效版本发布操作记录（Tab 分隔表）。', 'boundary': '只读导出，便于合规追溯与外部归档。'}
+  {'btn': '预览恢复 rev_XXXX', 'page': 'ops', 'page_label': '签核与维护', 'level': 'confirm', 'level_label': '需预览确认', 'scans_raw': '否', 'effect': '以最新合成有效版本为父版本，复制指定历史版本的完整文件清单，预览确认后发布为新版本。', 'boundary': '属于向前追加新版本，绝不会删除或改写中间的历史合成有效版本。'},
+  {'btn': '导出审计 TSV', 'page': 'ops', 'page_label': '签核与维护', 'level': 'readonly', 'level_label': '只读查询', 'scans_raw': '否', 'effect': '下载本库或本轨道全部自动与人工合成有效版本发布操作记录（Tab 分隔表）。', 'boundary': '只读导出，便于合规追溯与外部归档。'}
 ] %}
 
 {% set _ac_cnt = namespace(overview=0, library=0, organizer=0, check=0, ops=0, readonly=0, append=0, confirm=0) %}

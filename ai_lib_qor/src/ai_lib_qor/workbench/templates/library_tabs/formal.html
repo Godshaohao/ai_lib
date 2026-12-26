@@ -1,0 +1,216 @@
+<!-- TAB 3 (独立一级对象): Formal (NL) 检查与对账 -->
+<div id="tab-formal" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-formal" aria-label="Formal (NL) 检查与对账" hidden>
+  {% if formal_health %}
+  {% set fh = formal_health %}
+  {% set fa = fh.alignment %}
+  {% set fobs = fh.observation %}
+  {% set _fobs_labels = {'COMPLETE': '扫描完整（无断链）', 'PARTIAL': '有来源待办', 'NO_OBSERVATION': '暂无观察'} %}
+  {% if not fh.snapshots and fobs.status == 'NO_OBSERVATION' %}
+  <section class="card" aria-label="尚无 Formal (NL) 数据">
+    <div class="empty-state">
+      <p class="empty-state-title">本库尚无 Formal (NL) 快照与观察记录</p>
+      <p class="empty-state-desc">在「工作区设置」配置 Formal (NL) 根目录并执行「扫描外部来源」后，可在此检查快照并核对对齐状态。</p>
+    </div>
+  </section>
+  {% else %}
+  <!-- B: Formal (NL) 快照静态检查 -->
+  <section class="card mb-md" aria-label="Formal (NL) 快照静态检查">
+    <div class="card-head">
+      <h2 title="直接检查已归档的 Formal (NL) 快照成员，仅执行静态规则，独立于合成有效版本与版本签核">Formal (NL) 快照静态检查{% if business_ip %} · <span class="mono" translate="no">{{ business_ip }}</span>{% endif %}</h2>
+      {% if fh.snapshots %}
+      <form class="inline-form toolbar-group" method="post" action="{{ url_for('check') }}" data-async-url="{{ url_for('api_job_check') }}">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="vendor" value="{{ vendor }}">
+        <input type="hidden" name="library" value="{{ library }}">
+        {% if business_ip %}<input type="hidden" name="ip" value="{{ business_ip }}">{% endif %}
+        <input type="hidden" name="kind" value="formal">
+        <input type="hidden" name="lazy_excel" value="1">
+        <select name="snapshot_id" class="ctrl-sm" aria-label="选择 Formal (NL) 快照">
+          {% for snap in fh.snapshots %}
+          <option value="{{ snap.snapshot_id }}" {% if loop.first %}selected{% endif %}>
+            {{ snap.nl_version }} · {{ snap.observed_at[:10] }} ({{ snap.link_count }} 链){% if snap.is_latest %} [最新]{% endif %}
+          </option>
+          {% endfor %}
+        </select>
+        <button type="submit" class="btn-sm">检查所选快照</button>
+      </form>
+      {% endif %}
+    </div>
+    {% if active_formal_check_view %}
+    {% set afc = active_formal_check_view %}
+    <div class="inline-check-summary-strip">
+      <div class="toolbar-group">
+        <span class="chip chip-accent" translate="no">{{ afc.nl_version }}</span>
+        <span class="tag {{ afc.quality.cls }} tag-sm"><span class="dot" aria-hidden="true"></span>{{ afc.quality.text|web_quality_label }}</span>
+        <span class="text-xs num muted" title="快照 {{ afc.snapshot_id }}">已解析 <strong>{{ afc.parse_counts.get('PARSED',0) }}/{{ afc.file_rows|length }}</strong> · 失败 <strong>{{ afc.report.summary.failed_checks }}</strong> · 无法判定 <strong>{{ afc.report.summary.inconclusive_checks }}</strong></span>
+      </div>
+      <div class="toolbar-group">
+        <a class="btn secondary btn-xs" href="{{ url_for('formal_check_view_page',vendor=vendor,library=library,name=afc.check_name) }}">完整报告 →</a>
+        <details class="action-menu">
+          <summary class="btn ghost btn-xs">导出 ▾</summary>
+          <div class="action-menu-pop">
+            <a class="action-menu-item" href="{{ url_for('formal_check_export_html',vendor=vendor,library=library,name=afc.check_name) }}">导出离线 HTML</a>
+            <a class="action-menu-item" href="{{ url_for('artifact',vendor=vendor,library=library,name=afc.excel_name) }}">导出 Excel</a>
+            <a class="action-menu-item" href="{{ url_for('artifact',vendor=vendor,library=library,name=afc.check_name) }}">下载原始 JSON</a>
+          </div>
+        </details>
+      </div>
+    </div>
+    {% if afc.view_coverage %}
+    <div class="view-cov-bar" aria-label="Formal (NL) 快照各 View 解析覆盖">
+      <span class="view-cov-bar-label">View</span>
+      {% for vc in afc.view_coverage %}
+      <span class="view-cov-pill view-cov-pill-static {{ 'has-fail' if vc.failed else ('has-skip' if (vc.is_skipped_policy or vc.not_checked) else '') }}">
+        <strong class="mono" translate="no">{{ vc.view }}</strong>
+        <span class="num">{{ vc.parsed }}/{{ vc.total }}</span>
+        <span class="cov-mini-bar" aria-hidden="true"><span class="cov-mini-fill" style="width:{{ vc.parsed_pct }}%"></span></span>
+      </span>
+      {% endfor %}
+    </div>
+    {% endif %}
+    <div class="inline-check-flat">
+      {{ rule_results(afc.checks, vendor, library, afc.check_name, max_inline=30, max_findings=12) }}
+    </div>
+    {% endif %}
+    {% if formal_checks %}
+    <details class="scope-note-details" style="margin:8px 16px 12px" {% if not active_formal_check_view %}open{% endif %}>
+      <summary>历史 Formal (NL) 检查记录（{{ formal_checks|length }} 份）</summary>
+      <div class="table-wrap scroll-box-sm mt-xs">
+        <table class="table-dense">
+          <thead>
+            <tr>
+              <th scope="col" class="w-110">NL 阶段</th>
+              <th scope="col">快照与模式</th>
+              <th scope="col" class="w-150">质量结论</th>
+              <th scope="col" class="w-130">执行时间</th>
+              <th scope="col" class="w-150 align-right">报告</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for fc in formal_checks[:30] %}
+            <tr>
+              <td class="nowrap"><strong class="mono text-xs" translate="no">{{ fc.nl_version }}</strong>{% if fc.business_ip %} <span class="muted text-xs" translate="no">{{ fc.business_ip }}</span>{% endif %}</td>
+              <td class="mono text-xs nowrap" translate="no">
+                <strong>{{ fc.snapshot_id }}</strong>
+                <span class="muted ml-xs">{{ fc.file_count }} 文件{% if fc.failed_checks or fc.inconclusive_checks %} · 失败 {{ fc.failed_checks }} / 无法判定 {{ fc.inconclusive_checks }}{% endif %}</span>
+              </td>
+              <td class="nowrap"><span class="tag {{ fc.quality_cls }} tag-sm"><span class="dot" aria-hidden="true"></span>{{ fc.quality_text|web_quality_label }}</span></td>
+              <td class="mono text-xs num muted nowrap js-local-ts" data-utc-iso="{{ fc.run_at }}" data-fmt="short" title="UTC: {{ fc.run_at }}" translate="no">{{ fc.run_at[5:16].replace('T',' ') }}</td>
+              <td class="align-right nowrap">
+                <span class="inline-cell-row" style="justify-content:flex-end">
+                  <a class="cell-link-muted" href="{{ url_for('formal_check_view_page',vendor=vendor,library=library,name=fc.check_name) }}">查看报告</a>
+                  <details class="action-menu">
+                    <summary class="btn ghost btn-xs">导出 ▾</summary>
+                    <div class="action-menu-pop">
+                      <a class="action-menu-item" href="{{ url_for('formal_check_export_html',vendor=vendor,library=library,name=fc.check_name) }}">导出离线 HTML</a>
+                      <a class="action-menu-item" href="{{ url_for('artifact',vendor=vendor,library=library,name=fc.excel_name) }}">导出 Excel</a>
+                      <a class="action-menu-item" href="{{ url_for('artifact',vendor=vendor,library=library,name=fc.check_name) }}">下载原始 JSON</a>
+                    </div>
+                  </details>
+                </span>
+              </td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </details>
+    {% elif fh.snapshots %}
+    <div class="empty-state">
+      <p class="empty-state-title">尚未对本库 Formal (NL) 快照执行过静态检查</p>
+      <p class="empty-state-desc">点击右上角「检查所选快照」即可运行静态质量检查。</p>
+    </div>
+    {% endif %}
+  </section>
+
+  <!-- A: 合成有效版本 vs Formal (NL) 对齐核验（完全对齐时收口为 1 行静默条，有差异才展开） -->
+  {% set _fa_diffs = fa.drifted_items + fa.missing_in_nl_items + fa.extra_in_nl_items + fa.unverified_items %}
+  {% set _fa_total_diffs = fa.counts.drifted + fa.counts.missing_in_nl + fa.counts.extra_in_nl + fa.counts.unverified %}
+  {% if fa.status == 'ALIGNED' and _fa_total_diffs == 0 %}
+  <div class="quiet-ref-bar mb-md" aria-label="合成有效版本与 Formal (NL) 对齐检查">
+    <span class="inline-cell-row" title="{{ fa.note }}">
+      <span class="state-ok-quiet"><span class="dot" aria-hidden="true"></span>合成有效版本 ↔ Formal (NL) 已对齐</span>
+      <span class="muted num"><span class="mono" translate="no">{{ revision or '无' }}</span> 对比 <span class="mono" translate="no">{{ fa.nl_version }}</span> · 一致 {{ fa.counts.aligned }} 项（独立于质量检查结论）</span>
+    </span>
+    <a class="cell-link-muted" href="{{ url_for('index_page',vendor=vendor,library=library,ip=business_ip,revision=revision) }}">文件索引 →</a>
+  </div>
+  {% else %}
+  <section class="card mb-md" aria-label="合成有效版本与 Formal (NL) 对齐检查">
+    <div class="card-head">
+      <div>
+        <h2>合成有效版本 ↔ Formal (NL) 对齐检查 <span class="muted text-xs" style="font-weight:400">（独立于质量检查结论）</span></h2>
+        <p class="num">
+          <strong class="mono" translate="no">{{ revision or '无' }}</strong>
+          {% if fa.snapshot_id %}
+            对比 <strong class="mono" translate="no">{{ fa.nl_version }}</strong>
+            · 一致 <strong>{{ fa.counts.aligned }}</strong>
+            · 版本不一致 <strong>{{ fa.counts.drifted }}</strong>
+            · Formal 缺失 <strong>{{ fa.counts.missing_in_nl }}</strong>
+            · Formal 多出 <strong>{{ fa.counts.extra_in_nl }}</strong>
+          {% endif %}
+        </p>
+      </div>
+      <div class="toolbar-group">
+        <span class="tag {{ fa.status_cls }}"><span class="dot" aria-hidden="true"></span>{{ fa.status_text }}</span>
+        <a class="btn ghost btn-xs" href="{{ url_for('index_page',vendor=vendor,library=library,ip=business_ip,revision=revision) }}">文件索引 →</a>
+      </div>
+    </div>
+    {% if _fa_diffs %}
+    <div class="card-body">
+      <div class="table-wrap scroll-box-sm">
+        <table class="table-dense">
+          <thead>
+            <tr>
+              <th scope="col" class="w-80">View</th>
+              <th scope="col">相对路径</th>
+              <th scope="col" class="w-120">对齐状态</th>
+              <th scope="col" class="w-150">有效版来源</th>
+              <th scope="col" class="w-150">Formal 来源</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for item in _fa_diffs[:30] %}
+            <tr>
+              <td class="mono text-xs muted" translate="no">{{ item.view }}</td>
+              <td class="mono text-xs" translate="no" title="{{ item.link_path or item.path }}">{{ item.path }}</td>
+              <td><span class="tag tag-partial tag-sm">{{ item.relation }}</span></td>
+              <td class="mono text-xs" translate="no">{{ item.effective_version or '—' }}</td>
+              <td class="mono text-xs" translate="no">{{ item.formal_version or '—' }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% if _fa_total_diffs > 30 %}
+      <p class="muted text-xs mt-xs" style="margin-bottom:0">页内预览前 30 / 共 {{ _fa_total_diffs }} 项差异，完整清单请打开文件对照表。</p>
+      {% endif %}
+    </div>
+    {% endif %}
+  </section>
+  {% endif %}
+
+  <section class="card" aria-label="Formal (NL) 来源核验">
+    <div class="card-head">
+      <div>
+        <h2>Formal (NL) 来源核验</h2>
+        <p>本库待办 {{ fobs.library_unresolved_count }} 条{% if fobs.unscoped_unresolved_count %} · 阶段待确认范围 {{ fobs.unscoped_unresolved_count }} 条{% endif %}</p>
+      </div>
+      <a class="btn secondary btn-xs" href="{{ url_for('formal_portal_page', nl_version=fh.active_nl_version, tab='external', issue_scope=vendor ~ '/' ~ library) }}">按本库来源筛选</a>
+    </div>
+    {% if fobs.issue_groups %}
+    <ul class="card-body">
+      {% for group in fobs.issue_groups %}
+      <li><a href="{{ url_for('formal_portal_page', nl_version=fh.active_nl_version, tab='external', issue=group.id) }}">{{ group.reason_label }} · {{ group.version or '版本待确认' }} · {{ group.count }} 条</a></li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </section>
+  {% endif %}
+  {% else %}
+  <section class="card" aria-label="尚无 Formal (NL) 数据">
+    <div class="empty-state">
+      <p class="empty-state-title">本库尚无 Formal (NL) 检查与对账记录</p>
+    </div>
+  </section>
+  {% endif %}
+</div>

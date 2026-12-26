@@ -12,32 +12,18 @@ from ai_lib_qor.sources.layout import SAFE, archive_files, ensure_csv_field_limi
 from ai_lib_qor.sources.root_inventory import update_pointer
 from ai_lib_qor.sources.timestamps import utc_text
 from ai_lib_qor.versions.store import locked, validate, write_atomic
+from ._archive_readers import (
+    _deliveries,
+    _effective_stem,
+    _flat,
+    _history,
+    _latest_effective_pointer,
+    _norm_business_ip,
+    _resolve_pointer_in_folder,
+)
 
 _WATERMARK_RE = re.compile(r'watermark=(\[[^\]]*\])')
 _UNSET = object()
-
-
-def _norm_business_ip(business_ip):
-    if business_ip is None:
-        return None
-    if not isinstance(business_ip, str):
-        raise ValueError('业务 IP 标识必须为字符串')
-    token = business_ip.strip()
-    if not token:
-        return None
-    if not SAFE.fullmatch(token) or token in ('.', '..') or '__' in token:
-        raise ValueError(f'业务 IP 标识不安全: {token}')
-    return token
-
-
-def _effective_stem(library: str, business_ip=None) -> str:
-    ip = _norm_business_ip(business_ip)
-    return f'effective_{library}__{ip}' if ip else f'effective_{library}'
-
-
-def _latest_effective_pointer(business_ip=None) -> str:
-    ip = _norm_business_ip(business_ip)
-    return f'latest_effective__{ip}.json' if ip else 'latest_effective.json'
 
 
 def _audit_filename(business_ip=None) -> str:
@@ -126,27 +112,75 @@ def _format_watermark_detail(detail: str, watermark_versions) -> str:
     return f'{detail}; {tag}' if detail else tag
 
 
+_WHOLE_DELIVERY_ACTIONS = frozenset({'INITIALIZE_DELIVERY', 'AUTO_UPDATE', 'AUTO_ACK'})
+_FORMAL_SEED_ACTIONS = frozenset({'INITIALIZE', 'INITIALIZE_FORMAL'})
+
+
+def has_audit_log(folder, *, business_ip=None) -> bool:
+    """Return True if the canonical operations audit TSV exists for this library/track."""
+    path = log_file(Path(folder), _audit_filename(_norm_business_ip(business_ip)))
+    if path.is_symlink():
+        raise ValueError('操作审计不能为软链接')
+    return path.is_file()
+
+
+def was_formal_seed_initialized(folder, *, business_ip=None) -> bool:
+    """Return True if rev_0001 was initialized via Formal NL seed (`action=INITIALIZE`)."""
+    path = log_file(Path(folder), _audit_filename(_norm_business_ip(business_ip)))
+    if path.is_symlink() or not path.is_file():
+        return False
+    ensure_csv_field_limit()
+    with path.open(encoding='utf-8', newline='') as stream:
+        for rec in csv.DictReader(stream, delimiter='\t'):
+            status = (rec.get('status') or '').strip().upper()
+            if status not in ('PUBLISHED', 'PUBLISHED_INDEX_STALE', 'RECOVERED'):
+                continue
+            if (rec.get('revision') or '').strip() == 'rev_0001':
+                return (rec.get('action') or '').strip().upper() in _FORMAL_SEED_ACTIONS
+    return False
+
+
 def derive_processed_versions(folder, library, *, history=None, business_ip=None) -> set[str]:
-    """Authoritatively derive L2-processed delivery versions from immutable effective/*.json + operations audit."""
+    """Authoritatively derive L2-evaluated or manually watermarked delivery versions from operations audit only.
+
+    Design invariants:
+    - `effective_operations[__<ip>].tsv` is the SOLE authoritative source for evaluated/frozen delivery versions.
+    - Formal seed (`action=INITIALIZE`) defines member scope ONLY and NEVER marks any referenced delivery as
+      whole-delivery evaluated (preventing mixed-version Formal snapshots from locking lagging members).
+    - Explicit `watermark=[...]` entries from `INITIALIZE_DELIVERY`, `AUTO_UPDATE`, `AUTO_ACK`, `UPDATE`, and
+      `RESTORE:*` (including `RECOVERED` crash-recovery rows) are always authoritative.
+    - Legacy pre-watermark rows with `action in _WHOLE_DELIVERY_ACTIONS` fall back to `changes[*].after`.
+    """
     folder = Path(folder)
     ip = _norm_business_ip(business_ip)
     derived: set[str] = set()
-    hist = history if history is not None else _history(folder, library, business_ip=ip)
-    for _, _, row in hist:
-        for ver in _flat(row.get('views') or {}).values():
-            if isinstance(ver, str) and ver:
-                derived.add(ver)
-
     audit_path = log_file(folder, _audit_filename(ip))
     if audit_path.is_symlink():
         raise ValueError('操作审计不能为软链接')
-    if audit_path.is_file():
-        ensure_csv_field_limit()
-        with audit_path.open(encoding='utf-8', newline='') as stream:
-            for rec in csv.DictReader(stream, delimiter='\t'):
-                status = rec.get('status') or ''
-                if status not in ('PUBLISHED', 'PUBLISHED_INDEX_STALE', 'RECOVERED', 'ACKNOWLEDGED'):
-                    continue
+    if not audit_path.is_file():
+        return derived
+    ensure_csv_field_limit()
+    with audit_path.open(encoding='utf-8', newline='') as stream:
+        for rec in csv.DictReader(stream, delimiter='\t'):
+            status = (rec.get('status') or '').strip().upper()
+            if status not in ('PUBLISHED', 'PUBLISHED_INDEX_STALE', 'RECOVERED', 'ACKNOWLEDGED'):
+                continue
+            action = (rec.get('action') or '').strip().upper()
+            if action in _FORMAL_SEED_ACTIONS:
+                continue
+            wm_found = False
+            detail = rec.get('detail') or ''
+            for match in _WATERMARK_RE.finditer(detail):
+                try:
+                    items = json.loads(match.group(1))
+                    if isinstance(items, list):
+                        for ver in items:
+                            if isinstance(ver, str) and ver:
+                                derived.add(ver)
+                                wm_found = True
+                except (ValueError, TypeError):
+                    pass
+            if not wm_found and action in _WHOLE_DELIVERY_ACTIONS:
                 try:
                     changes = json.loads(rec.get('changes') or '[]')
                     if isinstance(changes, list):
@@ -156,21 +190,14 @@ def derive_processed_versions(folder, library, *, history=None, business_ip=None
                                 derived.add(after)
                 except (ValueError, TypeError):
                     pass
-                detail = rec.get('detail') or ''
-                for match in _WATERMARK_RE.finditer(detail):
-                    try:
-                        items = json.loads(match.group(1))
-                        if isinstance(items, list):
-                            for ver in items:
-                                if isinstance(ver, str) and ver:
-                                    derived.add(ver)
-                    except (ValueError, TypeError):
-                        pass
     return derived
 
 
-def record_l2_acknowledged(folder, library, version: str, *, actor='automatic', revision='', business_ip=None):
-    """Append an immutable audit acknowledgment for an L2 delivery that required no member updates."""
+def record_l2_acknowledged(folder, library, version: str | list[str], *, actor='automatic', revision='', business_ip=None):
+    """Append an immutable audit acknowledgment for one or more L2 deliveries that required no member updates."""
+    vers = [version] if isinstance(version, str) else [str(v) for v in (version or ()) if v]
+    if not vers:
+        return
     _audit(
         folder,
         uuid.uuid4().hex,
@@ -180,7 +207,7 @@ def record_l2_acknowledged(folder, library, version: str, *, actor='automatic', 
         revision,
         'ACKNOWLEDGED',
         [],
-        _format_watermark_detail('', [version]),
+        _format_watermark_detail('', vers),
         business_ip=business_ip,
     )
 
@@ -210,46 +237,6 @@ def _sync_watermark_cache(folder, watermark_versions, *, business_ip=None):
             changed = True
     if changed or state['_legacy_root']:
         save_auto_effective_state(folder, state['pending'], processed, business_ip=business_ip)
-
-
-def _deliveries(folder, vendor, library):
-    from ai_lib_qor.sources.minimal_delivery import is_delivery_minimal
-    from ai_lib_qor.versions.store import read_json_readonly
-    result = {}
-    for path in archive_files(folder, 'delivery', 'delivery_*.json'):
-        if path.is_symlink():
-            raise ValueError('交付文件不能是软链接')
-        item = read_json_readonly(path, 'delivery_minimal')
-        if not is_delivery_minimal(item) or (item['vendor'], item['library']) != (vendor, library):
-            raise ValueError('交付格式或来源范围不正确')
-        if item['version'] in result:
-            raise ValueError('来源版本不唯一')
-        result[item['version']] = item
-    return result
-
-
-def _history(folder, library, *, business_ip=None):
-    from ai_lib_qor.versions.store import read_json_readonly
-    ip = _norm_business_ip(business_ip)
-    stem = _effective_stem(library, ip)
-    regex = re.compile(r'^' + re.escape(stem) + r'_(\d+)\.json$')
-    rows = []
-    for path in archive_files(folder, 'effective', stem + '_*.json'):
-        match = regex.fullmatch(path.name)
-        if not match:
-            continue
-        if path.is_symlink():
-            raise ValueError('有效版本不能是软链接')
-        row = read_json_readonly(path, 'effective_path')
-        if row.get('revision') != f'rev_{int(match.group(1)):04d}':
-            raise ValueError('有效版本与文件名不一致')
-        if row.get('business_ip') != ip:
-            raise ValueError('有效版本与业务 IP 轨道不一致')
-        rows.append((int(match.group(1)), path, row))
-    rows.sort()
-    if [r[0] for r in rows] != list(range(1, len(rows) + 1)):
-        raise ValueError('有效版本序列不连续')
-    return rows
 
 
 def fast_library_track_revisions(folder, library: str) -> tuple[dict[str | None, list[str]], dict[str | None, str | None]]:
@@ -293,7 +280,6 @@ def fast_library_track_revisions(folder, library: str) -> tuple[dict[str | None,
 
     accepted_by_ip: dict[str | None, str | None] = {}
     acc_multi_re = re.compile(r'^accepted_effective__([A-Za-z0-9][A-Za-z0-9_.-]{0,127})\.json\Z')
-    folder_resolved = folder.resolve()
     try:
         with os.scandir(folder) as it:
             for entry in it:
@@ -310,9 +296,8 @@ def fast_library_track_revisions(folder, library: str) -> tuple[dict[str | None,
                         continue
                     acc_ip = m_acc.group(1)
                 try:
-                    ptr_path = Path(entry.path)
-                    target = ptr_path.resolve(strict=True)
-                    if not target.is_relative_to(folder_resolved) or not target.is_file():
+                    target = _resolve_pointer_in_folder(folder, name)
+                    if target is None:
                         continue
                     tname = target.name
                     m_tr = multi_re.fullmatch(tname)
@@ -347,7 +332,7 @@ def list_track_effective_ips(folder, library) -> list[str]:
     return sorted(ips)
 
 
-def _make(vendor, library, number, views, *, business_ip=None, ip_type=None):
+def _make(vendor, library, number, views, *, business_ip=None, ip_type=None, relocations=None):
     ip = _norm_business_ip(business_ip)
     row = {
         'vendor': vendor,
@@ -364,6 +349,8 @@ def _make(vendor, library, number, views, *, business_ip=None, ip_type=None):
         row['business_ip'] = ip
         row['ip_type'] = ip_type
         row['track_id'] = f'{vendor}/{library}::{ip}'
+    if relocations:
+        row['relocations'] = list(relocations)
     return row
 
 
@@ -383,6 +370,20 @@ def _audit(folder, operation, actor, action, parent, revision, status, changes, 
         os.fsync(stream.fileno())
 
 
+def _extract_detail_watermarks(detail: str) -> list[str]:
+    found: list[str] = []
+    for match in _WATERMARK_RE.finditer(detail or ''):
+        try:
+            items = json.loads(match.group(1))
+            if isinstance(items, list):
+                for ver in items:
+                    if isinstance(ver, str) and ver and ver not in found:
+                        found.append(ver)
+        except (ValueError, TypeError):
+            pass
+    return found
+
+
 def _audit_recover(folder, revision, *, business_ip=None):
     path = log_file(folder, _audit_filename(business_ip))
     if path.is_symlink():
@@ -394,6 +395,8 @@ def _audit_recover(folder, revision, *, business_ip=None):
         rows = [x for x in csv.DictReader(stream, delimiter='\t') if x.get('revision') == revision]
     if rows and rows[-1].get('status') in ('INTENT', 'INTERRUPTED'):
         item = rows[-1]
+        recovered_wm = _extract_detail_watermarks(item.get('detail') or '')
+        rec_detail = _format_watermark_detail('已修复指针并刷新索引', recovered_wm or None)
         _audit(
             folder,
             item['operation'],
@@ -403,7 +406,7 @@ def _audit_recover(folder, revision, *, business_ip=None):
             revision,
             'RECOVERED',
             json.loads(item['changes']),
-            '已修复指针并刷新索引',
+            rec_detail,
             business_ip=business_ip,
         )
 
@@ -420,19 +423,34 @@ def _save(folder, library, number, row, work, *, actor='local', action='update',
         parent = parent_row
     before = _flat(parent['views']) if parent else {}
     after = _flat(row['views'])
-    changes = [
-        {'view': v, 'path': p, 'before': before.get((v, p)), 'after': after.get((v, p))}
-        for v, p in sorted(before.keys() | after.keys())
-        if before.get((v, p)) != after.get((v, p))
-    ]
+    reloc_by_new = {}
+    reloc_old_keys = set()
+    for rel_rec in row.get('relocations') or ():
+        if isinstance(rel_rec, dict) and rel_rec.get('view') and rel_rec.get('from_path') and rel_rec.get('to_path'):
+            reloc_by_new[(rel_rec['view'], rel_rec['to_path'])] = rel_rec
+            reloc_old_keys.add((rel_rec['view'], rel_rec['from_path']))
+    changes = []
+    for v, p in sorted(before.keys() | after.keys()):
+        if (v, p) in reloc_old_keys and (v, p) not in after:
+            # Captured cleanly under the destination path's relocated_from audit entry (no fake REMOVE+ADD churn).
+            continue
+        if before.get((v, p)) != after.get((v, p)):
+            rec = {'view': v, 'path': p, 'before': before.get((v, p)), 'after': after.get((v, p))}
+            rel_hit = reloc_by_new.get((v, p))
+            if rel_hit is not None:
+                rec['before'] = rel_hit.get('from_version')
+                rec['relocated_from'] = rel_hit.get('from_path')
+            changes.append(rec)
     operation = uuid.uuid4().hex
     parent_rev = parent['revision'] if parent else None
-    _audit(folder, operation, actor, action, parent_rev, row['revision'], 'INTENT', changes, business_ip=ip)
+    intent_detail = _format_watermark_detail('', watermark_versions)
+    _audit(folder, operation, actor, action, parent_rev, row['revision'], 'INTENT', changes, intent_detail, business_ip=ip)
     try:
         write_atomic(target, row, immutable=True)
         update_pointer(folder, _latest_effective_pointer(ip), str(target.relative_to(folder)))
     except (OSError, ValueError, KeyError, TypeError) as exc:
-        _audit(folder, operation, actor, action, parent_rev, row['revision'], 'INTERRUPTED', changes, str(exc), business_ip=ip)
+        err_detail = _format_watermark_detail(str(exc), watermark_versions)
+        _audit(folder, operation, actor, action, parent_rev, row['revision'], 'INTERRUPTED', changes, err_detail, business_ip=ip)
         raise
     result = {'state': 'PUBLISHED', 'revision': row['revision'], 'path': str(target)}
     if ip is not None:
@@ -557,16 +575,27 @@ def initialize_from_deliveries(
     actor='local',
     refresh_idx=True,
     membership=None,
+    scope_mode=None,
+    exclude_patterns=None,
+    formal_manifest=None,
     _folder_locked=False,
 ):
-    """Initialize rev_0001 by chronologically folding one or more ordered delivery versions (A+ non-Formal init).
+    """Initialize rev_0001 by chronologically folding one or more ordered delivery versions (A+ delivery init).
 
-    Later versions in `versions` override earlier versions for the same (view, path), add new paths,
+    Respects orthogonal Axis-A admission (`scope_mode` + `exclude_patterns` + optional `formal_manifest`).
+    Later versions in `versions` override earlier versions for the same logical member, add in-scope paths,
     and inherit untouched paths from earlier versions. All folded versions are recorded in the immutable
     audit watermark so L2 never replays them, while newer tail deliveries evolve naturally into rev_0002+.
     """
+    from .file_identity import analyze_delivery_identities, is_in_effective_scope, plan_delivery_merge
     from .ip_partition import is_member_allowed
-    from .path_config import excluded_versions, ignored_unadopted_files
+    from .path_config import (
+        effective_exclude_patterns,
+        effective_path_normalization,
+        effective_scope_policy,
+        excluded_versions,
+        ignored_unadopted_files,
+    )
     if not isinstance(versions, (list, tuple)) or not versions or any(not isinstance(v, str) or not v for v in versions):
         raise ValueError('初始化交付版本列表不能为空')
     if len(set(versions)) != len(versions):
@@ -578,26 +607,67 @@ def initialize_from_deliveries(
         deliveries = _deliveries(folder, vendor, library)
         excluded = excluded_versions(work, vendor, library)
         ignored = ignored_unadopted_files(work, vendor, library)
+        norm_policy = effective_path_normalization(work, vendor, library)
+        eff_scope = scope_mode if scope_mode is not None else effective_scope_policy(work, vendor, library)
+        eff_excl = exclude_patterns if exclude_patterns is not None else effective_exclude_patterns(work, vendor, library)
         eff_membership = membership if membership is not None else _track_membership(work, vendor, library, ip)
-        members: dict[tuple[str, str], str] = {}
-        for version in versions:
-            if version not in deliveries:
-                raise ValueError(f'来源版本不存在: {version}')
-            if version in excluded:
-                raise ValueError(f'来源版本已被排除: {version}')
-            delivery = deliveries[version]
-            for view, paths in sorted((delivery.get('views') or {}).items()):
-                for rel in sorted(paths):
-                    if eff_membership is not None and not is_member_allowed(eff_membership, version, view, rel):
-                        continue
-                    if (view, rel) not in ignored:
-                        members[(view, rel)] = version
+
+        def _fold_with_scope(active_scope: str) -> tuple[dict[tuple[str, str], str], list[dict]]:
+            f_members: dict[tuple[str, str], str] = {}
+            id_by_ver: dict[str, dict] = {}
+            f_relocs: list[dict] = []
+            for version in versions:
+                if version not in deliveries:
+                    raise ValueError(f'来源版本不存在: {version}')
+                if version in excluded:
+                    raise ValueError(f'来源版本已被排除: {version}')
+                delivery = deliveries[version]
+                d_id = analyze_delivery_identities(delivery.get('views') or {}, policy=norm_policy)
+                ops_set, ops_remove, ops_relocs, _, _ = plan_delivery_merge(
+                    f_members,
+                    delivery.get('views') or {},
+                    version,
+                    old_id_by_ver=id_by_ver,
+                    inc_id=d_id,
+                    policy=norm_policy,
+                    is_allowed=(
+                        (lambda v, r, ver=version: is_member_allowed(eff_membership, ver, v, r))
+                        if eff_membership is not None else None
+                    ),
+                    allow_new=(
+                        lambda v, r, cur_id=d_id, sc=active_scope: is_in_effective_scope(
+                            v,
+                            r,
+                            canonical_path=cur_id['by_rel'].get((v, r), r),
+                            scope=sc,
+                            exclude_patterns=eff_excl,
+                            formal_manifest=formal_manifest,
+                        )
+                    ),
+                    can_replace=lambda _ov: True,
+                    include_new=True,
+                    ignored=ignored,
+                    skip_ignored_all=True,
+                )
+                for rem in ops_remove:
+                    f_members.pop((rem['view'], rem['path']), None)
+                for item in ops_set:
+                    f_members[(item['view'], item['path'])] = item['version']
+                if ops_relocs:
+                    f_relocs.extend(ops_relocs)
+                id_by_ver[version] = d_id
+            return f_members, f_relocs
+
+        members, fold_relocations = _fold_with_scope(eff_scope)
+        if not members and eff_scope in ('auto', 'technical_only'):
+            # Pure-DOC/OTHER delivery fallback so non-EDA-only deliveries never fail initialization.
+            members, fold_relocations = _fold_with_scope('all_files')
         views: dict[str, dict[str, list[str]]] = {}
         for (view, rel), ver in sorted(members.items()):
             views.setdefault(view, {}).setdefault(ver, []).append(rel)
         if not views:
             raise ValueError(f'来源版本不含可初始化成员: {", ".join(versions)}')
-        row = _make(vendor, library, 1, views, business_ip=ip, ip_type=ip_type)
+        row = _make(vendor, library, 1, views, business_ip=ip, ip_type=ip_type, relocations=fold_relocations or None)
         history = _history(folder, library, business_ip=ip)
         if history:
             if history[0][2]['views'] == row['views']:
@@ -664,7 +734,13 @@ def _candidate(
 ):
     from .ip_partition import is_member_allowed
     ip = _norm_business_ip(business_ip)
-    if not isinstance(operations, dict) or set(operations) != {'set', 'remove'} or not isinstance(operations['set'], list) or not isinstance(operations['remove'], list):
+    if (
+        not isinstance(operations, dict)
+        or not {'set', 'remove'} <= set(operations)
+        or not set(operations) <= {'set', 'remove', 'relocations'}
+        or not isinstance(operations['set'], list)
+        or not isinstance(operations['remove'], list)
+    ):
         raise ValueError('操作必须包含 set 与 remove 数组')
     if history is None:
         history = _history(folder, library, business_ip=ip)
@@ -719,12 +795,11 @@ def _candidate(
         for paths in views.get(item['view'], {}).values():
             if item['path'] in paths:
                 paths.remove(item['path'])
-    row = _make(vendor, library, history[-1][0] + 1, views, business_ip=ip, ip_type=eff_ip_type)
+    relocs = operations.get('relocations')
+    if relocs is not None and not isinstance(relocs, list):
+        raise ValueError('relocations 必须为数组')
+    row = _make(vendor, library, history[-1][0] + 1, views, business_ip=ip, ip_type=eff_ip_type, relocations=relocs or None)
     return history, last, row
-
-
-def _flat(views):
-    return {(view, path): version for view, versions in views.items() for version, paths in versions.items() for path in paths}
 
 
 def preview_update(work, vendor, library, operations, *, business_ip=None):
@@ -761,8 +836,8 @@ def apply_update(work, vendor, library, operations, *, expected_parent, actor='l
         watermark = _compute_manual_watermark(folder, work, vendor, library, business_ip=ip, allowed_versions=allowed)
         res = _save(folder, library, history[-1][0] + 1, row, work, actor=actor, action='UPDATE', watermark_versions=watermark, business_ip=ip)
         _sync_watermark_cache(folder, watermark, business_ip=ip)
-    from .catalog_projection import sync_library_projection
-    sync_library_projection(work, vendor, library)
+    from ._projection_events import notify_library_changed
+    notify_library_changed(work, vendor, library)
     return res
 
 
@@ -782,8 +857,8 @@ def update_effective(work, vendor, library, operations, *, actor='local', busine
         watermark = _compute_manual_watermark(folder, work, vendor, library, business_ip=ip, allowed_versions=allowed)
         res = _save(folder, library, history[-1][0] + 1, row, work, actor=actor, action='UPDATE', watermark_versions=watermark, business_ip=ip)
         _sync_watermark_cache(folder, watermark, business_ip=ip)
-    from .catalog_projection import sync_library_projection
-    sync_library_projection(work, vendor, library)
+    from ._projection_events import notify_library_changed
+    notify_library_changed(work, vendor, library)
     return res
 
 
@@ -798,23 +873,34 @@ def preview_delivery(work, vendor, library, version, *, business_ip=None, includ
             raise ValueError('需要先初始化有效版本')
         if version not in deliveries:
             raise ValueError('来源版本不存在')
-        from .path_config import excluded_versions, ignored_unadopted_files
+        from .file_identity import analyze_delivery_identities, plan_delivery_merge
+        from .path_config import effective_path_normalization, excluded_versions, ignored_unadopted_files
         if version in excluded_versions(work, vendor, library):
             raise ValueError('来源版本已被排除')
         old = _flat(history[-1][2]['views'])
         delivery = deliveries[version]
         ignored = ignored_unadopted_files(work, vendor, library)
-        ops_set = [
-            {'view': v, 'version': version, 'path': p}
-            for v, p in sorted(old)
-            if p in delivery['views'].get(v, []) and old[(v, p)] != version
-        ]
-        if include_new:
-            for v, paths in sorted((delivery.get('views') or {}).items()):
-                for p in sorted(paths):
-                    if (v, p) not in old and (v, p) not in ignored:
-                        ops_set.append({'view': v, 'version': version, 'path': p})
-        operations = {'set': ops_set, 'remove': []}
+        norm_policy = effective_path_normalization(work, vendor, library)
+        old_id_by_ver = {
+            v: analyze_delivery_identities(deliveries[v].get('views') or {}, policy=norm_policy)
+            for v in {ov for ov in old.values() if ov in deliveries}
+        }
+        inc_id = analyze_delivery_identities(delivery.get('views') or {}, policy=norm_policy)
+        ops_set, ops_remove, ops_relocs, _, _ = plan_delivery_merge(
+            old,
+            delivery.get('views') or {},
+            version,
+            old_id_by_ver=old_id_by_ver,
+            inc_id=inc_id,
+            policy=norm_policy,
+            can_replace=lambda ov: ov != version,
+            include_new=include_new,
+            ignored=ignored,
+            skip_ignored_all=False,
+        )
+        operations = {'set': ops_set, 'remove': ops_remove}
+        if ops_relocs:
+            operations['relocations'] = ops_relocs
         _, last, row = _candidate(folder, vendor, library, operations, work=work, business_ip=ip)
         after = _flat(row['views'])
         changes = [
@@ -867,6 +953,32 @@ def restore_revision(work, vendor, library, revision, *, expected_parent, actor=
         watermark = _compute_manual_watermark(folder, work, vendor, library, business_ip=ip, allowed_versions=allowed)
         res = _save(folder, library, history[-1][0] + 1, row, work, actor=actor, action='RESTORE:' + revision, watermark_versions=watermark, business_ip=ip)
         _sync_watermark_cache(folder, watermark, business_ip=ip)
-    from .catalog_projection import sync_library_projection
-    sync_library_projection(work, vendor, library)
+    from ._projection_events import notify_library_changed
+    notify_library_changed(work, vendor, library)
     return res
+
+
+def preview_restore(work, vendor: str, library: str, revision: str, *, business_ip=None) -> dict:
+    """Single canonical read-only preview for restoring an earlier effective revision (shared by Web & API)."""
+    ip = _norm_business_ip(business_ip)
+    folder = library_folder(work, vendor, library)
+    hist = _history(folder, library, business_ip=ip)
+    by_rev = {row['revision']: row for _, _, row in hist}
+    if not hist or revision not in by_rev:
+        raise ValueError('有效版本不存在')
+    parent_row = hist[-1][2]
+    target_row = by_rev[revision]
+    a = _flat(parent_row['views'])
+    b = _flat(target_row['views'])
+    changes = [
+        {'view': v, 'path': p, 'before': a.get((v, p)), 'after': b.get((v, p))}
+        for v, p in sorted(a.keys() | b.keys())
+        if a.get((v, p)) != b.get((v, p))
+    ]
+    issues = restore_issues(work, vendor, library, target_row['views'])
+    return {
+        'parent': parent_row['revision'],
+        'revision': revision,
+        'changes': changes,
+        'issues': issues,
+    }

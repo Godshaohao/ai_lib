@@ -8,7 +8,7 @@
   <div class="toolbar-group">
     <div class="seg" role="group" aria-label="按归档类别筛选">
       <a class="{{ 'active' if not inv.query.json_layer else '' }}" href="{{ url_for(endpoint, _anchor=anchor, json_layer='', json_status=inv.query.json_status, **_base) }}">全部 <span class="seg-cnt num">{{ inv.counts.total }}</span></a>
-      {% for value, label in [('L1', '来源归档'), ('L2', '有效版本'), ('L3', '文件索引'), ('WORKSPACE', '工作区')] if value != 'WORKSPACE' or libraries is not none %}
+      {% for value, label in [('L1', '来源归档'), ('L2', '合成有效版本'), ('L3', '文件索引'), ('WORKSPACE', '工作区')] if value != 'WORKSPACE' or libraries is not none %}
         {% set _cnt = inv.counts.get(value, 0) %}
         <a class="{{ 'active' if inv.query.json_layer == value else '' }}" href="{{ url_for(endpoint, _anchor=anchor, json_layer=('' if inv.query.json_layer == value else value), json_status=inv.query.json_status, **_base) }}">{{ label }} <span class="seg-cnt num">{{ _cnt }}</span></a>
       {% endfor %}

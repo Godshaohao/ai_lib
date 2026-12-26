@@ -1,0 +1,116 @@
+  {% set _res_zh = {'PASS': '通过', 'FAIL': '失败', 'INCONCLUSIVE': '无法判定'} %}
+  <div class="page-head page-head-compact page-head-tight">
+    <div class="page-title-group">
+      <h1><span translate="no">{{ library }}{% if report_ip %} / {{ report_ip }}{% endif %}</span> 跨版本演进矩阵</h1>
+      <p class="title-meta" title="{{ data.overall_name }}">版本签核：{% if data.accepted_revision %}<strong class="mono" translate="no">{{ data.accepted_revision }}</strong>{% else %}待签核{% endif %}{% if report_ip_type %} · <span translate="no">{{ report_ip_type }}</span>{% endif %}</p>
+    </div>
+    <div class="toolbar-group">
+      <a class="btn secondary btn-sm" href="{{ report_return_url }}">
+        <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
+        返回当前库
+      </a>
+      <details class="action-menu">
+        <summary class="btn secondary btn-sm">导出报告 ▾</summary>
+        <div class="action-menu-pop">
+          <a class="action-menu-item" href="{{ url_for('overall_export_html',vendor=vendor,library=library,name=data.overall_name) }}">导出离线 HTML</a>
+          {% if data.excel_name %}
+          <a class="action-menu-item" href="{{ url_for('artifact',vendor=vendor,library=library,name=data.excel_name) }}">导出 Excel</a>
+          {% endif %}
+          <a class="action-menu-item" href="{{ url_for('artifact',vendor=vendor,library=library,name=data.overall_name) }}">下载汇总 JSON</a>
+        </div>
+      </details>
+    </div>
+  </div>
+
+  <div class="kpi-strip kpi-strip-compact" aria-label="多版本汇总核心指标">
+    <div class="kpi-cell">
+      <div class="kpi-head"><span class="kpi-label">覆盖合成有效版本</span></div>
+      <div class="kpi-val">{{ data.totals.revisions }}<span class="kpi-denom">版</span></div>
+      <div class="kpi-sub">已签核：{{ data.accepted_revision or '暂无' }}</div>
+    </div>
+    <div class="kpi-cell ok">
+      <div class="kpi-head"><span class="kpi-label">范围通过</span></div>
+      <div class="kpi-val">{{ data.totals.pass_count }}<span class="kpi-denom">版</span></div>
+      <div class="kpi-sub">部分/无法判定 {{ data.totals.partial_count }} 版</div>
+    </div>
+    <div class="kpi-cell {{ 'fail' if data.totals.fail_count > 0 else '' }}">
+      <div class="kpi-head"><span class="kpi-label">质检失败</span></div>
+      <div class="kpi-val">{{ data.totals.fail_count }}<span class="kpi-denom">版</span></div>
+      <div class="kpi-sub">累计失败 {{ data.totals.failed_checks_total }} 条</div>
+    </div>
+    <div class="kpi-cell">
+      <div class="kpi-head"><span class="kpi-label">累计内容差异</span></div>
+      <div class="kpi-val">{{ data.totals.content_diff_files_total }}<span class="kpi-denom">文件</span></div>
+    </div>
+  </div>
+
+  {% if data.view_trend_html %}
+  {{ data.view_trend_html|safe }}
+  {% endif %}
+
+  <section class="card" aria-label="各合成有效版本检查汇总矩阵">
+    <div class="card-head">
+      <h2>跨版本检查结果矩阵 <span class="muted text-xs num" style="font-weight:400">· {{ data.versions|length }} 版</span></h2>
+    </div>
+    <div class="table-wrap">
+      <table id="overall-versions-table" class="table-dense">
+        <thead>
+          <tr>
+            <th scope="col" class="w-170">合成有效版本与基线</th>
+            <th scope="col" class="w-190">质量结论</th>
+            <th scope="col" class="w-150">解析覆盖</th>
+            <th scope="col" class="w-150">差异与规则</th>
+            <th scope="col">规则摘要</th>
+            <th scope="col" class="w-130 align-right">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in data.versions %}
+          <tr>
+            <td class="nowrap">
+              <span class="inline-cell-row">
+                <strong class="mono" translate="no">{{ row.revision }}</strong>
+                {% if row.is_accepted %}<span class="state-ok-quiet text-xs"><span class="dot" aria-hidden="true"></span>已签核</span>{% endif %}
+                {% if row.baseline %}<span class="muted text-xs mono" translate="no">对比 {{ row.baseline|baseline_label }}</span>{% endif %}
+              </span>
+            </td>
+            <td class="nowrap" title="{{ row.run_at or '' }}">
+              <span class="tag {{ row.quality.cls }} tag-sm"><span class="dot" aria-hidden="true"></span>{{ row.quality.text|web_quality_label }}</span>
+            </td>
+            <td class="num nowrap">
+              <span class="inline-cell-row">
+                <strong>{{ row.parsed_files }}/{{ row.total_files }}</strong>
+                <span class="cov-mini-bar" aria-hidden="true"><span class="cov-mini-fill" style="width:{{ row.parsed_pct }}%"></span></span>
+              </span>
+            </td>
+            <td class="num text-xs nowrap">
+              {% if row.diff_files %}<span class="text-warn">Δ{{ row.diff_files }}</span> · {% endif %}失败 {{ row.failed_checks }} / 无法判定 {{ row.inconclusive_checks }}
+            </td>
+            <td>
+              {% if row.checks %}
+                <div class="sync-lib-pills">
+                  {% for c in row.checks %}
+                  {% set c_res = c.result or c.status or 'INCONCLUSIVE' %}
+                  <span class="tag {{ 'tag-new' if c_res=='PASS' else ('tag-failed' if c_res=='FAIL' else 'tag-partial') }} tag-sm" title="{{ c.check_id }}">{{ c.check_id|short_rule_title(c.check_id) }}: {{ _res_zh.get(c_res, c_res) }}</span>
+                  {% endfor %}
+                </div>
+              {% else %}
+                <span class="muted text-xs">—</span>
+              {% endif %}
+            </td>
+            <td class="align-right nowrap">
+              {% if row.check_name %}
+              <span class="inline-cell-row" style="justify-content:flex-end">
+                <a class="cell-link-muted" href="{{ url_for('check_view_page',vendor=vendor,library=library,name=row.check_name) }}">查看报告</a>
+                <a class="cell-link-muted" href="{{ url_for('check_export_html',vendor=vendor,library=library,name=row.check_name) }}">HTML</a>
+              </span>
+              {% else %}
+              <span class="muted text-xs">—</span>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>

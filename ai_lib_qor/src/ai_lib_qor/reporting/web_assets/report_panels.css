@@ -1,0 +1,71 @@
+/* AI LIB Shared Report Panel Components (Layer 5 Single Source for Web + Offline HTML) */
+
+/* Compact PVT / RC Corner Path Ellipsis (single-line ellipsis + full-path hover title) */
+.pvt-col-path{
+  width:340px;
+  min-width:240px;
+  max-width:360px;
+}
+.pvt-ellip,
+#pvt-inventory-table td.col-path .pvt-stem,
+#pvt-inventory-table td.col-path .pvt-path-line,
+#pvt-inventory-table td.col-path .sub-text{
+  display:block;
+  max-width:340px;
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  word-break:normal;
+}
+#pvt-inventory-table{
+  width:100%;
+  min-width:880px;
+}
+#pvt-inventory-table th.col-path,
+#pvt-inventory-table td.col-path{
+  width:340px;
+  min-width:240px;
+  max-width:360px;
+}
+
+/* Macro Physical & Interface Summary Panel */
+.macro-kpi-strip{
+  display:flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:16px;
+  padding:9px 18px;
+  background:var(--surface-muted);
+  border-bottom:1px solid var(--border-subtle);
+  font-size:12.5px;
+  color:var(--ink-secondary);
+  font-variant-numeric:tabular-nums;
+}
+.macro-kpi-item strong{
+  font-family:var(--font-mono);
+  color:var(--ink);
+  margin-left:4px;
+}
+.macro-kpi-item.is-warn strong{
+  color:var(--amber);
+}
+.macro-pin-row{
+  display:inline-flex;
+  align-items:center;
+  flex-wrap:wrap;
+  gap:4px;
+}
+.macro-pg-wrap{
+  display:flex;
+  flex-wrap:wrap;
+  gap:4px;
+}
+.macro-num-cell{
+  text-align:right;
+  font-family:var(--font-mono);
+  font-variant-numeric:tabular-nums;
+  white-space:nowrap;
+}
+.tag-dir-in,.dir-in{background:var(--dir-in-bg);color:var(--dir-in-fg);border-color:transparent}
+.tag-dir-out,.dir-out{background:var(--dir-out-bg);color:var(--dir-out-fg);border-color:transparent}
+.tag-dir-inout,.dir-io{background:var(--dir-inout-bg);color:var(--dir-inout-fg);border-color:transparent}

@@ -1,0 +1,99 @@
+{% if organizer_state %}
+<section class="card org-organizer-card" aria-label="交付顺序与分组面板">
+  <div class="card-head">
+    <div>
+      <h2>交付顺序与多业务 IP 归属管理</h2>
+      <p>目录日期优先拖拽/↑↓ 排序，每行可整包多选业务 IP（自动保留已拆分文件明细），草稿确认后统一更新有效版与索引。</p>
+    </div>
+  </div>
+
+  <!-- 业务 IP 列表维护与视图切换条（单轨/多轨均可用） -->
+  <div class="org-ip-manager" id="org-ip-manager" role="region" aria-label="业务 IP 列表维护">
+    <div class="org-ip-manager-left">
+      <span class="org-ip-manager-label">业务 IP</span>
+      <div class="org-ip-chip-list" id="org-ip-chip-list"></div>
+      <div class="org-ip-add-wrap">
+        <input type="text" id="org-new-ip-input" class="ctrl-sm mono" aria-label="新增业务 IP 名称" placeholder="新增业务 IP（如 PCIE_PHY）" autocomplete="off" spellcheck="false">
+        <button type="button" id="org-add-ip-btn" class="secondary btn-xs">+ 添加 IP</button>
+      </div>
+    </div>
+    <div class="org-ip-manager-right" id="org-view-mode-wrap" hidden>
+      <div class="seg" id="org-view-mode-seg" role="group" aria-label="组织视图切换">
+        <button type="button" data-org-view="timeline" class="active" aria-pressed="true">总时间轴（每行多选 IP）</button>
+        <button type="button" data-org-view="tracks" aria-pressed="false">按 IP 轨道分组</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="org-filter-bar" id="org-filter-bar" role="region" aria-label="交付列表快捷筛选">
+    <div class="toolbar-group">
+      <div class="seg" id="org-scope-seg" role="group" aria-label="按分组与归属切换"></div>
+      <div class="filter-chip-group" id="org-view-chips" role="group" aria-label="按 View 筛选"></div>
+    </div>
+    <div class="toolbar-group">
+      <div class="search-wrap">
+        <svg class="ico ico-sm search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input type="search" id="org-search-input" class="search-input ctrl-sm" aria-label="搜索交付批次、业务 IP 或 View" placeholder="搜索交付批次、业务 IP 或 View…" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="filter-feedback">
+        <span id="org-filter-count" class="muted text-xs num" aria-live="polite"></span>
+        <button type="button" id="org-filter-reset" class="ghost btn-xs" hidden>重置</button>
+      </div>
+    </div>
+  </div>
+
+  {% if organizer_state.order_error %}
+  <div class="org-toast org-toast-warn" role="status">当前存在待确认排序：{{ organizer_state.order_error }}。请在下方调整顺序后点击「保存并更新有效版与索引」。</div>
+  {% endif %}
+  <div id="org-inline-toast" class="org-toast" hidden role="status" aria-live="polite"></div>
+
+  <!-- 批量操作工具条（勾选 >=1 行时自动浮现） -->
+  <div id="org-batch-bar" class="org-batch-bar" hidden>
+    <div class="toolbar-group">
+      <strong id="org-batch-count" class="num">已选 0 个交付</strong>
+      <label for="org-batch-target" class="context-field-label">批量移动到</label>
+      <select id="org-batch-target" class="ctrl-sm" aria-label="选择批量移动目标"></select>
+      <button type="button" id="org-batch-apply" class="btn-sm">应用到草稿</button>
+    </div>
+    <button type="button" id="org-batch-clear" class="ghost btn-xs">取消勾选</button>
+  </div>
+
+  <!-- 分组与顺序主体（由 sequence_organizer.js 渲染分组与交互） -->
+  <div id="org-board" class="org-board" aria-label="交付归属与顺序列表"></div>
+
+  <!-- 底部草稿预览与无损归档重建确认条 -->
+  <div id="org-draft-bar" class="org-draft-bar" hidden>
+    <div class="org-draft-info">
+      <strong id="org-draft-summary">待保存草稿</strong>
+      <div id="org-draft-impact" class="org-draft-impact"></div>
+      <label id="org-rebuild-wrap" class="check-inline org-rebuild-opt" hidden>
+        <input type="checkbox" id="org-rebuild-checkbox">
+        <span id="org-rebuild-label">无损归档旧版并按新顺序重建有效版与索引</span>
+      </label>
+    </div>
+    <div class="toolbar-group">
+      <button type="button" id="org-reset-btn" class="secondary btn-sm">撤销全部</button>
+      <button type="button" id="org-apply-btn" class="btn-sm">保存并更新有效版与索引</button>
+    </div>
+  </div>
+</section>
+
+<div id="org-context-menu" class="org-ctx-menu" role="menu" aria-label="交付快捷操作菜单" hidden></div>
+<div id="org-inspector-backdrop" class="org-drawer-backdrop" hidden></div>
+<aside id="org-inspector-drawer" class="org-drawer" role="dialog" aria-labelledby="org-drawer-title" hidden>
+  <div class="org-drawer-head">
+    <div class="min-w-0">
+      <div class="org-drawer-eyebrow">交付文件与命中证据预览（不打断草稿）</div>
+      <h3 id="org-drawer-title" class="mono" translate="no">—</h3>
+    </div>
+    <button type="button" id="org-drawer-close" class="ghost btn-xs" aria-label="关闭证据抽屉">关闭 ✕</button>
+  </div>
+  <div id="org-drawer-body" class="org-drawer-body"></div>
+</aside>
+<script id="organizer-initial-data" type="application/json">{{ organizer_state|tojson }}</script>
+<script src="{{ url_for('static', filename='sequence_organizer.js') }}"></script>
+{% else %}
+<div class="empty-state">
+  <p class="empty-state-title">暂无可管理的交付记录</p>
+</div>
+{% endif %}

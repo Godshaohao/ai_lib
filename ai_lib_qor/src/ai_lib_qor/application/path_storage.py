@@ -14,18 +14,25 @@ from ai_lib_qor.versions.store import locked, validate
 
 _SEG = r'[A-Za-z0-9][A-Za-z0-9_.-]{0,127}'
 _RUN_TAG = r'(?:run_[a-f0-9]{32}|[0-9]{8}(?:_[0-9]+)?)'
-_LAZY_EXCEL_RE = re.compile(rf'^check(?:__{_SEG}__|_{_SEG}_|_)rev_[0-9]+_{_RUN_TAG}\.xlsx\Z')
-_FORMAL_EXCEL_RE = re.compile(rf'^formal_check(?:__{_SEG}__|_){_SEG}_{_RUN_TAG}\.xlsx\Z')
+_LAZY_EXCEL_RE = re.compile(rf'^check(?:__{_SEG}__|_{_SEG}_|_)rev_[0-9]+_{_RUN_TAG}\.(?:xlsx|html)\Z')
+_FORMAL_EXCEL_RE = re.compile(rf'^formal_check(?:__{_SEG}__|_){_SEG}_{_RUN_TAG}\.(?:xlsx|html)\Z')
 
 AUTHORITATIVE_BUCKETS = ('delivery', 'formal', 'effective', 'check_json', 'audit', 'config')
 REBUILDABLE_BUCKETS = ('file_index', 'facts_pool', 'excel_cache')
 ALL_BUCKETS = (*AUTHORITATIVE_BUCKETS, *REBUILDABLE_BUCKETS, 'other')
 
 
+def _catalog_cache_files(database: Path):
+    for suffix in ('', '-wal', '-shm', '-journal'):
+        path = database.with_name(database.name + suffix)
+        if not path.is_symlink() and path.is_file():
+            yield path
+
+
 def _classify_file(folder: Path, path: Path) -> str:
     name = path.name
     parent_name = path.parent.name
-    if name == 'ip_partition.json':
+    if name in ('ip_partition.json', 'view_pairing.json'):
         return 'config'
     if name.startswith('delivery_') and name.endswith('.json'):
         return 'delivery'
@@ -36,13 +43,13 @@ def _classify_file(folder: Path, path: Path) -> str:
     if name.startswith('effective_') and name.endswith('.json'):
         return 'effective'
     if (
-        name in ('file_index.json', '.file_index_manifest.json', '.auto_effective_state.json', '.view_extensions_state.json')
+        name in ('file_index.json', '.file_index_manifest.json', '.auto_effective_state.json', '.view_extensions_state.json', '.fingerprint_cache.json')
         or (name.startswith('.auto_effective_state__') and name.endswith('.json'))
     ):
         return 'file_index'
     if parent_name == 'facts' or name.startswith('fact_ca_') or (name.startswith('facts_') and name.endswith('.json')):
         return 'facts_pool'
-    if name.endswith('.xlsx'):
+    if name.endswith(('.xlsx', '.html')):
         return 'excel_cache'
     if name.endswith('.tsv') or name.endswith('.jsonl'):
         return 'audit'
@@ -86,7 +93,7 @@ def _measure_folder(folder: Path, *, watched=None):
     bytes_by_kind = {k: 0 for k in ALL_BUCKETS}
     files_by_kind = {k: 0 for k in ALL_BUCKETS}
     legacy_root_files = []
-    allowed_root = {'file_index.json', '.file_index_manifest.json', '.versions.lock', '.auto_effective_state.json', 'ip_partition.json'}
+    allowed_root = {'file_index.json', '.file_index_manifest.json', '.versions.lock', '.auto_effective_state.json', 'ip_partition.json', 'view_pairing.json'}
     stack = [folder]
     while stack:
         cur = stack.pop()
@@ -203,13 +210,13 @@ def storage_stats(work, *, vendor=None, library=None, cache=None):
         for p in sorted(root.iterdir()):
             if p.is_file() and not p.is_symlink():
                 root_files[p.name] = p.stat().st_size
-        cat_dir = root / '.catalog'
+        from .catalog_projection import catalog_db_path
+        cat_db = catalog_db_path(root)
+        cat_dir = cat_db.parent
         if cat_dir.is_dir() and not cat_dir.is_symlink():
-            for cp in sorted(cat_dir.iterdir()):
-                if cp.is_file() and not cp.is_symlink():
-                    sz = cp.stat().st_size
-                    catalog_bytes += sz
-                    catalog_files += 1
+            for cp in _catalog_cache_files(cat_db):
+                catalog_bytes += cp.stat().st_size
+                catalog_files += 1
 
     root_bytes = sum(root_files.values())
     auth_total = sum(totals_bytes[k] for k in AUTHORITATIVE_BUCKETS)
@@ -243,7 +250,12 @@ def clean_cache(work, *, clean_excel=True, clean_orphan_facts=False, clean_catal
         with locked(folder):
             log_dir = folder / 'log'
             if clean_excel and log_dir.is_dir() and not log_dir.is_symlink():
-                excel_candidates = sorted([*log_dir.glob('check_*.xlsx'), *log_dir.glob('formal_check_*.xlsx')])
+                excel_candidates = sorted([
+                    *log_dir.glob('check_*.xlsx'),
+                    *log_dir.glob('check_*.html'),
+                    *log_dir.glob('formal_check_*.xlsx'),
+                    *log_dir.glob('formal_check_*.html'),
+                ])
                 for xlsx in excel_candidates:
                     is_formal_xlsx = bool(_FORMAL_EXCEL_RE.fullmatch(xlsx.name))
                     if xlsx.is_symlink() or not xlsx.is_file() or (not is_formal_xlsx and not _LAZY_EXCEL_RE.fullmatch(xlsx.name)):
@@ -259,16 +271,18 @@ def clean_cache(work, *, clean_excel=True, clean_orphan_facts=False, clean_catal
                         skipped.append({'path': str(xlsx), 'reason': 'invalid_backing_json'})
                         continue
                     size = xlsx.stat().st_size
+                    ext = xlsx.suffix
                     if not dry_run:
                         xlsx.unlink()
                         if is_formal_xlsx:
+                            nl_tok = re.sub(r'[^A-Za-z0-9._-]+', '_', str(report.get('nl_version') or '').strip()) or 'NL'
                             ptr_name = (
-                                f"latest_formal_check__{report['business_ip']}__{report['nl_version']}.xlsx"
+                                f"latest_formal_check__{report['business_ip']}__{nl_tok}{ext}"
                                 if report.get('business_ip')
-                                else f"latest_formal_check_{report['nl_version']}.xlsx"
+                                else f"latest_formal_check_{nl_tok}{ext}"
                             )
                         else:
-                            ptr_name = f"latest_check__{report['business_ip']}.xlsx" if report.get('business_ip') else 'latest_check.xlsx'
+                            ptr_name = f"latest_check__{report['business_ip']}{ext}" if report.get('business_ip') else f'latest_check{ext}'
                         latest_xlsx = folder / ptr_name
                         if latest_xlsx.is_symlink() and os.readlink(latest_xlsx) == f'log/{xlsx.name}':
                             latest_xlsx.unlink()
@@ -279,10 +293,19 @@ def clean_cache(work, *, clean_excel=True, clean_orphan_facts=False, clean_catal
                 facts_dir = folder / 'facts'
                 if facts_dir.is_dir() and not facts_dir.is_symlink():
                     referenced = set()
+                    arch_checks = []
+                    arch_root = root / 'archive'
+                    if arch_root.is_dir() and not arch_root.is_symlink():
+                        for arch_run in arch_root.iterdir():
+                            lib_arch = arch_run / v / lib
+                            if lib_arch.is_dir() and not lib_arch.is_symlink():
+                                arch_checks.extend(lib_arch.rglob('check_*.json'))
+                                arch_checks.extend(lib_arch.rglob('formal_check_*.json'))
                     check_globs = [
                         *folder.glob('check_run_*.json'),
                         *(log_dir.glob('check_*.json') if log_dir.is_dir() else []),
                         *(log_dir.glob('formal_check_*.json') if log_dir.is_dir() else []),
+                        *arch_checks,
                     ]
                     for cj in check_globs:
                         if cj.is_symlink() or not cj.is_file():
@@ -308,20 +331,18 @@ def clean_cache(work, *, clean_excel=True, clean_orphan_facts=False, clean_catal
                                 freed_bytes += size
 
     if clean_catalog and not vendor:
-        cat_dir = root / '.catalog'
+        from .catalog_projection import catalog_db_path, invalidate_projection_freshness_cache
+        cat_db = catalog_db_path(root)
+        cat_dir = cat_db.parent
         if cat_dir.is_dir() and not cat_dir.is_symlink():
             with locked(cat_dir):
-                for cp in sorted(cat_dir.iterdir()):
-                    if cp.is_symlink() or not cp.is_file():
-                        continue
-                    if cp.name.startswith('projection.sqlite'):
-                        size = cp.stat().st_size
-                        if not dry_run:
-                            cp.unlink()
-                        removed.append({'vendor': '', 'library': '', 'kind': 'catalog_cache', 'file': f'.catalog/{cp.name}', 'bytes': size})
-                        freed_bytes += size
+                for cp in _catalog_cache_files(cat_db):
+                    size = cp.stat().st_size
+                    if not dry_run:
+                        cp.unlink()
+                    removed.append({'vendor': '', 'library': '', 'kind': 'catalog_cache', 'file': str(cp.relative_to(root)) if cp.is_relative_to(root) else str(cp), 'bytes': size})
+                    freed_bytes += size
             if not dry_run:
-                from .catalog_projection import invalidate_projection_freshness_cache
                 invalidate_projection_freshness_cache(root)
 
     return {

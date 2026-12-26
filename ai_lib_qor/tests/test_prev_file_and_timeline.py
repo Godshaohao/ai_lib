@@ -128,7 +128,10 @@ class PrevFileAndTimelineTests(unittest.TestCase):
             self.assertTrue(any(log_dir.glob('check_TL_LIB_rev_0001_*.xlsx')))
 
             wb_t1 = openpyxl.load_workbook(tl_path, data_only=True)
-            self.assertEqual(wb_t1.sheetnames, ['00-版本演进时间线', '01-文件演进时间线', '02-规则与异常流水'])
+            self.assertEqual(
+                wb_t1.sheetnames,
+                ['00-版本演进时间线', '01-文件演进时间线', '02-规则与异常流水', '03-Macro与Corner演进'],
+            )
             hdr_t1 = [c.value for c in wb_t1['00-版本演进时间线'][4] if c.value is not None]
             self.assertEqual(hdr_t1, ['演进指标', '有效版 #1 (rev_0001)'])
 

@@ -465,6 +465,7 @@ class TestIpPartitionAndMultiTrack(unittest.TestCase):
                 'PHY_FORMAL': {
                     'ip_type': 'PHY',
                     'ip_list': ['DDR5_PHY', 'PCIE5_PHY'],
+                    'effective_init_policy': 'formal_seed',
                 }
             }
         })
@@ -750,6 +751,7 @@ class TestIpPartitionAndMultiTrack(unittest.TestCase):
                 'PHY_MIX': {
                     'ip_type': 'PHY',
                     'ip_list': ['DDR5_PHY', 'PCIE5_PHY'],
+                    'effective_init_policy': 'formal_seed',
                 }
             }
         })

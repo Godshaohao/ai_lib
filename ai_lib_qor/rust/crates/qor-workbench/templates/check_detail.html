@@ -1,0 +1,230 @@
+{% extends "base.html" %}
+{% block title %}检查报告 · {{ library }} {{ revision }}{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <div class="muted" style="font-size:12px;margin-bottom:3px"><a href="/">工作台</a> / <a href="/path/library?vendor={{ vendor }}&library={{ library }}">{{ vendor }} / {{ library }}</a> / 完整质检报告</div>
+    <h1 class="page-title">{{ library }} · {{ revision }}</h1>
+    <div class="page-sub">报告文件：<code>{{ check_name }}</code> · 检查时间：{{ data.report.run_at }}</div>
+  </div>
+  <div class="actions">
+    <button type="button" class="btn btn-sm" onclick="toggleAgentFloat(true)">✦ 用 pd_lib_agent 分析</button>
+    <a class="btn btn-sm" href="/path/check/export.html?vendor={{ vendor }}&library={{ library }}&name={{ check_name }}">导出离线 HTML</a>
+    <a class="btn btn-sm btn-primary" href="/path/library?vendor={{ vendor }}&library={{ library }}&revision={{ revision }}">返回库决策页</a>
+  </div>
+</div>
+
+<div class="card" aria-label="RAW 与有效版简报">
+  <div class="card-pad" style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px">
+    <div><div class="muted">RAW 来源交付 · 原始文件清单</div><strong class="mono">{{ composition_brief.raw_version or ('多批来源' if composition_brief.source_versions else '来源未记录') }}</strong><div class="muted">{{ composition_brief.raw_file_count if composition_brief.raw_file_count is not none else '文件数未单独统计' }}{% if composition_brief.raw_file_count is not none %} 个文件{% endif %}</div></div>
+    <div><div class="muted">本次检查对象 · 合成有效版</div><strong class="mono">{{ composition_brief.effective_revision }}</strong><div class="muted">有效成员 {{ composition_brief.effective_file_count if composition_brief.effective_file_count is not none else '未知' }} 个{% if composition_brief.base_full %} · FULL 基线 {{ composition_brief.base_full }}{% endif %}</div>{% if composition_brief.source_versions %}<div class="muted">{{ '合成链' if composition_brief.chain_recorded else '成员来源（历史未记录顺序）' }}：{{ composition_brief.source_versions|join(' → ' if composition_brief.chain_recorded else '、') }}</div>{% endif %}</div>
+  </div>
+</div>
+
+<div class="verdict-card tone-{{ data.quality.code }}">
+  <div class="verdict-mid" style="border-bottom:none">
+    <span class="badge b-{{ data.quality.code }}" style="font-size:13px;padding:4px 12px">{{ verdict_badge }}</span>
+    <span style="font-weight:700">{{ verdict_summary }}</span>
+    <span class="muted" style="font-size:12.5px">已解析 <strong>{{ data.parse_counts.get('PARSED', 0) }} / {{ data.file_rows|length }}</strong> 文件</span>
+  </div>
+  {% if data.view_coverage %}
+  <div class="verdict-foot" style="padding-top:0">
+    <div class="vc-bar" style="margin-bottom:0">
+      <span class="muted" style="font-size:11.5px;font-weight:700">各视图解析覆盖：</span>
+      {% for vc in data.view_coverage %}
+      <span class="vc-pill {{ 'has-fail' if vc.failed else '' }}">
+        <strong class="mono">{{ vc.view }}</strong>
+        <span class="mono">{{ vc.parsed }}/{{ vc.total }}</span>
+        <span class="vc-mini"><span class="vc-fill" style="width:{{ vc.parse_pct|round(0) }}%"></span></span>
+      </span>
+      {% endfor %}
+    </div>
+  </div>
+  {% endif %}
+</div>
+
+<!-- Grouped Collapsible Rules (Prevents flat scroll wall on large reports) -->
+<div class="card">
+  <div class="card-head">
+    <h2>规则检查结论（{{ grouped_checks|length }} 类规则 · {{ data.checks|length }} 条）</h2>
+    <div class="actions">
+      <button type="button" class="btn btn-xs" onclick="document.querySelectorAll('#chk-rule-groups details').forEach(d=>d.open=true)">全部展开</button>
+      <button type="button" class="btn btn-xs" onclick="document.querySelectorAll('#chk-rule-groups details').forEach(d=>d.open=false)">全部折叠</button>
+    </div>
+  </div>
+  <div class="card-body" id="chk-rule-groups">
+    {% for g in grouped_checks %}
+    <details class="rule-group prio-{{ g.priority }}" {% if g.priority == 2 or loop.index <= 2 %}open{% endif %}>
+      <summary>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span>{{ g.title }}</span>
+          <code class="mono muted">{{ g.check_id }}</code>
+        </div>
+        <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+          {% if g.fail_count %}<span class="badge b-FAIL">阻断 {{ g.fail_count }}</span>{% endif %}
+          {% if g.inconclusive_count %}<span class="badge b-INCONCLUSIVE">无法判定 {{ g.inconclusive_count }}</span>{% endif %}
+          {% if g.pass_count %}<span class="badge b-PASS">通过 {{ g.pass_count }}</span>{% endif %}
+          {% if g.findings_total %}<span class="badge b-QUIET">{{ g.findings_total }} 差异</span>{% endif %}
+        </div>
+      </summary>
+      <div class="rule-group-body" data-qor-panel data-page-size="25">
+        <div class="table-frame">
+          <table>
+            <thead><tr><th data-sort="severity">结论</th><th data-sort="text">覆盖度</th><th data-sort="num">差异数</th><th data-sort="text">说明</th></tr></thead>
+            <tbody>
+              {% for c in g.entries %}
+              <tr data-result="{{ c.result }}">
+                <td data-sort-val="{{ c.result }}"><span class="badge b-{{ c.result }}">{{ c.result }}</span></td>
+                <td class="muted">{{ c.coverage or 'UNKNOWN' }}</td>
+                <td class="mono">{{ (c.findings or [])|length }}</td>
+                <td>{{ c.detail }}</td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </details>
+    {% endfor %}
+  </div>
+</div>
+
+<!-- Findings detail table -->
+{% if flattened_findings %}
+<div class="card" data-qor-panel data-page-size="25">
+  <div class="card-head">
+    <h2>结构化差异明细（{{ flattened_findings|length }} 条）</h2>
+    <span class="qt-count" data-qt-count></span>
+  </div>
+  <div class="card-body">
+    <div class="filter-bar">
+      <div class="filter-group">
+        <select class="input" data-qt-filter="view">
+          <option value="">全部视图</option>
+          <option value="LEF">LEF</option><option value="LIBERTY">LIBERTY</option><option value="DB">DB</option><option value="VERILOG">VERILOG</option><option value="CDL">CDL</option>
+        </select>
+        <select class="input" data-qt-filter="difftype">
+          <option value="">全部差异类型</option>
+          {% for dt in finding_diff_types %}<option value="{{ dt }}">{{ diff_type_label(dt) }}</option>{% endfor %}
+        </select>
+      </div>
+      <div class="filter-group">
+        <input class="input" style="min-width:240px" data-qt-search placeholder="搜索对象名、引脚或说明…">
+        <button type="button" class="btn btn-xs" data-qt-reset hidden>重置</button>
+      </div>
+    </div>
+    <div class="table-frame">
+      <table>
+        <thead><tr><th data-sort="text">规则</th><th data-sort="text">视图</th><th data-sort="text">对象名</th><th data-sort="text">差异类型</th><th data-sort="text">旧值</th><th data-sort="text">新值</th><th data-sort="text">说明</th></tr></thead>
+        <tbody>
+          {% for f in flattened_findings %}
+          <tr data-view="{{ f.view }}" data-difftype="{{ f.diff_type }}">
+            <td class="mono">{{ f.check_id }}</td>
+            <td class="mono">{{ f.view }}</td>
+            <td class="mono"><strong>{{ f.object_name }}</strong></td>
+            <td><span class="badge b-FAIL">{{ diff_type_label(f.diff_type) }}</span></td>
+            <td class="mono muted">{{ f.old_value }}</td>
+            <td class="mono">{{ f.new_value }}</td>
+            <td>{{ f.detail }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+{% endif %}
+
+<!-- Macro / Cell Summary -->
+{% if macro_summary %}
+<div class="card" data-qor-panel data-page-size="25">
+  <div class="card-head">
+    <h2>Macro / Cell 对象速览（{{ macro_summary|length }} 个）</h2>
+    <span class="qt-count" data-qt-count></span>
+  </div>
+  <div class="card-body">
+    <div class="filter-bar">
+      <div class="filter-group">
+        <div class="seg" data-qt-chip-group="view">
+          <button type="button" class="active" data-val="all">全部视图</button>
+          <button type="button" data-val="LEF">LEF</button>
+          <button type="button" data-val="LIBERTY">LIBERTY</button>
+          <button type="button" data-val="VERILOG">VERILOG</button>
+        </div>
+      </div>
+      <div class="filter-group">
+        <input class="input" style="min-width:220px" data-qt-search placeholder="搜索 Macro / Cell 名称…">
+        <button type="button" class="btn btn-xs" data-qt-reset hidden>重置</button>
+      </div>
+    </div>
+    <div class="table-frame">
+      <table>
+        <thead><tr><th data-sort="text">视图</th><th data-sort="text">对象名</th><th data-sort="num">信号引脚</th><th data-sort="num">PG 引脚</th><th data-sort="text">尺寸</th><th data-sort="text">类别</th><th>明细</th></tr></thead>
+        <tbody>
+          {% for m in macro_summary %}
+          <tr data-view="{{ m.view }}">
+            <td class="mono">{{ m.view }}</td>
+            <td class="mono"><strong>{{ m.name }}</strong></td>
+            <td class="mono">{{ m.pins_count }}</td>
+            <td class="mono">{{ m.pg_pins_count }}</td>
+            <td class="mono muted">{{ m.size }}</td>
+            <td class="muted">{{ m.class }}</td>
+            <td><a href="/path/facts/view?vendor={{ vendor }}&library={{ library }}&check={{ check_name }}&ref={{ m.fact_ref }}">查看对象 →</a></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+{% endif %}
+
+<!-- File Parse Status -->
+<div class="card" data-qor-panel data-page-size="25">
+  <div class="card-head">
+    <h2>文件解析状态清单（{{ data.file_rows|length }} 个）</h2>
+    <span class="qt-count" data-qt-count></span>
+  </div>
+  <div class="card-body">
+    <div class="filter-bar">
+      <div class="filter-group">
+        <select class="input" data-qt-filter="status">
+          <option value="">全部状态</option>
+          <option value="PARSED">已解析</option><option value="FAILED">解析失败</option><option value="SKIPPED">已跳过</option><option value="UNSUPPORTED">暂不支持</option>
+        </select>
+        <select class="input" data-qt-filter="view">
+          <option value="">全部视图</option>
+          <option value="LEF">LEF</option><option value="LIBERTY">LIBERTY</option><option value="DB">DB</option><option value="VERILOG">VERILOG</option><option value="CDL">CDL</option><option value="GDS">GDS</option>
+        </select>
+      </div>
+      <div class="filter-group">
+        <input class="input" style="min-width:240px" data-qt-search placeholder="搜索相对路径或来源版本…">
+        <button type="button" class="btn btn-xs" data-qt-reset hidden>重置</button>
+      </div>
+    </div>
+    <div class="table-frame">
+      <table>
+        <thead><tr><th data-sort="text">视图</th><th data-sort="text">相对路径</th><th data-sort="text">来源版本</th><th data-sort="text">解析状态</th><th>对象明细</th></tr></thead>
+        <tbody>
+          {% for f in data.file_rows %}
+          <tr data-view="{{ f.view }}" data-status="{{ f.parse_status }}">
+            <td class="mono"><strong>{{ f.view }}</strong></td>
+            <td class="mono">{{ f.path }}</td>
+            <td class="mono muted">{{ f.target_version }}</td>
+            <td>{{ f.parse_status | parse_status_label }}</td>
+            <td>
+              {% if f.fact_ref %}
+                <a href="/path/facts/view?vendor={{ vendor }}&library={{ library }}&check={{ check_name }}&ref={{ f.fact_ref }}">查看对象 →</a>
+              {% else %}
+                <span class="muted">—</span>
+              {% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+{% endblock %}

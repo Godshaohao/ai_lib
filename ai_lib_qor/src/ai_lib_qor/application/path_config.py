@@ -4,7 +4,7 @@ import json
 import os
 from pathlib import Path
 
-from ai_lib_qor.sources.config_reader import load_work_config, read_registration_times
+from ai_lib_qor.sources.config_reader import formal_exclusion_paths, load_work_config, read_registration_times
 from ai_lib_qor.versions.store import locked, validate, write_atomic
 
 DEFAULT_WORKBENCH_MAX_WORKERS = 2
@@ -39,7 +39,42 @@ def save_path_config(work, config: dict, *, already_locked: bool = False) -> Pat
             if cp.is_symlink():
                 raise ValueError('来源配置不能为软链接')
             write_atomic(cp, config)
+    from ._projection_events import notify_config_changed
+    notify_config_changed(root)
     return cp
+
+
+def _stable_policy_digest(payload) -> str | None:
+    if not payload:
+        return None
+    import hashlib
+    raw = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
+    return hashlib.sha256(raw.encode('utf-8')).hexdigest()[:16]
+
+
+def config_check_policy_digests(work, vendor: str, library: str, *, ip_type: str | None = None) -> dict[str, str | None]:
+    """Compute compact deterministic digests for check-affecting policies (params, corner table, PVT/RC rules)."""
+    p_params = effective_plugin_params(work, vendor, library, ip_type=ip_type)
+    corner_tbl = None
+    custom_table_file = (p_params.get('LIBERTY_CORNER_COVERAGE') or {}).get('table_file')
+    if custom_table_file and work is not None:
+        try:
+            work_root = Path(work).resolve()
+            cand = Path(str(custom_table_file))
+            cand = cand.resolve() if cand.is_absolute() else (work_root / cand).resolve()
+            if cand.is_relative_to(work_root) and cand.is_file() and not cand.is_symlink():
+                corner_tbl = json.loads(cand.read_text(encoding='utf-8'))
+        except (OSError, ValueError, TypeError):
+            corner_tbl = None
+    if corner_tbl is None:
+        corner_cfg = load_corner_table_config(work)
+        corner_tbl = corner_cfg.get('table') if isinstance(corner_cfg, dict) and corner_cfg.get('exists') else None
+    pvt_rules = effective_pvt_rc_custom_rules(work, vendor, library)
+    return {
+        'plugin_params_digest': _stable_policy_digest(p_params) or 'default',
+        'corner_acceptance_digest': _stable_policy_digest(corner_tbl),
+        'pvt_rc_rules_digest': _stable_policy_digest(pvt_rules),
+    }
 
 
 def _parse_int_range(raw, *, name: str, min_val: int, max_val: int) -> int:
@@ -52,6 +87,39 @@ def _parse_int_range(raw, *, name: str, min_val: int, max_val: int) -> int:
     if not (min_val <= val <= max_val):
         raise ValueError(f'{name} 必须在 {min_val}~{max_val} 之间')
     return val
+
+
+DEFAULT_DIFF_COMMAND = 'vimdiff'
+DIFF_COMMAND_PRESETS: tuple[tuple[str, str], ...] = (
+    ('vimdiff', 'vimdiff（终端分屏对比 · 默认）'),
+    ('gvim -d', 'gvim -d（图形界面 GVim 对比）'),
+    ('gvimdiff', 'gvimdiff（GVim 对比快捷命令）'),
+    ('tkdiff', 'tkdiff（图形界面 TkDiff）'),
+    ('diff -u', 'diff -u（标准统一文本差异）'),
+)
+
+
+def _normalize_diff_command(val, *, name: str = 'workbench.diff_command') -> str | None:
+    if val is None:
+        return None
+    if not isinstance(val, str):
+        raise ValueError(f'{name} 必须为字符串')
+    cleaned = ' '.join(val.strip().split())
+    if not cleaned:
+        return None
+    if len(cleaned) > 120:
+        raise ValueError(f'{name} 长度不能超过 120 字符')
+    if any(ch in cleaned for ch in (';', '|', '&', '`', '$', '\n', '\r', '<', '>')):
+        raise ValueError(f'{name} 包含不安全字符，请仅填对比工具命令及参数（如 vimdiff / gvim -d / tkdiff）')
+    return cleaned
+
+
+def effective_diff_command(work) -> str:
+    """Return workspace-configured terminal diff command (env > path_sources.json > 'vimdiff')."""
+    try:
+        return str(workbench_runtime_settings(work).get('diff_command') or DEFAULT_DIFF_COMMAND)
+    except (OSError, ValueError):
+        return DEFAULT_DIFF_COMMAND
 
 
 def workbench_runtime_settings(work) -> dict:
@@ -72,14 +140,27 @@ def workbench_runtime_settings(work) -> dict:
     max_workers, mw_src = _resolve('max_workers', 'AI_LIB_QOR_MAX_WORKERS', DEFAULT_WORKBENCH_MAX_WORKERS, 1, 32)
     index_ps, idx_src = _resolve('index_page_size', 'AI_LIB_QOR_INDEX_PAGE_SIZE', DEFAULT_INDEX_PAGE_SIZE, 10, 500)
     inv_ps, inv_src = _resolve('json_inventory_page_size', 'AI_LIB_QOR_INVENTORY_PAGE_SIZE', DEFAULT_JSON_INVENTORY_PAGE_SIZE, 10, 500)
+    env_diff = os.environ.get('AI_LIB_QOR_DIFF_COMMAND', '').strip()
+    if env_diff:
+        diff_cmd = _normalize_diff_command(env_diff, name='AI_LIB_QOR_DIFF_COMMAND') or DEFAULT_DIFF_COMMAND
+        diff_src = 'env'
+    elif 'diff_command' in wb and wb['diff_command'] is not None:
+        diff_cmd = _normalize_diff_command(wb['diff_command'], name='workbench.diff_command') or DEFAULT_DIFF_COMMAND
+        diff_src = 'config'
+    else:
+        diff_cmd = DEFAULT_DIFF_COMMAND
+        diff_src = 'default'
     return {
         'max_workers': max_workers,
         'index_page_size': index_ps,
         'json_inventory_page_size': inv_ps,
+        'diff_command': diff_cmd,
+        'diff_command_presets': [{'value': k, 'label': lbl} for k, lbl in DIFF_COMMAND_PRESETS],
         'sources': {
             'max_workers': mw_src,
             'index_page_size': idx_src,
             'json_inventory_page_size': inv_src,
+            'diff_command': diff_src,
         },
     }
 
@@ -230,12 +311,15 @@ def effective_plugin_params(
     return merged
 
 
-def update_options(config, **overrides):
+def update_options(config, *, has_nl_root=None, **overrides):
     result = {}
     for name in ('update_raw', 'update_formal', 'update_index', 'auto_effective'):
         value = overrides.get(name)
         if value is None:
-            value = config.get(name, True)
+            if name == 'update_formal' and 'update_formal' not in config:
+                value = bool(config.get('nl_root')) if has_nl_root is None else bool(has_nl_root)
+            else:
+                value = config.get(name, True)
         if not isinstance(value, bool):
             raise ValueError(name + ' 必须是布尔值')
         result[name] = value
@@ -343,6 +427,98 @@ DEFAULT_LIBERTY_PARSE_FILTER = {
 }
 
 
+EFFECTIVE_INIT_POLICIES: tuple[str, ...] = ('delivery_first', 'formal_seed')
+DEFAULT_EFFECTIVE_INIT_POLICY = 'delivery_first'
+EFFECTIVE_SCOPES: tuple[str, ...] = ('auto', 'formal_manifest', 'technical_only', 'all_files')
+DEFAULT_EFFECTIVE_SCOPE = 'auto'
+
+
+def _validate_init_policy(raw, field_name: str) -> str:
+    if raw is None:
+        return DEFAULT_EFFECTIVE_INIT_POLICY
+    if not isinstance(raw, str) or raw.strip().lower() not in EFFECTIVE_INIT_POLICIES:
+        raise ValueError(f'{field_name} 必须是 delivery_first 或 formal_seed')
+    return raw.strip().lower()
+
+
+def _validate_effective_scope(raw, field_name: str) -> str:
+    if raw is None:
+        return DEFAULT_EFFECTIVE_SCOPE
+    if not isinstance(raw, str) or raw.strip().lower() not in EFFECTIVE_SCOPES:
+        raise ValueError(f'{field_name} 必须是 auto、formal_manifest、technical_only 或 all_files')
+    return raw.strip().lower()
+
+
+def _normalize_exclude_patterns(raw, field_name: str) -> list[str]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError(f'{field_name} 必须是非空字符串数组')
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f'{field_name} 包含无效的排除模式')
+        tok = item.strip()
+        if tok not in seen:
+            seen.add(tok)
+            out.append(tok)
+    return out
+
+
+def effective_init_policy(work, vendor=None, library=None) -> str:
+    """Resolve L2 effective initialization policy (global default: 'delivery_first'; per-library override allowed)."""
+    cfg = load_path_config(work)
+    if 'effective_init_policy' in cfg and cfg.get('effective_init_policy') is not None:
+        policy = _validate_init_policy(cfg.get('effective_init_policy'), 'effective_init_policy')
+    else:
+        policy = DEFAULT_EFFECTIVE_INIT_POLICY
+
+    if vendor and library:
+        lib_cfg = cfg.get('libraries', {}).get(vendor, {}).get(library, {})
+        if isinstance(lib_cfg, dict) and 'effective_init_policy' in lib_cfg and lib_cfg.get('effective_init_policy') is not None:
+            policy = _validate_init_policy(
+                lib_cfg.get('effective_init_policy'),
+                f'libraries.{vendor}.{library}.effective_init_policy',
+            )
+    return policy
+
+
+def effective_scope_policy(work, vendor=None, library=None) -> str:
+    """Resolve orthogonal L2 member scope policy (default 'auto': formal_manifest with Formal NL, else technical_only)."""
+    cfg = load_path_config(work)
+    if 'effective_scope' in cfg and cfg.get('effective_scope') is not None:
+        scope = _validate_effective_scope(cfg.get('effective_scope'), 'effective_scope')
+    else:
+        scope = DEFAULT_EFFECTIVE_SCOPE
+
+    if vendor and library:
+        lib_cfg = cfg.get('libraries', {}).get(vendor, {}).get(library, {})
+        if isinstance(lib_cfg, dict) and 'effective_scope' in lib_cfg and lib_cfg.get('effective_scope') is not None:
+            scope = _validate_effective_scope(
+                lib_cfg.get('effective_scope'),
+                f'libraries.{vendor}.{library}.effective_scope',
+            )
+    return scope
+
+
+def effective_exclude_patterns(work, vendor=None, library=None) -> list[str]:
+    """Return merged global + per-library declarative L2 exclusion glob patterns (never mutating L1)."""
+    cfg = load_path_config(work)
+    pats = _normalize_exclude_patterns(cfg.get('effective_exclude_patterns'), 'effective_exclude_patterns')
+    if vendor and library:
+        lib_cfg = cfg.get('libraries', {}).get(vendor, {}).get(library, {})
+        if isinstance(lib_cfg, dict) and lib_cfg.get('effective_exclude_patterns') is not None:
+            extra = _normalize_exclude_patterns(
+                lib_cfg.get('effective_exclude_patterns'),
+                f'libraries.{vendor}.{library}.effective_exclude_patterns',
+            )
+            for tok in extra:
+                if tok not in pats:
+                    pats.append(tok)
+    return pats
+
+
 def _validate_tail_value(raw, field_name: str) -> int | None:
     if raw is None or raw == 0:
         return None
@@ -387,6 +563,12 @@ def _normalize_view_list(raw, field_name: str) -> list[str]:
             seen.add(tok)
             out.append(tok)
     return sorted(out)
+
+
+def trust_raw_stat_for_formal(work) -> bool:
+    """Return True only when workspace explicitly opted into Layer-3 stat-trusted sha256 reuse for Formal checks."""
+    cfg = load_path_config(work)
+    return bool(cfg.get('trust_raw_stat_for_formal', False))
 
 
 def skip_parse_views(work, vendor=None, library=None) -> list[str]:
@@ -436,7 +618,7 @@ def _normalize_keyword_list(raw, field_name: str) -> list[str]:
 def _validate_liberty_filter_dict(raw, *, source_label: str) -> dict:
     if not isinstance(raw, dict):
         raise ValueError(f'{source_label} 必须是 JSON 对象')
-    allowed = {'enabled', 'threshold', 'keywords', 'exclude_keywords', 'max_selected', 'fallback'}
+    allowed = {'enabled', 'threshold', 'keywords', 'exclude_keywords', 'max_selected', 'fallback', 'ensure_lef_context_coverage'}
     unknown = sorted(set(raw) - allowed)
     if unknown:
         raise ValueError(f'{source_label} 包含未知字段: {", ".join(unknown)}')
@@ -470,6 +652,11 @@ def _validate_liberty_filter_dict(raw, *, source_label: str) -> dict:
         if val not in ('first_n', 'skip'):
             raise ValueError(f'{source_label}.fallback 必须是 "first_n" 或 "skip"')
         out['fallback'] = val
+    if 'ensure_lef_context_coverage' in raw:
+        val = raw['ensure_lef_context_coverage']
+        if val is not None and not isinstance(val, bool):
+            raise ValueError(f'{source_label}.ensure_lef_context_coverage 必须是布尔值')
+        out['ensure_lef_context_coverage'] = True if val is None else val
     return out
 
 
@@ -484,6 +671,7 @@ def liberty_parse_filter(work, vendor=None, library=None) -> dict:
             'exclude_keywords': [],
             'max_selected': None,
             'fallback': 'first_n',
+            'ensure_lef_context_coverage': True,
         }
         raw_global = cfg.get('liberty_parse_filter')
         if raw_global is None:
@@ -498,6 +686,7 @@ def liberty_parse_filter(work, vendor=None, library=None) -> dict:
             'exclude_keywords': list(DEFAULT_LIBERTY_PARSE_FILTER['exclude_keywords']),
             'max_selected': DEFAULT_LIBERTY_PARSE_FILTER['max_selected'],
             'fallback': DEFAULT_LIBERTY_PARSE_FILTER['fallback'],
+            'ensure_lef_context_coverage': True,
         }
 
     if vendor and library:
@@ -527,11 +716,43 @@ def liberty_parse_filter(work, vendor=None, library=None) -> dict:
         'exclude_keywords': list(merged['exclude_keywords']),
         'max_selected': merged['max_selected'],
         'fallback': merged['fallback'],
+        'ensure_lef_context_coverage': bool(merged.get('ensure_lef_context_coverage', True)),
     }
 
 
-def select_liberty_files(paths: list[str], policy: dict) -> dict:
-    """Deterministically select a subset of LIBERTY relative paths when count exceeds policy['threshold']."""
+def _pick_best_lib_for_context(candidates: list[str], keywords: list[str], already_seen: set[str]) -> str | None:
+    """Pick 1 candidate Liberty prioritizing keywords in order (excluding already selected)."""
+    avail = [p for p in candidates if p not in already_seen]
+    if not avail:
+        return None
+    for kw in keywords:
+        kl = kw.casefold()
+        for p in avail:
+            if kl in p.casefold():
+                return p
+    return avail[0]
+
+
+def select_liberty_files(
+    paths: list[str],
+    policy: dict,
+    *,
+    lef_paths: list[str] | None = None,
+) -> dict:
+    """Deterministically select a representative subset of LIBERTY relative paths when count > threshold.
+
+    Two-stage directory-stratified sampling:
+      - Stage 1 (LEF directory context guarantee): when `lef_paths` is provided and
+        `ensure_lef_context_coverage` is enabled (default True), guarantees at least 1 Liberty
+        per distinct LEF directory context (using `_path_context.extract_dir_context_key` /
+        `context_match_score`, auto-expanding beyond `max_selected` up to a safety cap of 24
+        contexts so multi-directory/multi-BEOL LEFs never go unchecked).
+      - Stage 2 (cross-directory × keyword round-robin): fills remaining slots up to `max_selected`
+        by rotating across both keywords and Liberty directory contexts so picks never bunch up
+        in the alphabetically first subdirectory.
+    """
+    from ai_lib_qor.checks.plugins._path_context import context_match_score, extract_dir_context_key
+
     ordered = sorted(paths)
     total = len(ordered)
     threshold = policy.get('threshold')
@@ -539,6 +760,7 @@ def select_liberty_files(paths: list[str], policy: dict) -> dict:
     exclude_keywords = list(policy.get('exclude_keywords') or [])
     max_selected = policy.get('max_selected')
     fallback = policy.get('fallback') or 'first_n'
+    ensure_lef_cov = bool(policy.get('ensure_lef_context_coverage', True))
 
     if not policy.get('enabled') or threshold is None or total <= threshold:
         return {
@@ -554,6 +776,8 @@ def select_liberty_files(paths: list[str], policy: dict) -> dict:
             'max_selected': max_selected,
             'fallback': fallback,
             'fallback_used': False,
+            'lef_context_covered': 0,
+            'lef_context_total': 0,
         }
 
     pool = ordered
@@ -565,32 +789,149 @@ def select_liberty_files(paths: list[str], policy: dict) -> dict:
 
     fallback_used = False
     selected_list: list[str] = []
-    if keywords:
-        # Round-robin across keyword buckets so multi-corner keyword sets (e.g. tt/ss/ff) stay balanced under max_selected
-        buckets = [[p for p in pool if kw.casefold() in p.casefold()] for kw in keywords]
-        seen = set()
-        cap = max_selected if max_selected is not None else len(pool)
-        progress = True
-        while progress and len(selected_list) < cap:
-            progress = False
-            for bucket in buckets:
-                while bucket and bucket[0] in seen:
-                    bucket.pop(0)
-                if bucket and len(selected_list) < cap:
-                    pick = bucket.pop(0)
-                    seen.add(pick)
-                    selected_list.append(pick)
-                    progress = True
-        if not selected_list:
-            if fallback == 'first_n':
-                cap = max_selected if max_selected is not None else threshold
-                selected_list = pool[:cap]
-                fallback_used = True
+    seen: set[str] = set()
+    lef_ctx_total = 0
+    lef_ctx_covered = 0
+
+    # Stage 1: Guarantee at least 1 Liberty per distinct LEF directory context (capped at 24 for safety)
+    clean_lefs = sorted(set(str(lp) for lp in (lef_paths or ()) if str(lp).strip()))
+    if ensure_lef_cov and clean_lefs and pool:
+        lef_groups: dict[tuple[str, ...], list[str]] = {}
+        for lp in clean_lefs:
+            ckey = extract_dir_context_key(lp)
+            # Keep distinct raw parent dirs (e.g. `synopsys/a.lef` vs `lef/b.lef`) separated when context is empty
+            gkey = ckey if ckey else ('__parent__', Path(lp.replace('\\', '/')).parent.as_posix().casefold())
+            lef_groups.setdefault(gkey, []).append(lp)
+        lef_ctx_total = len(lef_groups)
+        max_lef_cov_slots = 24
+        for gkey in sorted(lef_groups):
+            if len(selected_list) >= max_lef_cov_slots and (max_selected is not None and len(selected_list) >= max_selected):
+                break
+            sample_lefs = lef_groups[gkey]
+            # Score every candidate Liberty in pool against this LEF directory group
+            best_score = (0, 0, 0)
+            best_cands: list[str] = []
+            lef_raw_parts = [
+                seg.casefold() for seg in Path(sample_lefs[0].replace('\\', '/')).parent.parts
+                if seg and seg not in ('.', '..')
+            ]
+            lef_raw_set = set(lef_raw_parts)
+            for lib_p in pool:
+                sc = context_match_score(sample_lefs, [lib_p])[:3]
+                if sc == (0, 0, 0) and gkey[0] == '__parent__':
+                    # Fallback when directory names happen to be in _VIEW_DIR_TOKENS (e.g. `synopsys/lef/` <-> `synopsys/timing/`)
+                    lib_raw_parts = [
+                        seg.casefold() for seg in Path(lib_p.replace('\\', '/')).parent.parts
+                        if seg and seg not in ('.', '..')
+                    ]
+                    if Path(lib_p.replace('\\', '/')).parent.as_posix().casefold() == gkey[1]:
+                        sc = (2, max(1, len(lib_raw_parts)), 0)
+                    elif lef_raw_set:
+                        shared_raw = [seg for seg in lef_raw_parts if seg in set(lib_raw_parts)]
+                        if shared_raw:
+                            sc = (1, len(shared_raw), -len(lef_raw_set ^ set(lib_raw_parts)))
+                if sc[0] > 0:
+                    if sc > best_score:
+                        best_score = sc
+                        best_cands = [lib_p]
+                    elif sc == best_score:
+                        best_cands.append(lib_p)
+            if not best_cands:
+                # Root-level LEF (e.g. `lef/top.lef` <-> `lib/top_tt.lib`) with no non-view context: match root-level libs
+                if gkey[0] == '__parent__':
+                    root_libs = [lp for lp in pool if not extract_dir_context_key(lp)]
+                    best_cands = root_libs or list(pool)
+                else:
+                    continue
+            # Check if an already-selected Liberty already belongs to this best-matched candidate set
+            if any(c in seen for c in best_cands):
+                lef_ctx_covered += 1
+                continue
+            # Rotate keywords by least-picked count so Stage 1 balances tt/ss/ff across LEF subdirs too
+            if keywords:
+                kw_order = sorted(
+                    keywords,
+                    key=lambda kw: (
+                        sum(1 for sp in selected_list if kw.casefold() in sp.casefold()),
+                        keywords.index(kw),
+                    ),
+                )
             else:
-                selected_list = []
-    else:
-        cap = max_selected if max_selected is not None else threshold
-        selected_list = pool[:cap]
+                kw_order = []
+            pick = _pick_best_lib_for_context(best_cands, kw_order, seen)
+            if pick:
+                seen.add(pick)
+                selected_list.append(pick)
+                lef_ctx_covered += 1
+
+    # Stage 2: Fill remaining slots up to cap via cross-directory × keyword round-robin (least-picked keyword first)
+    cap = max_selected if max_selected is not None else len(pool)
+    if len(selected_list) < cap:
+        if keywords:
+            ordered_kws = sorted(
+                keywords,
+                key=lambda kw: (
+                    sum(1 for sp in selected_list if kw.casefold() in sp.casefold()),
+                    keywords.index(kw),
+                ),
+            )
+            # Group each keyword's candidates by directory context so round-robin spreads evenly across subdirs
+            kw_ctx_queues: list[list[list[str]]] = []
+            for kw in ordered_kws:
+                kl = kw.casefold()
+                by_ctx: dict[tuple[str, ...], list[str]] = {}
+                for p in pool:
+                    if p in seen:
+                        continue
+                    if kl in p.casefold():
+                        ck = extract_dir_context_key(p)
+                        by_ctx.setdefault(ck, []).append(p)
+                kw_ctx_queues.append([by_ctx[k] for k in sorted(by_ctx)])
+
+            ctx_cursors = [0] * len(kw_ctx_queues)
+            progress = True
+            while progress and len(selected_list) < cap:
+                progress = False
+                for ki, qlist in enumerate(kw_ctx_queues):
+                    if not qlist or len(selected_list) >= cap:
+                        continue
+                    picked_for_kw = False
+                    for _ in range(len(qlist)):
+                        idx = ctx_cursors[ki] % len(qlist)
+                        ctx_cursors[ki] += 1
+                        bucket = qlist[idx]
+                        while bucket and bucket[0] in seen:
+                            bucket.pop(0)
+                        if bucket:
+                            pick = bucket.pop(0)
+                            seen.add(pick)
+                            selected_list.append(pick)
+                            picked_for_kw = True
+                            progress = True
+                            break
+                    if not picked_for_kw:
+                        qlist[:] = [b for b in qlist if b]
+            if not selected_list:
+                if fallback == 'first_n':
+                    fcap = max_selected if max_selected is not None else threshold
+                    selected_list = pool[:fcap]
+                    fallback_used = True
+                else:
+                    selected_list = []
+        else:
+            fcap = max_selected if max_selected is not None else threshold
+            # Spread across directory contexts when no keywords are given
+            by_ctx2: dict[tuple[str, ...], list[str]] = {}
+            for p in pool:
+                if p not in seen:
+                    by_ctx2.setdefault(extract_dir_context_key(p), []).append(p)
+            queues = [by_ctx2[k] for k in sorted(by_ctx2)]
+            while len(selected_list) < fcap and any(queues):
+                for q in queues:
+                    if q and len(selected_list) < fcap:
+                        pick = q.pop(0)
+                        seen.add(pick)
+                        selected_list.append(pick)
 
     selected_set = set(selected_list)
     selected_ordered = [p for p in ordered if p in selected_set]
@@ -608,6 +949,8 @@ def select_liberty_files(paths: list[str], policy: dict) -> dict:
         'max_selected': max_selected,
         'fallback': fallback,
         'fallback_used': fallback_used,
+        'lef_context_covered': lef_ctx_covered,
+        'lef_context_total': lef_ctx_total,
     }
 
 
@@ -615,10 +958,14 @@ def liberty_filter_evidence(selection):
     """Return the applied sampling policy and counts persisted in CheckResult."""
     if not selection['applied']:
         return None
-    return {key: selection[key] for key in (
+    out = {key: selection[key] for key in (
         'applied', 'total_liberty_files', 'selected_count', 'skipped_count',
         'threshold', 'keywords', 'exclude_keywords', 'max_selected', 'fallback', 'fallback_used',
     )}
+    if selection.get('lef_context_total'):
+        out['lef_context_covered'] = int(selection.get('lef_context_covered') or 0)
+        out['lef_context_total'] = int(selection['lef_context_total'])
+    return out
 
 
 def excluded_versions(work, vendor, library):
@@ -631,7 +978,7 @@ def excluded_versions(work, vendor, library):
 def set_version_excluded(work, vendor, library, version, excluded):
     from ai_lib_qor.sources.layout import library_folder
     from ai_lib_qor.versions.store import locked, write_atomic
-    from .minimal_effective import _deliveries, _flat, _history
+    from ._archive_readers import _deliveries, _flat, _history
     folder = library_folder(work, vendor, library)
     with locked(folder):
         if version not in _deliveries(folder, vendor, library):
@@ -807,6 +1154,8 @@ def save_corner_table_config(work, table: dict) -> dict:
         if cp.is_symlink():
             raise ValueError('corner_acceptance.json 不能为软链接')
         write_atomic(cp, doc)
+    from ._projection_events import notify_config_changed
+    notify_config_changed(root)
     return load_corner_table_config(root)
 
 
@@ -840,7 +1189,9 @@ def get_workspace_config_view(work) -> dict:
         if isinstance(k, str) and k.strip():
             ip_types.add(k.strip())
 
+    from ai_lib_qor.checks.plugins.pvt_inventory import DEFAULT_VT_PREFIXES
     corner_info = load_corner_table_config(work)
+    ws_pvt_rc = _normalize_pvt_rc_custom_rules(cfg.get('pvt_rc_custom_rules'))
     return {
         'work': str(Path(work).resolve()),
         'schema_valid': schema_error is None,
@@ -856,6 +1207,11 @@ def get_workspace_config_view(work) -> dict:
         'check_plugins': cfg.get('check_plugins'),
         'check_plugins_by_ip_type': cfg.get('check_plugins_by_ip_type') or {},
         'check_plugin_params': cfg.get('check_plugin_params') or {},
+        'pvt_rc_custom_rules': ws_pvt_rc,
+        'pvt_rc_defaults': {
+            'vt_prefixes': list(DEFAULT_VT_PREFIXES),
+            'enable_typical_rc': True,
+        },
         'check_plugin_params_by_ip_type': cfg.get('check_plugin_params_by_ip_type') or {},
         'effective_check_plugins': eff_plugins if eff_plugins is not None else list(PATH_CHECK_PLUGINS.keys()),
         'effective_plugin_params': effective_plugin_params(work),
@@ -945,6 +1301,7 @@ def get_library_config_view(work, vendor: str, library: str) -> dict:
             library,
             (ip_cfg['ip_list'][0] if len(ip_cfg['ip_list']) == 1 else None),
             [],
+            ip_type=ip_type,
             params=eff_params.get('LIBERTY_CORNER_COVERAGE') if isinstance(eff_params, dict) else None,
         )
     except (OSError, ValueError, TypeError):
@@ -998,17 +1355,199 @@ def get_library_config_view(work, vendor: str, library: str) -> dict:
     }
 
 
+def _normalize_pvt_rc_custom_rules(raw, *, source_label: str = 'pvt_rc_custom_rules') -> dict:
+    empty: dict = {
+        'vt_prefixes': None,
+        'enable_typical_rc': True,
+        'process_aliases': {},
+        'rc_base_aliases': {},
+        'cc_axis_aliases': {},
+        'rc_aliases': {},
+        'rc_semantic_map': {},
+    }
+    if raw is None:
+        return empty
+    if not isinstance(raw, dict):
+        raise ValueError(f'{source_label} 必须是 JSON 对象')
+    allowed = {
+        'vt_prefixes', 'enable_typical_rc',
+        'process_aliases', 'rc_base_aliases', 'cc_axis_aliases', 'rc_aliases',
+        'rc_semantic_map',
+    }
+    unknown = sorted(set(raw) - allowed)
+    if unknown:
+        raise ValueError(f'{source_label} 包含未知字段: {", ".join(unknown)}')
+    out = dict(empty)
+    out['process_aliases'] = {}
+    out['rc_base_aliases'] = {}
+    out['cc_axis_aliases'] = {}
+    out['rc_aliases'] = {}
+    out['rc_semantic_map'] = {}
+
+    if 'vt_prefixes' in raw and raw['vt_prefixes'] is not None:
+        vtp = raw['vt_prefixes']
+        if not isinstance(vtp, list):
+            raise ValueError(f'{source_label}.vt_prefixes 必须是字符串数组')
+        cleaned = []
+        for item in vtp:
+            s = str(item or '').strip().lower()
+            if s and s not in cleaned:
+                cleaned.append(s)
+        out['vt_prefixes'] = cleaned
+
+    if 'enable_typical_rc' in raw and raw['enable_typical_rc'] is not None:
+        if not isinstance(raw['enable_typical_rc'], bool):
+            raise ValueError(f'{source_label}.enable_typical_rc 必须是布尔值')
+        out['enable_typical_rc'] = raw['enable_typical_rc']
+
+    for key in ('process_aliases', 'rc_base_aliases', 'cc_axis_aliases', 'rc_aliases'):
+        val = raw.get(key)
+        if val is None:
+            continue
+        if not isinstance(val, dict):
+            raise ValueError(f'{source_label}.{key} 必须是键值映射对象')
+        for k, v in val.items():
+            ks, vs = str(k or '').strip(), str(v or '').strip()
+            if ks and vs:
+                out[key][ks] = vs
+
+    sem_raw = raw.get('rc_semantic_map')
+    if sem_raw is not None:
+        if not isinstance(sem_raw, dict):
+            raise ValueError(f'{source_label}.rc_semantic_map 必须是映射对象')
+        for k, spec in sem_raw.items():
+            ks = str(k or '').strip()
+            if not ks:
+                continue
+            if not isinstance(spec, dict):
+                raise ValueError(f'{source_label}.rc_semantic_map.{ks} 必须是对象')
+            bad = sorted(set(spec) - {'rc_base', 'cc_axis', 'temp_scaled'})
+            if bad:
+                raise ValueError(f'{source_label}.rc_semantic_map.{ks} 包含未知字段: {", ".join(bad)}')
+            entry = {}
+            if spec.get('rc_base') is not None:
+                entry['rc_base'] = str(spec['rc_base']).strip() or None
+            if 'cc_axis' in spec:
+                entry['cc_axis'] = (str(spec['cc_axis']).strip() or None) if spec['cc_axis'] is not None else None
+            if 'temp_scaled' in spec and spec['temp_scaled'] is not None:
+                if not isinstance(spec['temp_scaled'], bool):
+                    raise ValueError(f'{source_label}.rc_semantic_map.{ks}.temp_scaled 必须是布尔值')
+                entry['temp_scaled'] = spec['temp_scaled']
+            if entry:
+                out['rc_semantic_map'][ks] = entry
+    return out
+
+
+def _compact_pvt_rc_for_storage(norm: dict) -> dict:
+    """Strip empty default keys before persisting into path_sources.json so config stays clean."""
+    stored: dict = {}
+    if norm.get('vt_prefixes') is not None:
+        stored['vt_prefixes'] = list(norm['vt_prefixes'])
+    if norm.get('enable_typical_rc') is False:
+        stored['enable_typical_rc'] = False
+    for key in ('process_aliases', 'rc_base_aliases', 'cc_axis_aliases', 'rc_aliases', 'rc_semantic_map'):
+        if norm.get(key):
+            stored[key] = dict(norm[key])
+    return stored
+
+
+def effective_path_normalization(work, vendor: str | None = None, library: str | None = None) -> dict:
+    """Return effective path normalization policy (global workspace default + optional per-library override)."""
+    from .file_identity import normalize_path_policy
+    cfg = load_path_config(work) if work is not None else {}
+    base = normalize_path_policy(cfg.get('path_normalization'))
+    if vendor and library:
+        lib_raw = ((cfg.get('libraries') or {}).get(vendor) or {}).get(library)
+        if isinstance(lib_raw, dict) and isinstance(lib_raw.get('path_normalization'), dict):
+            lib_pol = normalize_path_policy(lib_raw.get('path_normalization'))
+            if 'enabled' in lib_raw['path_normalization']:
+                base['enabled'] = lib_pol['enabled']
+            for pfx in lib_pol['strip_prefixes']:
+                if pfx not in base['strip_prefixes']:
+                    base['strip_prefixes'].append(pfx)
+            for pat in lib_pol['strip_patterns']:
+                if pat not in base['strip_patterns']:
+                    base['strip_patterns'].append(pat)
+    return base
+
+
+def effective_pvt_rc_custom_rules(work, vendor: str | None = None, library: str | None = None) -> dict:
+    """Return global workspace PVT/RC recognition rules (with optional per-library extension merge)."""
+    cfg = load_path_config(work)
+    ws = _normalize_pvt_rc_custom_rules(cfg.get('pvt_rc_custom_rules'))
+    merged = {
+        'vt_prefixes': list(ws['vt_prefixes']) if ws['vt_prefixes'] is not None else None,
+        'enable_typical_rc': ws['enable_typical_rc'],
+        'process_aliases': dict(ws['process_aliases']),
+        'rc_base_aliases': dict(ws['rc_base_aliases']),
+        'cc_axis_aliases': dict(ws['cc_axis_aliases']),
+        'rc_aliases': dict(ws['rc_aliases']),
+        'rc_semantic_map': dict(ws['rc_semantic_map']),
+    }
+    if vendor and library:
+        lib_raw = ((cfg.get('libraries') or {}).get(vendor) or {}).get(library)
+        if isinstance(lib_raw, dict) and lib_raw.get('pvt_rc_custom_rules'):
+            lib_r = _normalize_pvt_rc_custom_rules(lib_raw.get('pvt_rc_custom_rules'))
+            if lib_r['vt_prefixes'] is not None:
+                merged['vt_prefixes'] = list(lib_r['vt_prefixes'])
+            if 'enable_typical_rc' in lib_raw.get('pvt_rc_custom_rules', {}):
+                merged['enable_typical_rc'] = lib_r['enable_typical_rc']
+            for key in ('process_aliases', 'rc_base_aliases', 'cc_axis_aliases', 'rc_aliases', 'rc_semantic_map'):
+                merged[key].update(lib_r[key])
+    return merged
+
+
+def _normalize_accepted_findings(raw, *, source_label: str = 'accepted_findings') -> list[dict]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError(f'{source_label} 必须是列表')
+    out: list[dict] = []
+    for idx, item in enumerate(raw):
+        if not isinstance(item, dict):
+            raise ValueError(f'{source_label}[{idx}] 必须是对象')
+        cid = str(item.get('check_id') or '').strip()
+        obj = str(item.get('object_name') or '').strip()
+        if not cid or not obj:
+            raise ValueError(f'{source_label}[{idx}] 必须包含非空 check_id 和 object_name')
+        entry = {
+            'check_id': cid,
+            'object_name': obj,
+            'reason': str(item.get('reason') or '设计已确认可接受').strip()[:300],
+            'confirmed_by': str(item.get('confirmed_by') or 'designer').strip()[:80],
+        }
+        if item.get('category'):
+            entry['category'] = str(item['category']).strip()
+        if item.get('confirmed_at'):
+            entry['confirmed_at'] = str(item['confirmed_at']).strip()
+        out.append(entry)
+    return out
+
+
+def effective_accepted_findings(work, vendor: str | None = None, library: str | None = None) -> list[dict]:
+    """Return per-library designer-confirmed acceptable finding waivers (read-only)."""
+    if not (vendor and library):
+        return []
+    cfg = load_path_config(work)
+    lib_raw = ((cfg.get('libraries') or {}).get(vendor) or {}).get(library)
+    if isinstance(lib_raw, dict) and lib_raw.get('accepted_findings'):
+        return _normalize_accepted_findings(lib_raw.get('accepted_findings'))
+    return []
+
+
 def update_workspace_config(work, updates: dict) -> dict:
     """Validate and atomically update workspace-level fields in `path_sources.json`."""
     if not isinstance(updates, dict):
         raise ValueError('配置更新内容必须是 JSON 对象')
     allowed_keys = {
-        'raw_root', 'raw_roots', 'nl_root', 'nl_version',
+        'raw_root', 'raw_roots', 'raw_link_roots', 'nl_root', 'nl_version',
         'update_raw', 'update_formal', 'update_index', 'auto_effective',
-        'skip_parse_views', 'initial_delivery_tail', 'liberty_parse_filter',
+        'skip_parse_views', 'effective_init_policy', 'effective_scope', 'effective_exclude_patterns',
+        'initial_delivery_tail', 'liberty_parse_filter',
         'plugin_modules', 'check_plugins', 'check_plugins_by_ip_type',
         'check_plugin_params', 'check_plugin_params_by_ip_type',
-        'ignore_patterns', 'view_extensions', 'workbench',
+        'pvt_rc_custom_rules', 'path_normalization', 'trust_raw_stat_for_formal',
+        'ignore_patterns', 'formal_excluded_paths', 'view_extensions', 'workbench',
     }
     unknown = sorted(set(updates) - allowed_keys)
     if unknown:
@@ -1025,9 +1564,32 @@ def update_workspace_config(work, updates: dict) -> dict:
                 for wk in ('max_workers', 'index_page_size', 'json_inventory_page_size'):
                     if wk in merged_wb and merged_wb[wk] is None:
                         merged_wb.pop(wk, None)
+                if 'diff_command' in merged_wb:
+                    norm_dc = _normalize_diff_command(merged_wb['diff_command'])
+                    if norm_dc is None:
+                        merged_wb.pop('diff_command', None)
+                    else:
+                        merged_wb['diff_command'] = norm_dc
                 cfg['workbench'] = merged_wb
+            elif k == 'formal_excluded_paths':
+                cfg[k] = formal_exclusion_paths(v)
             elif k == 'skip_parse_views':
                 cfg['skip_parse_views'] = [] if v is None else _normalize_view_list(v, 'skip_parse_views')
+            elif k == 'effective_init_policy':
+                if v is None:
+                    cfg.pop('effective_init_policy', None)
+                else:
+                    cfg['effective_init_policy'] = _validate_init_policy(v, 'effective_init_policy')
+            elif k == 'effective_scope':
+                if v is None:
+                    cfg.pop('effective_scope', None)
+                else:
+                    cfg['effective_scope'] = _validate_effective_scope(v, 'effective_scope')
+            elif k == 'effective_exclude_patterns':
+                if v is None:
+                    cfg.pop('effective_exclude_patterns', None)
+                else:
+                    cfg['effective_exclude_patterns'] = _normalize_exclude_patterns(v, 'effective_exclude_patterns')
             elif k == 'initial_delivery_tail':
                 cfg['initial_delivery_tail'] = 0 if (v is None or v == 0) else _validate_tail_value(v, 'initial_delivery_tail')
             elif k == 'liberty_parse_filter':
@@ -1092,6 +1654,15 @@ def update_workspace_config(work, updates: dict) -> dict:
                     cfg['check_plugin_params_by_ip_type'] = clean_map
                 else:
                     raise ValueError('check_plugin_params_by_ip_type 必须是 JSON 对象或 null')
+            elif k == 'pvt_rc_custom_rules':
+                if v is None:
+                    cfg.pop('pvt_rc_custom_rules', None)
+                else:
+                    compact_pr = _compact_pvt_rc_for_storage(_normalize_pvt_rc_custom_rules(v))
+                    if compact_pr:
+                        cfg['pvt_rc_custom_rules'] = compact_pr
+                    else:
+                        cfg.pop('pvt_rc_custom_rules', None)
             elif k == 'raw_roots':
                 if v is None:
                     cfg['raw_roots'] = []
@@ -1134,10 +1705,16 @@ def update_library_config(work, vendor: str, library: str, updates: dict) -> dic
     allowed_keys = {
         'ip_type', 'ip_list',
         'skip_parse_views', 'inherit_skip_parse_views',
+        'effective_init_policy', 'inherit_effective_init_policy',
+        'effective_scope', 'inherit_effective_scope',
+        'effective_exclude_patterns', 'inherit_effective_exclude_patterns',
         'initial_delivery_tail', 'inherit_initial_delivery_tail',
         'liberty_parse_filter', 'inherit_liberty_parse_filter',
         'check_plugins', 'inherit_check_plugins',
         'check_plugin_params', 'inherit_check_plugin_params',
+        'pvt_rc_custom_rules', 'inherit_pvt_rc_custom_rules',
+        'accepted_findings', 'inherit_accepted_findings',
+        'path_normalization', 'inherit_path_normalization',
     }
     unknown = sorted(set(updates) - allowed_keys)
     if unknown:
@@ -1176,6 +1753,39 @@ def update_library_config(work, vendor: str, library: str, updates: dict) -> dic
                 lib_item['skip_parse_views'] = [] if v is None else _normalize_view_list(
                     v, f'libraries.{vendor}.{library}.skip_parse_views'
                 )
+
+            if updates.get('inherit_effective_init_policy'):
+                lib_item.pop('effective_init_policy', None)
+            elif 'effective_init_policy' in updates:
+                v = updates['effective_init_policy']
+                if v is None:
+                    lib_item.pop('effective_init_policy', None)
+                else:
+                    lib_item['effective_init_policy'] = _validate_init_policy(
+                        v, f'libraries.{vendor}.{library}.effective_init_policy'
+                    )
+
+            if updates.get('inherit_effective_scope'):
+                lib_item.pop('effective_scope', None)
+            elif 'effective_scope' in updates:
+                v = updates['effective_scope']
+                if v is None:
+                    lib_item.pop('effective_scope', None)
+                else:
+                    lib_item['effective_scope'] = _validate_effective_scope(
+                        v, f'libraries.{vendor}.{library}.effective_scope'
+                    )
+
+            if updates.get('inherit_effective_exclude_patterns'):
+                lib_item.pop('effective_exclude_patterns', None)
+            elif 'effective_exclude_patterns' in updates:
+                v = updates['effective_exclude_patterns']
+                if v is None:
+                    lib_item.pop('effective_exclude_patterns', None)
+                else:
+                    lib_item['effective_exclude_patterns'] = _normalize_exclude_patterns(
+                        v, f'libraries.{vendor}.{library}.effective_exclude_patterns'
+                    )
 
             if updates.get('inherit_initial_delivery_tail'):
                 lib_item.pop('initial_delivery_tail', None)
@@ -1227,6 +1837,55 @@ def update_library_config(work, vendor: str, library: str, updates: dict) -> dic
                     lib_item['check_plugin_params'] = deepcopy(v)
                 else:
                     raise ValueError('check_plugin_params 必须是 JSON 对象或 null')
+
+            if updates.get('inherit_pvt_rc_custom_rules'):
+                lib_item.pop('pvt_rc_custom_rules', None)
+            elif 'pvt_rc_custom_rules' in updates:
+                v = updates['pvt_rc_custom_rules']
+                if v is None:
+                    lib_item.pop('pvt_rc_custom_rules', None)
+                else:
+                    compact_pr = _compact_pvt_rc_for_storage(_normalize_pvt_rc_custom_rules(
+                        v, source_label=f'libraries.{vendor}.{library}.pvt_rc_custom_rules',
+                    ))
+                    if compact_pr:
+                        lib_item['pvt_rc_custom_rules'] = compact_pr
+                    else:
+                        lib_item.pop('pvt_rc_custom_rules', None)
+
+            if updates.get('inherit_accepted_findings'):
+                lib_item.pop('accepted_findings', None)
+            elif 'accepted_findings' in updates:
+                v = updates['accepted_findings']
+                if v is None or v == []:
+                    lib_item.pop('accepted_findings', None)
+                else:
+                    lib_item['accepted_findings'] = _normalize_accepted_findings(
+                        v, source_label=f'libraries.{vendor}.{library}.accepted_findings',
+                    )
+
+            if updates.get('inherit_path_normalization'):
+                lib_item.pop('path_normalization', None)
+            elif 'path_normalization' in updates:
+                v = updates['path_normalization']
+                if v is None:
+                    lib_item.pop('path_normalization', None)
+                elif isinstance(v, dict):
+                    from .file_identity import normalize_path_policy
+                    pol = normalize_path_policy(v)
+                    stored_pn: dict = {}
+                    if 'enabled' in v:
+                        stored_pn['enabled'] = pol['enabled']
+                    if pol['strip_prefixes']:
+                        stored_pn['strip_prefixes'] = pol['strip_prefixes']
+                    if pol['strip_patterns']:
+                        stored_pn['strip_patterns'] = pol['strip_patterns']
+                    if stored_pn:
+                        lib_item['path_normalization'] = stored_pn
+                    else:
+                        lib_item.pop('path_normalization', None)
+                else:
+                    raise ValueError('path_normalization 必须是 JSON 对象或 null')
 
             save_path_config(root, cfg, already_locked=True)
     return get_library_config_view(root, vendor, library)

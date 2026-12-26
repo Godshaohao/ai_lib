@@ -237,6 +237,94 @@ class LefDiffPvtAndCautiousPairingTests(unittest.TestCase):
             self.assertIn('避免跨目录误配', c_12m[0]['detail'])
             self.assertTrue(any(f['diff_type'] == 'CROSS_DIR_GUARD' for f in c_12m[0].get('findings', [])))
 
+    def test_lef_liberty_pin_match_skips_internal_and_downgrades_extra_pin_only_to_inconclusive(self):
+        from ai_lib_qor.application.minimal_checks import run_revision
+        from ai_lib_qor.application.path_refresh import refresh_all
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            raw, work = root / 'raw', root / 'work'
+            work.mkdir()
+
+            # 1) Liberty with standard direction:internal pins -> PASS (disclosing skipped internal count)
+            _write_text(raw / 'V1/LIB_INT/20261130_v1/LEF/top.lef', _lef('serdes_top'))
+            _write_text(
+                raw / 'V1/LIB_INT/20261130_v1/LIB/top_ss.lib',
+                'library(t) {\n'
+                '  cell(serdes_top) {\n'
+                '    pin(IN) { direction : input; }\n'
+                '    pin(PLL_WORD_CLK) { direction : internal; }\n'
+                '    pin(CHK_INT_CLK) { direction : internal; }\n'
+                '  }\n'
+                '}\n',
+            )
+
+            # 2) Liberty with non-internal EXTRA_PIN only -> INCONCLUSIVE (WARNING) for human review
+            _write_text(raw / 'V1/LIB_EXTRA/20261130_v1/LEF/top.lef', _lef('serdes_top'))
+            _write_text(
+                raw / 'V1/LIB_EXTRA/20261130_v1/LIB/top_ss.lib',
+                'library(t) {\n'
+                '  cell(serdes_top) {\n'
+                '    pin(IN) { direction : input; }\n'
+                '    pin(SCAN_AUX) { direction : input; }\n'
+                '    pin(PLL_WORD_CLK) { direction : internal; }\n'
+                '  }\n'
+                '}\n',
+            )
+
+            # 3) MISSING_PIN stays hard FAIL even when EXTRA_PIN is also present
+            _write_text(
+                raw / 'V1/LIB_MISS/20261130_v1/LEF/top.lef',
+                'VERSION 5.8 ;\nMACRO serdes_top\n  SIZE 10 BY 20 ;\n'
+                '  PIN IN\n    DIRECTION INPUT ;\n    USE SIGNAL ;\n  END IN\n'
+                '  PIN OUT\n    DIRECTION OUTPUT ;\n    USE SIGNAL ;\n  END OUT\n'
+                'END serdes_top\nEND LIBRARY\n',
+            )
+            _write_text(
+                raw / 'V1/LIB_MISS/20261130_v1/LIB/top_ss.lib',
+                'library(t) {\n'
+                '  cell(serdes_top) {\n'
+                '    pin(IN) { direction : input; }\n'
+                '    pin(SCAN_AUX) { direction : input; }\n'
+                '  }\n'
+                '}\n',
+            )
+
+            # 4) DIRECTION_MISMATCH stays hard FAIL
+            _write_text(raw / 'V1/LIB_DIR/20261130_v1/LEF/top.lef', _lef('serdes_top', pin_dir='INPUT'))
+            _write_text(
+                raw / 'V1/LIB_DIR/20261130_v1/LIB/top_ss.lib',
+                'library(t) {\n  cell(serdes_top) {\n    pin(IN) { direction : output; }\n  }\n}\n',
+            )
+
+            _write_text(work / 'path_sources.json', json.dumps({'raw_root': str(raw), 'update_formal': False}))
+            refresh_all(work)
+
+            r_int = run_revision(work, 'V1', 'LIB_INT', 'rev_0001', plugins=['LEF_LIBERTY_PIN_MATCH'], render=False)
+            c_int = json.loads(Path(r_int['check']).read_text(encoding='utf-8'))['checks'][0]
+            self.assertEqual(c_int['result'], 'PASS')
+            self.assertIn('跳过 2 个 internal 内部节点', c_int['detail'])
+
+            r_ext = run_revision(work, 'V1', 'LIB_EXTRA', 'rev_0001', plugins=['LEF_LIBERTY_PIN_MATCH'], render=False)
+            c_ext = json.loads(Path(r_ext['check']).read_text(encoding='utf-8'))['checks'][0]
+            self.assertEqual(c_ext['result'], 'INCONCLUSIVE')
+            self.assertEqual(c_ext['severity'], 'WARNING')
+            self.assertIn('SCAN_AUX', c_ext['detail'])
+            self.assertIn('跳过 1 个 internal 内部节点', c_ext['detail'])
+            self.assertTrue(any(f['diff_type'] == 'EXTRA_PIN' and f['object_name'] == 'serdes_top.SCAN_AUX' for f in c_ext.get('findings', [])))
+
+            r_miss = run_revision(work, 'V1', 'LIB_MISS', 'rev_0001', plugins=['LEF_LIBERTY_PIN_MATCH'], render=False)
+            c_miss = json.loads(Path(r_miss['check']).read_text(encoding='utf-8'))['checks'][0]
+            self.assertEqual(c_miss['result'], 'FAIL')
+            self.assertEqual(c_miss['severity'], 'ERROR')
+            self.assertTrue(any(f['diff_type'] == 'MISSING_PIN' for f in c_miss.get('findings', [])))
+
+            r_dir = run_revision(work, 'V1', 'LIB_DIR', 'rev_0001', plugins=['LEF_LIBERTY_PIN_MATCH'], render=False)
+            c_dir = json.loads(Path(r_dir['check']).read_text(encoding='utf-8'))['checks'][0]
+            self.assertEqual(c_dir['result'], 'FAIL')
+            self.assertEqual(c_dir['severity'], 'ERROR')
+            self.assertTrue(any(f['diff_type'] == 'DIRECTION_MISMATCH' for f in c_dir.get('findings', [])))
+
 
 if __name__ == '__main__':
     unittest.main()

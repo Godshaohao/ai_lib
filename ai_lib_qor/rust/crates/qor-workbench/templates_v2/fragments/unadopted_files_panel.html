@@ -1,0 +1,60 @@
+{% if unadopted_summary and unadopted_summary.total_count > 0 %}
+{% set _u = unadopted_summary %}
+{% set _u_open = _u.active_tech_count > 0 %}
+<section class="card" id="sec-unadopted-files" aria-label="源交付未纳入有效集清单">
+  <details {% if _u_open %}open{% endif %}>
+    <summary class="card-h card-head" style="cursor:pointer;list-style:none">
+      <div>
+        <h2>
+          <span class="sec-idx">01D</span>源交付未纳入有效集清单
+          {% if _u.active_tech_count > 0 %}
+          <span class="tag tag-partial tag-sm num">待确认技术视图 {{ _u.active_tech_count }}</span>
+          {% elif _u.active_count > 0 %}
+          <span class="tag tag-inherited tag-sm num">待确认文档/其他 {{ _u.active_count }}</span>
+          {% else %}
+          <span class="tag tag-inherited tag-sm num">全部已确认忽略 {{ _u.ignored_count }}</span>
+          {% endif %}
+        </h2>
+        <p class="sub sub-text num">
+          本清单对比本版关联源交付{% if _u.is_latest_revision and _u.latest_delivery %}及最新交付 <code class="mono" translate="no">{{ _u.latest_delivery }}</code>{% endif %}与当前有效集 <code class="mono" translate="no">{{ _u.revision }}</code> 的差集（不混入 02 有效成员矩阵）：
+          待确认技术视图 <strong>{{ _u.active_tech_count }}</strong> 份 · 文档及其他 <strong>{{ _u.active_non_tech_count }}</strong> 份{% if _u.ignored_count %} · 已人工忽略 <strong>{{ _u.ignored_count }}</strong> 份{% endif %}
+        </p>
+      </div>
+      <span class="sub sub-text num">共 {{ _u.total_count }} 项 ▾</span>
+    </summary>
+    <div class="table-wrap scroll-box">
+      <table class="table-dense" aria-label="源交付未纳入有效集文件明细">
+        <thead>
+          <tr>
+            <th scope="col" style="width:92px">视图</th>
+            <th scope="col" style="width:96px">分类</th>
+            <th scope="col">相对路径</th>
+            <th scope="col" style="width:160px">所在源交付</th>
+            <th scope="col" style="width:110px">处置状态</th>
+            <th scope="col" style="width:240px">未纳入来源说明</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for it in _u['items'][:120] %}
+          <tr{% if it.ignored %} style="opacity:.66"{% endif %}>
+            <td class="mono nowrap" translate="no">{{ it.view }}</td>
+            <td class="nowrap">
+              <span class="tag tag-sm {{ 'tag-partial' if (it.is_technical and not it.ignored) else 'tag-inherited' }}">{{ it.category_zh }}</span>
+            </td>
+            <td class="mono" translate="no" title="{{ it.raw_abs_path or it.path }}">{{ it.path }}</td>
+            <td class="mono nowrap" translate="no">{{ it.delivery_version }}</td>
+            <td class="nowrap">
+              <span class="tag tag-sm {{ 'tag-inherited' if it.ignored else ('tag-updated' if it.is_technical else 'tag-inherited') }}">{{ it.status_zh }}</span>
+            </td>
+            <td class="sub sub-text">{{ it.reason_zh }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+      {% if _u.total_count > 120 %}
+      <div class="sub sub-text" style="padding:8px 14px">仅展示前 120 项（共 {{ _u.total_count }} 项），完整清单请查看导出 Excel 的「09-未纳入交付清单」工作表。</div>
+      {% endif %}
+    </div>
+  </details>
+</section>
+{% endif %}

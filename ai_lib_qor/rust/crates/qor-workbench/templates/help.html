@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}使用说明{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1 class="page-title">AI LIB 库质量工作台 · 快速指引</h1>
+    <div class="page-sub">面向芯片库与后端工程师的 4 步日常审查闭环与事实红线说明</div>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-head"><h2>四条核心事实红线</h2></div>
+  <div class="card-body">
+    <ul style="margin:0;padding-left:20px;display:grid;gap:8px">
+      <li><strong>最新待审版本 ≠ 人工已采纳版本</strong>：系统自动合并出的最新版与工程师显式签核的采纳指针永远分离展示。</li>
+      <li><strong>检查通过 ≠ 自动放行</strong>：规则通过仅说明已覆盖的检查项未报故障，必须由工程师显式人工采纳。</li>
+      <li><strong>无法判定（缺证据） ≠ 通过</strong>：跳过解析或无对比基线时会以琥珀色提示「无法判定」，绝不会标绿通过。</li>
+      <li><strong>交付缺失文件 ≠ 已删除</strong>：增量补丁包中未重发的历史文件自动沿用上版来源，不会被标成删除。</li>
+    </ul>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-head"><h2>常用 CLI 命令（6 个高频动词）</h2></div>
+  <div class="card-body">
+    <pre class="code-box">ai-lib-qor-rs sync   --work ./work                     # 一键同步最新交付并更新目录
+ai-lib-qor-rs status --work ./work                     # 查看工作区分诊摘要
+ai-lib-qor-rs check  --work ./work --vendor V --library L   # 运行质量检查
+ai-lib-qor-rs accept --work ./work --vendor V --library L --revision rev_0001 --reason "签核通过"
+ai-lib-qor-rs export overview --work ./work --output ./overview.xlsx
+ai-lib-qor-rs serve  --work ./work --port 8765         # 启动 Web 工作台</pre>
+  </div>
+</div>
+{% endblock %}

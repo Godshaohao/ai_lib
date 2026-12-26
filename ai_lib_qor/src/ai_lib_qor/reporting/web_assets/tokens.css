@@ -1,0 +1,79 @@
+/* AI LIB Shared Design Tokens (Layer 5 Single Source of Truth for Web, Offline HTML & Static Portal) */
+:root{
+  /* Neutral Surfaces */
+  --bg:#f6f7f9;
+  --surface:#ffffff;
+  --surface-muted:#f9fafb;
+  --surface-subtle:#f1f3f6;
+  --surface-hover:#f3f5f8;
+  --surface-2:#f1f5f9;
+  --muted:#fafbfc;
+
+  /* Hairline Borders */
+  --border:#e3e7ee;
+  --border-subtle:rgba(15,23,42,.055);
+  --border-strong:rgba(15,23,42,.16);
+
+  /* High-Contrast Typography */
+  --ink:#0f172a;
+  --ink-secondary:#334155;
+  --ink-muted:#526071;
+  --text:#0f172a;
+  --text-2:#334155;
+  --sub:#4b5563;
+
+  /* Single Disciplined Engineering Accent (Deep Teal) */
+  --accent:#0d5659;
+  --accent-hover:#0a4547;
+  --accent-active:#073638;
+  --accent-soft:#edf6f6;
+  --accent-border:rgba(13,86,89,.22);
+
+  /* Semantic Status Palette (Unified across Web, Offline HTML & Static Portal) */
+  --green:#136935;
+  --green-soft:#ecfdf3;
+  --green-border:rgba(19,105,53,.22);
+  --blue:#1d4ed8;
+  --blue-soft:#eff6ff;
+  --blue-border:rgba(29,78,216,.20);
+  --amber:#944505;
+  --amber-accent:#d97706;
+  --amber-soft:#fffbeb;
+  --amber-border:rgba(148,69,5,.24);
+  --red:#b42318;
+  --red-soft:#fef3f2;
+  --red-border:rgba(180,35,24,.24);
+
+  /* Portal semantic aliases mapped onto unified palette */
+  --ok:var(--green);
+  --ok-soft:var(--green-soft);
+  --warn:var(--amber);
+  --warn-soft:var(--amber-soft);
+  --fail:var(--red);
+  --fail-soft:var(--red-soft);
+  --info:var(--blue);
+  --info-soft:var(--blue-soft);
+
+  /* Technical Identifier Chip Tokens */
+  --chip-bg:#f4f6f9;
+  --chip-border:rgba(15,23,42,.07);
+  --chip-fg:#273449;
+
+  /* Categorical Pin Direction Tokens */
+  --dir-in-bg:#eef2ff;
+  --dir-in-fg:#3730a3;
+  --dir-out-bg:#ecfeff;
+  --dir-out-fg:#155e75;
+  --dir-inout-bg:#f3e8ff;
+  --dir-inout-fg:#6b21a8;
+
+  /* Radii & Typography Stacks */
+  --radius-xs:5px;
+  --radius-sm:7px;
+  --radius:10px;
+  --radius-lg:14px;
+  --font-sans:"Inter","IBM Plex Sans",-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Noto Sans CJK SC","Microsoft YaHei",sans-serif;
+  --font-mono:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;
+  --font:var(--font-sans);
+  --mono:var(--font-mono);
+}

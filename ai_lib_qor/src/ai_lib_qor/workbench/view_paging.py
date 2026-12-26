@@ -11,12 +11,12 @@ from collections import Counter
 from ai_lib_qor.application.path_query import latest_check_for_scope
 
 MEMBER_PAGE_SIZE = 100
-CHECK_FILES_PAGE_SIZE = 100
+CHECK_FILES_PAGE_SIZE = 60
 CHECK_CHANGES_PAGE_SIZE = 100
 MAX_PAGE_SIZE = 200
 
 
-def clamp_page_size(raw, default: int = 100) -> int:
+def clamp_page_size(raw, default: int = MEMBER_PAGE_SIZE) -> int:
     try:
         val = int(raw) if raw not in (None, '') else default
     except (TypeError, ValueError):

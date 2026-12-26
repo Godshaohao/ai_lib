@@ -3,6 +3,8 @@
   "raw_link_roots": [],
   "nl_root": "/path/to/NL2.5.3",
   "nl_version": "NL2.5.3",
+  "ignore_patterns": [],
+  "formal_excluded_paths": [],
   "update_raw": true,
   "update_formal": true,
   "update_index": true,
@@ -27,6 +29,7 @@
     "example_vendor": {
       "example_library": {
         "ip_type": "SRAM",
+        "raw_ignore_patterns": [],
         "liberty_parse_filter": {
           "threshold": 8,
           "keywords": ["tt_25c", "ss_125c"],

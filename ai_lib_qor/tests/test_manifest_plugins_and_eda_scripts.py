@@ -381,7 +381,7 @@ class ManifestPluginsAndEdaScriptsTests(unittest.TestCase):
             self.assertEqual(r_lib.status_code, 200)
             html = r_lib.get_data(as_text=True)
             self.assertIn('Corner 缺 1 项', html)
-            self.assertIn('6/6', html)
+            self.assertIn('8/8', html)
             self.assertIn('修改规则与策略', html)
             self.assertIn('id="script-export-modal"', html)
             self.assertIn('选择 .db / .lef 导出 (.csh)…', html)

@@ -1,0 +1,171 @@
+  {% set pg = data.pagination %}
+  <div class="page-head page-head-compact page-head-tight">
+    <div class="page-title-group">
+      <h1 translate="no">{{ data.new_source.relative_path or data.new_label }}</h1>
+      <p class="title-meta"><span class="mono" translate="no">{{ data.view }}</span> · 基线 <span class="mono" translate="no">{{ data.old_source.version or data.old_label }}</span> → 当前 <span class="mono" translate="no">{{ data.new_source.version or data.new_label }}</span></p>
+    </div>
+    <div class="toolbar-group">
+      {% if check_name %}
+      <a class="btn secondary btn-sm" href="{{ url_for('check_view_page',vendor=vendor,library=library,name=check_name,_anchor='check-rules') }}">返回检查报告</a>
+      {% else %}
+      <a class="btn secondary btn-sm" href="{{ report_return_url }}">返回当前库</a>
+      {% endif %}
+    </div>
+  </div>
+
+  {% set _diff_st_zh = {'ADDED': '新增', 'REMOVED': '移除', 'CHANGED': '已变化', 'DIRECTION_CHANGED': '方向变化', 'USE_CHANGED': '用途变化', 'UNCHANGED': '无变化'} %}
+  {% set _old_abs = data.old_source.absolute_path or '' %}
+  {% set _new_abs = data.new_source.absolute_path or '' %}
+  {% if _old_abs or _new_abs %}
+  {% set _dcmd = diff_command|default('vimdiff') %}
+  <section class="card doublecheck-card" id="compare-raw-doublecheck" aria-label="原始文件绝对路径与终端复核命令">
+    <div class="card-head">
+      <div>
+        <h2>原始文件双重确认 <span class="muted text-xs" style="font-weight:400">· 绝对路径与终端人工复核命令</span></h2>
+      </div>
+      <a class="text-xs" href="/?view=config&cfg_tab=runtime#ws-diff-cmd-cfg" style="text-decoration:underline;text-underline-offset:2px">切换对比工具（当前 {{ _dcmd }}）→</a>
+    </div>
+    <div class="doublecheck-body">
+      {% if _old_abs %}
+      <div class="doublecheck-row">
+        <span class="tag tag-inherited tag-sm">基线旧文件</span>
+        <span class="chip mono" translate="no">{{ data.old_source.version or '—' }}</span>
+        <code class="doublecheck-path mono" translate="no">{{ _old_abs }}</code>
+        <button type="button" class="copy-mini-btn" data-p="{{ _old_abs }}" onclick="copyPath(this,this.dataset.p)">复制旧路径</button>
+      </div>
+      {% endif %}
+      {% if _new_abs %}
+      <div class="doublecheck-row">
+        <span class="tag tag-updated tag-sm">当前新文件</span>
+        <span class="chip mono" translate="no">{{ data.new_source.version or '—' }}</span>
+        <code class="doublecheck-path mono" translate="no">{{ _new_abs }}</code>
+        <button type="button" class="copy-mini-btn" data-p="{{ _new_abs }}" onclick="copyPath(this,this.dataset.p)">复制新路径</button>
+      </div>
+      {% endif %}
+      {% if _old_abs and _new_abs and not data.same_source %}
+      <div class="doublecheck-cmd-row">
+        <span class="raw-dir-lbl">终端复核命令</span>
+        <code class="doublecheck-cmd mono" id="compare-diff-cmd-text" translate="no">{{ _dcmd }} '{{ _old_abs }}' '{{ _new_abs }}'</code>
+        <button type="button" class="btn secondary btn-xs" id="compare-copy-diff-btn" data-o="{{ _old_abs }}" data-n="{{ _new_abs }}" onclick="copyDiffCmd(this,this.dataset.o,this.dataset.n)">一键复制命令</button>
+      </div>
+      {% endif %}
+    </div>
+  </section>
+  {% endif %}
+  {% if data.same_source %}
+  <div class="quiet-ref-bar"><span><strong>同源对照：</strong>当前与基线指向同一交付文件（<span class="mono" translate="no">{{ data.new_source.version }}</span>），结构完全一致。</span></div>
+  {% endif %}
+
+  <div class="kpi-strip kpi-strip-compact" aria-label="双版本差异统计">
+    <div class="kpi-cell {{ 'warn' if data.counts.changed > 0 else 'ok' }}"><div class="kpi-head"><span class="kpi-label">Pin 差异</span></div><div class="kpi-val">{{ data.counts.changed }}<span class="kpi-denom">/ {{ data.counts.total }}</span></div></div>
+    <div class="kpi-cell"><div class="kpi-head"><span class="kpi-label">新增 Pin</span></div><div class="kpi-val">{{ data.counts.ADDED }}</div></div>
+    <div class="kpi-cell {{ 'fail' if data.counts.REMOVED > 0 else '' }}"><div class="kpi-head"><span class="kpi-label">移除 Pin</span></div><div class="kpi-val">{{ data.counts.REMOVED }}</div></div>
+    <div class="kpi-cell {{ 'warn' if (data.counts.DIRECTION_CHANGED + data.counts.USE_CHANGED) > 0 else '' }}"><div class="kpi-head"><span class="kpi-label">方向 / 用途变化</span></div><div class="kpi-val">{{ data.counts.DIRECTION_CHANGED + data.counts.USE_CHANGED }}</div></div>
+  </div>
+
+  {% if data.size_diffs %}
+  {% set _sz_changed = data.size_diffs|rejectattr('status', 'equalto', 'UNCHANGED')|list|length %}
+  <section class="card" aria-label="Macro 物理尺寸对比">
+    <div class="card-head">
+      <h2>Macro 物理尺寸对比 (um)</h2>
+      <div class="toolbar-group">
+        {% if data.size_diffs|length > 1 and _sz_changed > 0 and _sz_changed < data.size_diffs|length %}
+        <div class="seg seg-compact" id="size-diff-seg" role="group" aria-label="按尺寸变化筛选">
+          <button type="button" class="active" aria-pressed="true" onclick="filterSizeDiffs('all',this)">全部 <span class="seg-cnt num">{{ data.size_diffs|length }}</span></button>
+          <button type="button" aria-pressed="false" onclick="filterSizeDiffs('changed',this)">仅变化 <span class="seg-cnt num">{{ _sz_changed }}</span></button>
+        </div>
+        {% endif %}
+        <span class="muted text-xs num">{{ data.size_diffs_total }} 项</span>
+      </div>
+    </div>
+    <div class="table-wrap scroll-box">
+      <table id="size-diffs-table" class="table-dense">
+        <thead>
+          <tr>
+            <th scope="col">Macro 名称</th>
+            <th scope="col" class="w-110">变化状态</th>
+            <th scope="col">基线 SIZE (um)</th>
+            <th scope="col">当前 SIZE (um)</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for s in data.size_diffs %}
+          <tr data-status="{{ s.status }}">
+            <td class="mono" translate="no"><strong>{{ s.name }}</strong></td>
+            <td><span class="tag {{ 'tag-partial' if s.status=='CHANGED' else ('tag-new' if s.status=='ADDED' else ('tag-failed' if s.status=='REMOVED' else 'tag-inherited')) }} tag-sm" title="{{ s.status }}">{{ _diff_st_zh.get(s.status, s.status) }}</span></td>
+            <td class="mono muted num" translate="no">{{ s.old }}</td>
+            <td class="mono num" translate="no"><strong>{{ s.new }}</strong></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+  {% endif %}
+
+  <section class="card" aria-label="Pin 级差异对比">
+    <div class="card-head">
+      <h2>Pin 级差异对比</h2>
+      <span class="muted text-xs num">{{ pg.pin_total }} / {{ pg.pin_unfiltered }}</span>
+    </div>
+    <form class="toolbar toolbar-compact" method="get" data-auto-filter="1">
+      <input type="hidden" name="vendor" value="{{ vendor }}">
+      <input type="hidden" name="library" value="{{ library }}">
+      {% if check_name %}<input type="hidden" name="check" value="{{ check_name }}">{% endif %}
+      <input type="hidden" name="old" value="{{ old_ref }}">
+      <input type="hidden" name="new" value="{{ new_ref }}">
+      <input type="hidden" name="status" value="{{ pg.status }}">
+      <div class="toolbar-group">
+        <div class="seg" role="group" aria-label="按 Pin 差异类别筛选">
+          <a class="{{ 'active' if pg.status=='changed' else '' }}" href="{{ url_for('facts_compare_page',vendor=vendor,library=library,check=check_name,old=old_ref,new=new_ref,q=pg.q,status='changed',per_page=pg.per_page) }}">仅差异 <span class="seg-cnt num">{{ data.counts.changed }}</span></a>
+          <a class="{{ 'active' if pg.status=='all' else '' }}" href="{{ url_for('facts_compare_page',vendor=vendor,library=library,check=check_name,old=old_ref,new=new_ref,q=pg.q,status='all',per_page=pg.per_page) }}">全部 <span class="seg-cnt num">{{ data.counts.total }}</span></a>
+          {% if data.counts.ADDED %}<a class="{{ 'active' if pg.status=='ADDED' else '' }}" href="{{ url_for('facts_compare_page',vendor=vendor,library=library,check=check_name,old=old_ref,new=new_ref,q=pg.q,status='ADDED',per_page=pg.per_page) }}">新增 <span class="seg-cnt num">{{ data.counts.ADDED }}</span></a>{% endif %}
+          {% if data.counts.REMOVED %}<a class="{{ 'active' if pg.status=='REMOVED' else '' }}" href="{{ url_for('facts_compare_page',vendor=vendor,library=library,check=check_name,old=old_ref,new=new_ref,q=pg.q,status='REMOVED',per_page=pg.per_page) }}">移除 <span class="seg-cnt num">{{ data.counts.REMOVED }}</span></a>{% endif %}
+          {% if data.counts.DIRECTION_CHANGED %}<a class="{{ 'active' if pg.status=='DIRECTION_CHANGED' else '' }}" href="{{ url_for('facts_compare_page',vendor=vendor,library=library,check=check_name,old=old_ref,new=new_ref,q=pg.q,status='DIRECTION_CHANGED',per_page=pg.per_page) }}">方向变化 <span class="seg-cnt num">{{ data.counts.DIRECTION_CHANGED }}</span></a>{% endif %}
+          {% if data.counts.USE_CHANGED %}<a class="{{ 'active' if pg.status=='USE_CHANGED' else '' }}" href="{{ url_for('facts_compare_page',vendor=vendor,library=library,check=check_name,old=old_ref,new=new_ref,q=pg.q,status='USE_CHANGED',per_page=pg.per_page) }}">用途变化 <span class="seg-cnt num">{{ data.counts.USE_CHANGED }}</span></a>{% endif %}
+        </div>
+      </div>
+      <div class="toolbar-group">
+        <div class="search-wrap">
+          <svg class="ico ico-sm search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          <input type="search" name="q" value="{{ pg.q }}" class="search-input ctrl-sm" aria-label="搜索对象或 Pin 名" placeholder="搜索对象或 Pin 名…" autocomplete="off" spellcheck="false">
+        </div>
+        {% if pg.q %}
+        <a class="btn ghost btn-sm" href="{{ url_for('facts_compare_page',vendor=vendor,library=library,check=check_name,old=old_ref,new=new_ref,status=pg.status,per_page=pg.per_page) }}">重置</a>
+        {% endif %}
+      </div>
+    </form>
+    {% if data.pin_diffs %}
+    <div class="table-wrap scroll-box">
+      <table class="table-dense">
+        <thead>
+          <tr>
+            <th scope="col">所属对象</th>
+            <th scope="col">Pin 名称</th>
+            <th scope="col" class="w-150">状态</th>
+            <th scope="col">基线方向 / 用途</th>
+            <th scope="col">当前方向 / 用途</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for p in data.pin_diffs %}
+          <tr>
+            <td class="mono muted" translate="no">{{ p.parent }}</td>
+            <td class="mono" translate="no"><strong>{{ p.name }}</strong></td>
+            <td><span class="tag {{ 'tag-new' if p.status=='ADDED' else ('tag-failed' if p.status=='REMOVED' else ('tag-partial' if p.status!='UNCHANGED' else 'tag-inherited')) }} tag-sm" title="{{ p.status }}">{{ _diff_st_zh.get(p.status, p.status) }}</span></td>
+            <td class="mono muted" translate="no">{{ p.old_direction or '—' }} / {{ p.old_use or '—' }}</td>
+            <td class="mono" translate="no"><strong>{{ p.new_direction or '—' }} / {{ p.new_use or '—' }}</strong></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div class="pager">
+      <span class="num">Pin 第 {{ pg.pin_page }} / {{ pg.pin_pages }} 页（每页 {{ pg.per_page }} 项）</span>
+      <div class="toolbar-group">
+        {% if pg.pin_page > 1 %}<a class="btn secondary btn-xs" href="{{ url_for('facts_compare_page',vendor=vendor,library=library,check=check_name,old=old_ref,new=new_ref,q=pg.q,status=pg.status,per_page=pg.per_page,pin_page=pg.pin_page-1) }}">上一页</a>{% endif %}
+        {% if pg.pin_page < pg.pin_pages %}<a class="btn secondary btn-xs" href="{{ url_for('facts_compare_page',vendor=vendor,library=library,check=check_name,old=old_ref,new=new_ref,q=pg.q,status=pg.status,per_page=pg.per_page,pin_page=pg.pin_page+1) }}">下一页</a>{% endif %}
+      </div>
+    </div>
+    {% else %}<p class="empty">当前筛选条件下无匹配的 Pin 记录。</p>{% endif %}
+  </section>

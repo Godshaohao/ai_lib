@@ -1,0 +1,158 @@
+{% extends "base.html" %}
+{% block title %}Formal 正式资产 (NL){% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1 class="page-title">Formal 正式资产 (NL)</h1>
+    <div class="page-sub">面向下游设计取数的正式区文件清单与快照台账（独立于 RAW 审查工作面；全部清单支持多维筛选与列排序）</div>
+  </div>
+  <div class="actions">
+    <a class="btn btn-sm" href="/path/formal/filelist.txt{% if overview.nl_version %}?nl_version={{ overview.nl_version }}{% endif %}">导出 Filelist</a>
+    <a class="btn btn-sm btn-primary" href="/path/formal/catalog.xlsx{% if overview.nl_version %}?nl_version={{ overview.nl_version }}{% endif %}">导出台账 Excel</a>
+  </div>
+</div>
+
+<div class="kpis">
+  <div class="kpi kpi-brand"><div class="kpi-num">{{ overview.nl_version or '未配置' }}</div><div class="kpi-label">当前正式阶段</div><div class="kpi-detail">Formal (NL) 隔离区</div></div>
+  <div class="kpi"><div class="kpi-num">{{ overview.totals.libraries }}</div><div class="kpi-label">已盘点正式库</div><div class="kpi-detail">按供应商与阶段归档</div></div>
+  <div class="kpi"><div class="kpi-num">{{ overview.totals.files }}</div><div class="kpi-label">正式文件总数</div><div class="kpi-detail">支持跨库检索与溯源</div></div>
+  <div class="kpi"><div class="kpi-num">{{ overview.totals.snapshots }}</div><div class="kpi-label">历史快照总数</div><div class="kpi-detail">只读不可变快照</div></div>
+</div>
+
+<div class="tabs" role="tablist">
+  <button type="button" class="tab active" onclick="switchFormalTab('libs', this)">正式库台账 ({{ overview.libraries|length }})</button>
+  <button type="button" class="tab" onclick="switchFormalTab('assets', this)">正式资产多维检索 ({{ formal_assets|length }})</button>
+</div>
+
+<!-- Tab 1: Formal Libraries -->
+<section id="formal-pane-libs">
+  <div class="card" data-qor-panel>
+    <div class="card-head">
+      <h2>Formal (NL) 来源清单</h2>
+      <span class="qt-count" data-qt-count></span>
+    </div>
+    <div class="card-body">
+      {% if overview.libraries %}
+      <div class="filter-bar">
+        <div class="filter-group">
+          <select class="input" data-qt-filter="vendor">
+            <option value="">全部供应商</option>
+            {% for v in formal_vendors %}<option value="{{ v }}">{{ v }}</option>{% endfor %}
+          </select>
+          <select class="input" data-qt-filter="nlver">
+            <option value="">全部 NL 阶段</option>
+            {% for nv in formal_nl_versions %}<option value="{{ nv }}">{{ nv }}</option>{% endfor %}
+          </select>
+        </div>
+        <div class="filter-group">
+          <input class="input" style="min-width:240px" data-qt-search placeholder="搜索库名、供应商或阶段…">
+          <button type="button" class="btn btn-xs" data-qt-reset hidden>重置</button>
+        </div>
+      </div>
+      <div class="table-frame">
+        <table>
+          <thead>
+            <tr>
+              <th data-sort="text">供应商 / 库</th>
+              <th data-sort="text">NL 阶段</th>
+              <th data-sort="num">快照数</th>
+              <th data-sort="num">正式文件数</th>
+              <th style="text-align:right">详情</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in overview.libraries %}
+            <tr data-vendor="{{ row.vendor }}" data-nlver="{{ row.nl_version }}">
+              <td data-sort-val="{{ row.vendor }}/{{ row.library }}"><strong>{{ row.library }}</strong><span class="sub">{{ row.vendor }}</span></td>
+              <td class="mono">{{ row.nl_version }}</td>
+              <td class="mono">{{ row.snapshot_count }}</td>
+              <td class="mono">{{ row.file_count }}</td>
+              <td style="text-align:right"><a class="btn btn-sm" href="/path/formal/library?vendor={{ row.vendor }}&library={{ row.library }}">查看正式文件 →</a></td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <div class="empty">当前工作区尚无 Formal (NL) 正式快照。</div>
+      {% endif %}
+    </div>
+  </div>
+</section>
+
+<!-- Tab 2: Multi-filter Formal Assets Search -->
+<section id="formal-pane-assets" style="display:none">
+  <div class="card" data-qor-panel>
+    <div class="card-head">
+      <h2>正式资产多维检索（{{ formal_assets|length }} 个文件）</h2>
+      <span class="qt-count" data-qt-count></span>
+    </div>
+    <div class="card-body">
+      {% if formal_assets %}
+      <div class="filter-bar">
+        <div class="filter-group">
+          <select class="input" data-qt-filter="vendor">
+            <option value="">全部供应商</option>
+            {% for v in formal_vendors %}<option value="{{ v }}">{{ v }}</option>{% endfor %}
+          </select>
+          <select class="input" data-qt-filter="view">
+            <option value="">全部视图 ({{ formal_views|length }})</option>
+            {% for vw in formal_views %}<option value="{{ vw }}">{{ vw }}</option>{% endfor %}
+          </select>
+          <select class="input" data-qt-filter="smatch">
+            <option value="">全部核验状态</option>
+            <option value="MATCHED_RAW">已匹配 RAW</option>
+            <option value="UNVERIFIED">未核验</option>
+            <option value="BROKEN">软链失效</option>
+          </select>
+        </div>
+        <div class="filter-group">
+          <input class="input" style="min-width:260px" data-qt-search placeholder="搜索正式路径、软链目标或库名…">
+          <button type="button" class="btn btn-xs" data-qt-reset hidden>重置</button>
+        </div>
+      </div>
+      <div class="table-frame">
+        <table>
+          <thead>
+            <tr>
+              <th data-sort="text">供应商 / 库</th>
+              <th data-sort="text">阶段</th>
+              <th data-sort="text">视图</th>
+              <th data-sort="text">正式区路径</th>
+              <th data-sort="text">来源核验</th>
+              <th style="text-align:right">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for a in formal_assets %}
+            <tr data-vendor="{{ a.vendor }}" data-view="{{ a.view }}" data-smatch="{{ a.source_match }}">
+              <td data-sort-val="{{ a.vendor }}/{{ a.library }}"><a href="/path/formal/library?vendor={{ a.vendor }}&library={{ a.library }}"><strong>{{ a.library }}</strong></a><span class="sub">{{ a.vendor }}</span></td>
+              <td class="mono">{{ a.nl_version }}</td>
+              <td class="mono"><strong>{{ a.view }}</strong></td>
+              <td class="mono" title="{{ a.resolved_target }}">{{ a.path }}</td>
+              <td class="muted">{{ a.source_match | source_match_label }}</td>
+              <td style="text-align:right"><button type="button" class="btn btn-xs" onclick="copyText({{ a.path|tojson }}, '正式路径')">复制</button></td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <div class="empty">当前工作区尚无 Formal (NL) 正式资产文件。</div>
+      {% endif %}
+    </div>
+  </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+function switchFormalTab(tab, btn) {
+  document.getElementById('formal-pane-libs').style.display = tab === 'libs' ? 'block' : 'none';
+  document.getElementById('formal-pane-assets').style.display = tab === 'assets' ? 'block' : 'none';
+  document.querySelectorAll('.tabs .tab').forEach(b => b.classList.remove('active'));
+  if (btn) btn.classList.add('active');
+}
+</script>
+{% endblock %}

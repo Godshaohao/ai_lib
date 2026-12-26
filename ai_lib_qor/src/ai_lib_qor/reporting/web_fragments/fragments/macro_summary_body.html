@@ -1,0 +1,86 @@
+{# Shared Macro Physical & Interface Summary body (Single Source for Web ?include_html=1 and Offline HTML) #}
+{% if not data or not data.has_macros or not data.rows %}
+<div class="card-body card-b muted text-xs">当前检查范围内暂未解析到 LEF Macro 或 Liberty Cell 明细。</div>
+{% else %}
+{% set s = data.summary or {} %}
+{% set _tot_area = (s.total_area_um2 ~ ' µm²') if s.total_area_um2 is not none else '—' %}
+<div class="macro-kpi-strip">
+  <span class="macro-kpi-item">Macro 总数<strong>{{ s.macro_count or 0 }}</strong></span>
+  <span class="macro-kpi-item">已获物理尺寸<strong>{{ s.with_lef_count or 0 }}</strong></span>
+  <span class="macro-kpi-item">总面积<strong>{{ _tot_area }}</strong></span>
+  <span class="macro-kpi-item">Liberty 配对<strong>{{ s.lib_matched_count or 0 }}</strong></span>
+  {% if s.missing_phys_count %}
+  <span class="macro-kpi-item is-warn">缺物理尺寸<strong>{{ s.missing_phys_count }}</strong></span>
+  {% endif %}
+</div>
+<div class="table-wrap scroll-box-sm">
+  <table class="table-dense" aria-label="Macro 物理与接口速览明细表">
+    <thead>
+      <tr>
+        <th scope="col">Macro 名称</th>
+        <th scope="col" class="w-130 align-right">尺寸 W×H (µm)</th>
+        <th scope="col" class="w-100 align-right">面积 (µm²)</th>
+        <th scope="col">信号 Pin</th>
+        <th scope="col" class="w-160">PG Pin</th>
+        <th scope="col" class="w-140">来源 View</th>
+        {% if show_facts_link %}
+        <th scope="col" class="w-80 align-right">解析</th>
+        {% endif %}
+      </tr>
+    </thead>
+    <tbody>
+      {% for r in data.rows %}
+      {% set _wh = (r.width_um ~ ' × ' ~ r.height_um) if (r.width_um is not none and r.height_um is not none) else '—' %}
+      {% set _area = (r.area_um2 ~ '') if r.area_um2 is not none else '—' %}
+      {% set _pg_list = r.pg_pins or [] %}
+      {% set _views = r.views or [] %}
+      <tr>
+        <td>
+          <strong class="mono" translate="no">{{ r.name }}</strong>
+          {% if r.lef_path %}<div class="sub-text mono" translate="no">{{ r.lef_path }}</div>{% endif %}
+        </td>
+        <td class="macro-num-cell">{{ _wh }}</td>
+        <td class="macro-num-cell">{{ _area }}</td>
+        <td class="nowrap">
+          <span class="macro-pin-row">
+            <strong class="num mono" style="margin-right:4px">{{ r.sig_total or 0 }}</strong>
+            {% if r.sig_in %}<span class="tag tag-dir-in tag-sm num">IN {{ r.sig_in }}</span>{% endif %}
+            {% if r.sig_out %}<span class="tag tag-dir-out tag-sm num">OUT {{ r.sig_out }}</span>{% endif %}
+            {% if r.sig_inout %}<span class="tag tag-dir-inout tag-sm num">IO {{ r.sig_inout }}</span>{% endif %}
+            {% if r.sig_other %}<span class="tag tag-inherited tag-sm num">其他 {{ r.sig_other }}</span>{% endif %}
+            {% if not (r.sig_in or r.sig_out or r.sig_inout or r.sig_other) %}<span class="muted text-xs">—</span>{% endif %}
+          </span>
+        </td>
+        <td>
+          {% if _pg_list %}
+          <span class="macro-pg-wrap">
+            {% for p in _pg_list[:5] %}<span class="chip mono" translate="no">{{ p }}</span>{% endfor %}
+            {% if _pg_list|length > 5 %}<span class="muted text-xs num">+{{ _pg_list|length - 5 }}</span>{% endif %}
+          </span>
+          {% else %}
+          <span class="muted text-xs">—</span>
+          {% endif %}
+        </td>
+        <td class="nowrap">
+          {% if _views or r.lib_matched == False %}
+            {% for v in _views %}<span class="chip mono" translate="no">{{ v }}</span>{% if not loop.last %} {% endif %}{% endfor %}
+            {% if r.lib_matched == False %} <span class="tag tag-partial tag-sm">缺 Lib</span>{% endif %}
+          {% else %}
+            <span class="muted text-xs">—</span>
+          {% endif %}
+        </td>
+        {% if show_facts_link %}
+        <td class="align-right nowrap">
+          {% if r.facts_url %}
+          <a class="cell-link-muted" href="{{ r.facts_url }}">明细 →</a>
+          {% else %}
+          <span class="muted text-xs">—</span>
+          {% endif %}
+        </td>
+        {% endif %}
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}

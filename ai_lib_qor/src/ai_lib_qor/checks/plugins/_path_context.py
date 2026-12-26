@@ -39,9 +39,64 @@ def extract_dir_context(rel_path: str) -> tuple[str, ...]:
     return tuple(out)
 
 
+_TIMING_MODEL_QUALIFIER_MAP = {
+    'ccs': 'ccs',
+    'lib_ccs': 'ccs',
+    'db_ccs': 'ccs',
+    'nldm': 'nldm',
+    'lib_nldm': 'nldm',
+    'db_nldm': 'nldm',
+    'ecsm': 'ecsm',
+    'lib_ecsm': 'ecsm',
+    'db_ecsm': 'ecsm',
+    'lvf': 'lvf',
+    'lib_lvf': 'lvf',
+    'db_lvf': 'lvf',
+    'ccsn': 'ccsn',
+    'ccsp': 'ccsp',
+    'ocv': 'ocv',
+    'aocv': 'aocv',
+    'pocv': 'pocv',
+    'ccs_lvf': 'ccs_lvf',
+    'ccs_pg': 'ccs_pg',
+    'ccs_npg': 'ccs_npg',
+    'nldm_pg': 'nldm_pg',
+    'nldm_npg': 'nldm_npg',
+    'ecsm_pg': 'ecsm_pg',
+    'lib_pg': 'pg',
+    'db_pg': 'pg',
+    'pg': 'pg',
+    'lib_npg': 'npg',
+    'db_npg': 'npg',
+    'npg': 'npg',
+    'non_pg': 'npg',
+    'no_pg': 'npg',
+}
+
+
 def extract_dir_context_key(rel_path: str) -> tuple[str, ...]:
     """Case-insensitive directory context tuple for deterministic matching."""
     return tuple(s.casefold() for s in extract_dir_context(rel_path))
+
+
+def extract_lib_db_context_key(rel_path: str) -> tuple[str, ...]:
+    """Directory context key for `.lib <-> .db` pairing that preserves canonical timing-model/PG qualifiers."""
+    if not rel_path:
+        return ()
+    parts = Path(str(rel_path).replace('\\', '/')).parent.parts
+    out = []
+    for seg in parts:
+        clean = seg.strip()
+        if not clean or clean in ('.', '..'):
+            continue
+        low = clean.casefold()
+        if low in _TIMING_MODEL_QUALIFIER_MAP:
+            out.append(_TIMING_MODEL_QUALIFIER_MAP[low])
+            continue
+        if low in _VIEW_DIR_TOKENS:
+            continue
+        out.append(low)
+    return tuple(out)
 
 
 def context_match_score(a_paths: list[str], b_paths: list[str]) -> tuple[int, int, int, str]:

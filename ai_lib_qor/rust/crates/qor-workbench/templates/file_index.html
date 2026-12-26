@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+{% block title %}文件索引 · {{ library }}{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <div class="muted" style="font-size:12px;margin-bottom:3px"><a href="/">工作台</a> / <a href="/path/library?vendor={{ vendor }}&library={{ library }}{% if business_ip %}&ip={{ business_ip }}{% endif %}">{{ vendor }} / {{ library }}{% if business_ip %} / {{ business_ip }}{% endif %}</a> / 文件索引</div>
+    <h1 class="page-title">{{ library }} · 全库文件索引</h1>
+    <div class="page-sub">跨交付批次与 Formal (NL) 对照的统一文件时间线清单（共 {{ idx_view.total }} 个文件路径，支持筛选、排序与分页）</div>
+  </div>
+  <div class="actions">
+    <a class="btn btn-sm" href="/path/library?vendor={{ vendor }}&library={{ library }}{% if business_ip %}&ip={{ business_ip }}{% endif %}{% if revision %}&revision={{ revision }}{% endif %}">← 返回库决策页</a>
+  </div>
+</div>
+
+{% if track_info and track_info.is_multi_track %}
+<nav class="track-bar" aria-label="业务 IP 切换">
+  <div class="track-pills">
+    <span class="muted" style="font-size:12px;font-weight:700">业务 IP：</span>
+    <a class="track-pill {{ 'active' if not business_ip else '' }}" href="/path/index?vendor={{ vendor }}&library={{ library }}">全库</a>
+    {% for t in available_tracks %}
+    <a class="track-pill {{ 'active' if t.is_active else '' }}" href="/path/index?vendor={{ vendor }}&library={{ library }}&ip={{ t.business_ip }}">{{ t.business_ip }} ({{ t.revision_count }}版)</a>
+    {% endfor %}
+  </div>
+</nav>
+{% endif %}
+
+<div class="card" data-qor-panel data-page-size="50">
+  <div class="card-head">
+    <h2>文件索引清单（{{ idx_view.total }} 个路径）</h2>
+    <span class="qt-count" data-qt-count></span>
+  </div>
+  <div class="card-body">
+    <div class="filter-bar">
+      <div class="filter-group">
+        <div class="seg" data-qt-chip-group="adoption">
+          <button type="button" class="active" data-val="all">全部</button>
+          <button type="button" data-val="ADOPTED">已纳入当前版</button>
+          <button type="button" data-val="UNADOPTED">未纳入当前版</button>
+        </div>
+        <select class="input" data-qt-filter="view">
+          <option value="">全部视图</option>
+          {% for vk, vcnt in idx_view.facets.views.items() %}<option value="{{ vk }}">{{ vk }} ({{ vcnt }})</option>{% endfor %}
+        </select>
+      </div>
+      <div class="filter-group">
+        <input class="input" style="min-width:260px" data-qt-search value="{{ q }}" placeholder="搜索相对路径、交付版本或 Formal 状态…">
+        <button type="button" class="btn btn-xs" data-qt-reset hidden>重置</button>
+      </div>
+    </div>
+
+    {% if idx_view.items %}
+    <div class="table-frame">
+      <table>
+        <thead>
+          <tr>
+            <th data-sort="text">视图</th>
+            <th data-sort="text">相对路径</th>
+            <th data-sort="text">最新交付</th>
+            <th data-sort="text">有效版来源</th>
+            <th data-sort="text">纳入状态</th>
+            <th data-sort="text">Formal 对照</th>
+            <th style="text-align:right">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for f in idx_view.items %}
+          <tr data-view="{{ f.view }}" data-adoption="{{ f.adoption_status }}">
+            <td class="mono"><strong>{{ f.view }}</strong></td>
+            <td class="mono">{{ f.path }}</td>
+            <td class="mono muted">{{ f.latest_version or '—' }}</td>
+            <td class="mono">{{ f.effective_version or '—' }}</td>
+            <td><span class="badge {{ 'b-PASS' if f.adoption_status == 'ADOPTED' else 'b-INCONCLUSIVE' }}">{{ '已纳入' if f.adoption_status == 'ADOPTED' else '未纳入' }}</span></td>
+            <td class="muted">{{ f.nl_relation or 'NONE' }}</td>
+            <td style="text-align:right"><button type="button" class="btn btn-xs" onclick="copyText({{ f.path|tojson }}, '路径')">复制</button></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="empty">当前条件下暂无索引文件记录。</div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

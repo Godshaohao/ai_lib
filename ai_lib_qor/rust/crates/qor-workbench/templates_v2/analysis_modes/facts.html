@@ -1,0 +1,178 @@
+  {% set pg = data.pagination %}
+  <div class="page-head page-head-compact page-head-tight">
+    <div class="page-title-group">
+      <div class="page-h1-row">
+        <h1 translate="no">{{ data.source.relative_path or data.label }}</h1>
+        <span class="tag {{ 'tag-new' if data.parse_status=='COMPLETE' else ('tag-partial' if data.parse_status=='PARTIAL' else 'tag-failed') }} tag-sm"><span class="dot" aria-hidden="true"></span>{{ data.parse_status|parse_status_label }}</span>
+      </div>
+      <p class="title-meta">
+        <span class="mono" translate="no">{{ data.view }}</span> · <span class="mono" translate="no">{{ data.source.version }}</span> · <span class="num js-local-ts" data-utc-iso="{{ data.parsed_at }}" data-fmt="short" title="{{ data.parser.name }} ({{ data.parser.version }}) · UTC: {{ data.parsed_at }}" translate="no">{{ data.parsed_at[:16].replace('T',' ') }}</span>
+      </p>
+    </div>
+    <div class="toolbar-group">
+      {% if check_name %}
+      <a class="btn secondary btn-sm" href="{{ url_for('check_view_page',vendor=vendor,library=library,name=check_name,_anchor='check-rules') }}">返回检查报告</a>
+      {% else %}
+      <a class="btn secondary btn-sm" href="{{ report_return_url }}">返回当前库</a>
+      {% endif %}
+      <a class="btn ghost btn-sm" href="{{ url_for('facts_download',vendor=vendor,library=library,name=fact_name,check=check_name,ref=fact_ref) }}">导出 JSON</a>
+    </div>
+  </div>
+
+  {% if data.source and data.source.absolute_path %}
+  <div class="raw-dir-bar" id="facts-raw-path-bar" aria-label="原始文件绝对路径">
+    <div class="raw-dir-item">
+      <span class="raw-dir-lbl">RAW 绝对路径</span>
+      <span class="chip mono" translate="no">{{ data.source.version or '—' }}</span>
+      <code class="raw-dir-path mono" translate="no">{{ data.source.absolute_path }}</code>
+      <button type="button" class="copy-mini-btn" data-p="{{ data.source.absolute_path }}" onclick="copyPath(this,this.dataset.p)">复制路径</button>
+    </div>
+  </div>
+  {% endif %}
+
+  <div class="kpi-strip kpi-strip-compact" aria-label="文件结构指标">
+    {% for m in data.summary_metrics %}
+    <div class="kpi-cell"><div class="kpi-head"><span class="kpi-label">{{ m.label }}</span></div><div class="kpi-val">{{ m.value }}</div></div>
+    {% endfor %}
+  </div>
+
+  <details class="card panel" aria-label="解析元数据与覆盖范围">
+    <summary>
+      <span>解析元数据与物理路径 · <span class="muted text-xs">{{ data.coverage_note }}</span></span>
+      <svg class="ico ico-sm chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
+    </summary>
+    <div class="card-body panel-divider">
+      <div class="meta-grid">
+        <div class="meta-item">
+          <strong>物理路径 <button type="button" class="copy-icon-btn ml-xs" aria-label="复制物理路径" title="复制物理路径" onclick="copyPath(this,'{{ data.source.absolute_path }}')"><svg class="ico ico-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button></strong>
+          <span class="mono path-wrap" translate="no">{{ data.source.absolute_path }}</span>
+        </div>
+        <div class="meta-item"><strong>解析覆盖范围</strong><div class="toolbar-group mt-xs">{% for s in data.covered_sections %}<span class="chip chip-accent" translate="no">{{ s }}</span>{% endfor %}</div></div>
+        <div class="meta-item"><strong>历史文件校验</strong><span class="tag tag-partial tag-sm">{{ (data.source.historical_content or 'UNVERIFIED')|historical_content_label }}</span></div>
+      </div>
+    </div>
+  </details>
+
+  <!-- 筛选栏 -->
+  <section class="card" aria-label="筛选条件">
+    {% set _use_dir_seg = (data.pin_directions and data.pin_directions|length <= 5) %}
+    {% set _use_use_chips = (data.pin_uses|length > 1 and data.pin_uses|length <= 5) %}
+    <form method="get" data-auto-filter="1">
+      <input type="hidden" name="vendor" value="{{ vendor }}">
+      <input type="hidden" name="library" value="{{ library }}">
+      {% if check_name %}<input type="hidden" name="check" value="{{ check_name }}">{% endif %}
+      {% if fact_ref %}<input type="hidden" name="ref" value="{{ fact_ref }}">{% endif %}
+      {% if fact_name %}<input type="hidden" name="name" value="{{ fact_name }}">{% endif %}
+      {% if _use_dir_seg %}<input type="hidden" name="direction" value="{{ pg.direction }}">{% endif %}
+      {% if _use_use_chips %}<input type="hidden" name="use" value="{{ pg.use }}">{% endif %}
+      <div class="toolbar toolbar-compact">
+        <div class="toolbar-group">
+          {% if _use_dir_seg %}
+          <div class="seg" role="group" aria-label="按 Pin 方向切换">
+            <a class="{{ 'active' if not pg.direction else '' }}" href="{{ url_for('facts_view_page',vendor=vendor,library=library,check=check_name,ref=fact_ref,name=fact_name,q=pg.q,direction='',use=pg.use,per_page=pg.per_page) }}">全部方向</a>
+            {% for d in data.pin_directions %}
+            <a class="{{ 'active' if pg.direction==d else '' }}" href="{{ url_for('facts_view_page',vendor=vendor,library=library,check=check_name,ref=fact_ref,name=fact_name,q=pg.q,direction=('' if pg.direction==d else d),use=pg.use,per_page=pg.per_page) }}" translate="no">{{ d }}</a>
+            {% endfor %}
+          </div>
+          {% elif data.pin_directions %}
+          <select name="direction" class="ctrl-sm" aria-label="按 Pin 方向筛选">
+            <option value="">全部方向</option>
+            {% for d in data.pin_directions %}<option value="{{ d }}" {% if pg.direction==d %}selected{% endif %}>{{ d }}</option>{% endfor %}
+          </select>
+          {% endif %}
+          {% if _use_use_chips %}
+          <div class="filter-chip-group" role="group" aria-label="按 Pin 用途切换">
+            <span class="filter-chip-label">用途</span>
+            <a class="filter-chip {{ 'active' if not pg.use else '' }}" href="{{ url_for('facts_view_page',vendor=vendor,library=library,check=check_name,ref=fact_ref,name=fact_name,q=pg.q,direction=pg.direction,use='',per_page=pg.per_page) }}">全部</a>
+            {% for u in data.pin_uses %}
+            <a class="filter-chip {{ 'active' if pg.use==u else '' }}" href="{{ url_for('facts_view_page',vendor=vendor,library=library,check=check_name,ref=fact_ref,name=fact_name,q=pg.q,direction=pg.direction,use=('' if pg.use==u else u),per_page=pg.per_page) }}" translate="no">{{ u }}</a>
+            {% endfor %}
+          </div>
+          {% elif data.pin_uses|length > 1 %}
+          <select name="use" class="ctrl-sm" aria-label="按 Pin 用途筛选">
+            <option value="">全部用途</option>
+            {% for u in data.pin_uses %}<option value="{{ u }}" {% if pg.use==u %}selected{% endif %}>{{ u }}</option>{% endfor %}
+          </select>
+          {% endif %}
+        </div>
+        <div class="toolbar-group">
+          <div class="search-wrap">
+            <svg class="ico ico-sm search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input type="search" name="q" value="{{ pg.q }}" class="search-input ctrl-sm" aria-label="搜索 Macro、Cell 或 Pin" placeholder="搜索 Macro / Cell / Pin…" autocomplete="off" spellcheck="false">
+          </div>
+          <select name="per_page" class="ctrl-sm" aria-label="每页显示行数">
+            {% for n in (50, 100, 200) %}<option value="{{ n }}" {% if pg.per_page==n %}selected{% endif %}>每页 {{ n }} 行</option>{% endfor %}
+          </select>
+          {% if pg.q or pg.direction or pg.use %}
+          <a class="btn ghost btn-sm" href="{{ url_for('facts_view_page',vendor=vendor,library=library,check=check_name,ref=fact_ref,name=fact_name,per_page=pg.per_page) }}">重置</a>
+          {% endif %}
+        </div>
+      </div>
+    </form>
+  </section>
+
+  <section class="card" aria-label="{{ data.entities_title }}">
+    <div class="card-head">
+      <h2>{{ data.entities_title }}</h2>
+      <span class="muted text-xs num">{{ pg.entity_total }} / {{ pg.entity_unfiltered }} 项</span>
+    </div>
+    {% if data.entities %}
+    <div class="table-wrap scroll-box">
+      <table class="table-dense">
+        <thead><tr>{% for col in data.entities_columns %}<th scope="col">{{ col }}</th>{% endfor %}</tr></thead>
+        <tbody>
+          {% for row in data.entities %}
+          <tr>{% for val in row %}<td class="{{ 'mono' if loop.first else 'num' }}" translate="no">{{ val }}</td>{% endfor %}</tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div class="pager">
+      <span class="num">实体第 {{ pg.entity_page }} / {{ pg.entity_pages }} 页（每页 {{ pg.per_page }} 项）</span>
+      <div class="toolbar-group">
+        {% if pg.entity_page > 1 %}<a class="btn secondary btn-xs" href="{{ url_for('facts_view_page',vendor=vendor,library=library,check=check_name,ref=fact_ref,name=fact_name,q=pg.q,direction=pg.direction,use=pg.use,per_page=pg.per_page,entity_page=pg.entity_page-1,pin_page=pg.pin_page) }}">上一页</a>{% endif %}
+        {% if pg.entity_page < pg.entity_pages %}<a class="btn secondary btn-xs" href="{{ url_for('facts_view_page',vendor=vendor,library=library,check=check_name,ref=fact_ref,name=fact_name,q=pg.q,direction=pg.direction,use=pg.use,per_page=pg.per_page,entity_page=pg.entity_page+1,pin_page=pg.pin_page) }}">下一页</a>{% endif %}
+      </div>
+    </div>
+    {% else %}<p class="empty">当前筛选条件下无匹配对象条目。</p>{% endif %}
+  </section>
+
+  {% if pg.pin_unfiltered > 0 %}
+  <section class="card" aria-label="{{ data.pins_title }}">
+    <div class="card-head">
+      <h2>{{ data.pins_title }}</h2>
+      <span class="muted text-xs num">{{ pg.pin_total }} / {{ pg.pin_unfiltered }} 个</span>
+    </div>
+    {% if data.pins %}
+    <div class="table-wrap scroll-box">
+      <table id="pins-table" class="table-dense">
+        <thead>
+          <tr>
+            <th scope="col">所属对象</th>
+            <th scope="col">Pin / 端口名称</th>
+            <th scope="col" class="w-110">方向</th>
+            <th scope="col" class="w-110">用途</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for p in data.pins %}
+          <tr>
+            <td class="mono muted" translate="no">{{ p.parent }}</td>
+            <td class="mono" translate="no"><strong>{{ p.name }}</strong></td>
+            <td>{% if p.direction %}<span class="tag {{ 'tag-dir-in' if p.direction=='INPUT' else ('tag-dir-out' if p.direction=='OUTPUT' else 'tag-dir-inout') }} tag-sm" translate="no">{{ p.direction }}</span>{% else %}<span class="muted">—</span>{% endif %}</td>
+            <td class="mono text-xs muted" translate="no">{{ p.use }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div class="pager">
+      <span class="num">Pin 第 {{ pg.pin_page }} / {{ pg.pin_pages }} 页（每页 {{ pg.per_page }} 项）</span>
+      <div class="toolbar-group">
+        {% if pg.pin_page > 1 %}<a class="btn secondary btn-xs" href="{{ url_for('facts_view_page',vendor=vendor,library=library,check=check_name,ref=fact_ref,name=fact_name,q=pg.q,direction=pg.direction,use=pg.use,per_page=pg.per_page,entity_page=pg.entity_page,pin_page=pg.pin_page-1) }}">上一页</a>{% endif %}
+        {% if pg.pin_page < pg.pin_pages %}<a class="btn secondary btn-xs" href="{{ url_for('facts_view_page',vendor=vendor,library=library,check=check_name,ref=fact_ref,name=fact_name,q=pg.q,direction=pg.direction,use=pg.use,per_page=pg.per_page,entity_page=pg.entity_page,pin_page=pg.pin_page+1) }}">下一页</a>{% endif %}
+      </div>
+    </div>
+    {% else %}<p class="empty">当前筛选条件下无匹配 Pin。</p>{% endif %}
+  </section>
+  {% endif %}

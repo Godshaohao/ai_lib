@@ -1,0 +1,26 @@
+[package]
+name = "qor-application"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Layer 4: Path Trie file identity, 3-bucket typed config, content-addressed facts pool, L2 effective, L3 FileIndex, 2PC acceptance, IP partition, parallel CheckRunner, and sqlx SQLite catalog projection."
+
+[dependencies]
+chrono.workspace = true
+flate2.workspace = true
+once_cell.workspace = true
+qor-checks.workspace = true
+qor-facts.workspace = true
+qor-sources.workspace = true
+qor-versions.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

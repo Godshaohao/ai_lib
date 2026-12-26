@@ -115,6 +115,165 @@ class ExtendedSourcesTests(unittest.TestCase):
         self.assertEqual(result['l1']['formal_independent_count'], 2)
         self.assertEqual(result['l1']['formal_observation_status'], 'COMPLETE')
 
+    def test_formal_ip_tree_expands_raw_directory_links_and_preserves_nl_paths(self):
+        from ai_lib_qor.application.formal_catalog import build_formal_filelist
+        from ai_lib_qor.application.formal_checks import run_formal_stage_checks
+
+        ip = self.nl / 'IP'
+        version = self.raw1 / 'V1' / 'A' / 'V01'
+        lef = self.leaf(version / 'LEF' / 'core.lef')
+        lib = self.leaf(version / 'LIB' / 'nested' / 'core.lib')
+        lib.write_text('library(x){ cell(A){ pin(IN){ direction: input; } } }')
+        db = self.leaf(version / 'DB' / 'core.db')
+        for view, alias, target in (
+            ('LIB', 'lib', lib.parent.parent),
+            ('DB', 'db', db.parent),
+        ):
+            (ip / view).mkdir(parents=True)
+            (ip / view / alias).symlink_to(target, target_is_directory=True)
+        (ip / 'core.lef').symlink_to(lef)
+        (self.nl / 'bak').mkdir()
+        (self.nl / 'bak' / 'stale.lef').symlink_to('missing.lef')
+        outside = self.root / 'external'
+        self.leaf(outside / 'other.lef')
+        (ip / 'external').symlink_to(outside, target_is_directory=True)
+        self.config()
+
+        first = refresh_all(self.work)
+        self.assertEqual(first['l1']['formal_observation_status'], 'COMPLETE')
+        self.assertEqual(first['l1']['formal_created'], 1)
+        self.assertEqual(first['l1']['formal_independent_count'], 1)
+        folder = self.work / 'libraries/V1/A'
+        snapshot = json.loads((folder / 'latest_formal_NL1.json').read_text())
+        self.assertEqual(snapshot['root'], str(self.nl))
+        self.assertEqual(snapshot['views']['LIBERTY']['V01'][0]['path'], 'IP/LIB/lib/nested/core.lib')
+        self.assertEqual(snapshot['views']['DB']['V01'][0]['resolved'], str(db))
+        exported, _ = build_formal_filelist(self.work, nl_version='NL1')
+        self.assertIn(str(ip / 'DB/db/core.db'), exported.splitlines())
+        self.assertIn(str(ip / 'LIB/lib/nested/core.lib'), exported.splitlines())
+        check = run_formal_stage_checks(self.work, nl_version='NL1', render=False)
+        self.assertEqual(check['checked'], 1)
+        self.assertEqual(check['errors'], 0)
+        again = refresh_all(self.work)
+        self.assertEqual(again['l1']['formal_created'], 0)
+        self.assertEqual(again['l1']['formal_unchanged'], 1)
+
+    def test_formal_ip_broken_raw_target_preserves_only_affected_library(self):
+        ip = self.nl / 'IP'
+        ip.mkdir()
+        a_v1 = self.leaf(self.raw1 / 'V1/A/V01/a.lef')
+        b_v1 = self.leaf(self.raw1 / 'V1/B/V01/b.lef')
+        (ip / 'a.lef').symlink_to(a_v1)
+        (ip / 'b.lef').symlink_to(b_v1)
+        self.config()
+        self.assertEqual(refresh_all(self.work)['l1']['formal_created'], 2)
+
+        a_v2 = self.leaf(self.raw1 / 'V1/A/V02/a.lef')
+        (ip / 'a.lef').unlink()
+        (ip / 'a.lef').symlink_to(a_v2)
+        b_pointer = self.work / 'libraries/V1/B/latest_formal_NL1.json'
+        b_old = b_pointer.readlink()
+        (ip / 'lost.lef').symlink_to(b_v1.parent / 'lost.lef')
+
+        updated = refresh_all(self.work)
+        self.assertEqual(updated['l1']['formal_observation_status'], 'PARTIAL')
+        self.assertEqual(updated['l1']['formal_created'], 1)
+        self.assertEqual(b_pointer.readlink(), b_old)
+        states = {
+            row['library']: row['status']
+            for row in updated['l1']['source_verifications'] if row['source'] == 'FORMAL'
+        }
+        self.assertEqual(states, {'A': 'COMPLETE', 'B': 'PARTIAL'})
+
+        # If the same NL address breaks after pointing at B, A's retained asset
+        # still needs attention even though the broken target is attributed to B.
+        from ai_lib_qor.application.formal_health import evaluate_library_formal_health
+
+        (ip / 'a.lef').unlink()
+        (ip / 'a.lef').symlink_to(b_v1.parent / 'also-lost.lef')
+        refresh_all(self.work)
+        health = evaluate_library_formal_health(self.work, 'V1', 'A')
+        self.assertEqual(health['observation']['library_unresolved_count'], 1)
+        self.assertEqual(health['health_code'], 'ISSUES')
+
+    def test_formal_ip_directory_cycle_preserves_previous_snapshot(self):
+        raw_lef = self.leaf(self.raw1 / 'V1/A/V01/LEF/a.lef')
+        ip = self.nl / 'IP'
+        ip.mkdir()
+        (ip / 'LEF').symlink_to(raw_lef.parent, target_is_directory=True)
+        self.config()
+        self.assertEqual(refresh_all(self.work)['l1']['formal_created'], 1)
+        pointer = self.work / 'libraries/V1/A/latest_formal_NL1.json'
+        previous = pointer.readlink()
+
+        (raw_lef.parent / 'cycle').symlink_to(raw_lef.parent, target_is_directory=True)
+        result = refresh_all(self.work, raw=False, formal=True)
+        self.assertEqual(result['l1']['formal_observation_status'], 'PARTIAL')
+        self.assertEqual(result['l1']['formal_created'], 0)
+        self.assertEqual(pointer.readlink(), previous)
+        log = (self.work / 'formal_observations.tsv').read_text()
+        self.assertIn('DIRECTORY_CYCLE', log)
+
+    def test_formal_issue_worklist_groups_sources_and_verifies_repairs(self):
+        from ai_lib_qor.application.formal_health import evaluate_library_formal_health, summarize_workspace_formal_health
+
+        ip = self.nl / 'IP'
+        ip.mkdir()
+        blocked = self.leaf(self.raw1 / 'V1' / 'A' / 'v1' / 'a.lef')
+        (blocked.parent / 'workspace').symlink_to(self.root / 'missing', target_is_directory=True)
+        for i in range(60):
+            (ip / f'a-{i:02}.lef').symlink_to(blocked)
+        external = self.leaf(self.root / 'external' / 'b.lib')
+        raw_alias = self.raw1 / 'V1' / 'B' / 'v2' / 'b.lib'
+        raw_alias.parent.mkdir(parents=True)
+        raw_alias.symlink_to(external)
+        (ip / 'b.lib').symlink_to(raw_alias)
+        raw_directory_alias = raw_alias.parent / 'lib'
+        raw_directory_alias.symlink_to(external.parent, target_is_directory=True)
+        (ip / 'b-directory').symlink_to(raw_directory_alias, target_is_directory=True)
+        (ip / 'loose.lef').symlink_to(self.leaf(self.raw1 / 'V1' / 'C' / 'loose.lef'))
+        (ip / 'aggregate.ndm').symlink_to('absent')
+        good = self.leaf(self.raw1 / 'V1' / 'E' / 'v3' / 'e.lef')
+        (ip / 'e.lef').symlink_to(good)
+
+        self.config(formal_excluded_paths=['IP/aggregate.ndm'])
+        l1 = refresh_all(self.work)['l1']
+        self.assertLess(len(l1['warnings']), 12)
+        self.assertEqual(l1['formal_created'], 1)
+        health = summarize_workspace_formal_health(self.work, nl_version='NL1', max_items=2)
+        self.assertEqual(health['totals']['unresolved'], 63)
+        groups = {row['reason']: row for row in health['issue_groups']}
+        self.assertEqual(groups['RAW_VERSION_INCOMPLETE']['count'], 60)
+        self.assertEqual(groups['RAW_VERSION_INCOMPLETE']['library'], 'A')
+        self.assertEqual(groups['RAW_VERSION_INCOMPLETE']['version'], 'v1')
+        self.assertIn('workspace', health['unresolved_items'][0]['detail'])
+        self.assertEqual(groups['RAW_EXTERNAL_TARGET']['library'], 'B')
+        self.assertEqual(groups['RAW_EXTERNAL_TARGET']['count'], 2)
+        self.assertEqual(groups['RAW_UNVERSIONED']['library'], 'C')
+        self.assertEqual(health['totals']['excluded'], 1)
+        self.assertEqual(evaluate_library_formal_health(self.work, 'V1', 'E')['health_code'], 'HEALTHY')
+
+        app = create_path_app(self.work)
+        self.addCleanup(app.extensions['jobs'].shutdown)
+        client = app.test_client()
+        summary = client.get('/path/formal', query_string={'tab': 'external', 'nl_version': 'NL1'}).get_data(as_text=True)
+        self.assertIn('RAW 交付盘点失败', summary)
+        self.assertNotIn('a-59.lef', summary)
+        page = client.get('/path/formal', query_string={
+            'tab': 'external', 'nl_version': 'NL1', 'issue': groups['RAW_VERSION_INCOMPLETE']['id'], 'issue_page': 3,
+        }).get_data(as_text=True)
+        self.assertIn('a-59.lef', page)
+        self.assertNotIn('a-00.lef', page)
+
+        self.config(libraries={'V1': {'A': {'raw_ignore_patterns': ['workspace']}}},
+                    raw_link_roots=[str(external.parent)],
+                    formal_excluded_paths=['IP/aggregate.ndm'])
+        self.assertEqual(refresh_all(self.work, vendor='V1', library='A')['l1']['formal_created'], 1)
+        current = summarize_workspace_formal_health(self.work, nl_version='NL1')
+        self.assertEqual(current['totals']['unresolved'], 3)
+        self.assertEqual(refresh_all(self.work, vendor='V1', library='B')['l1']['formal_created'], 1)
+        self.assertEqual(summarize_workspace_formal_health(self.work, nl_version='NL1')['totals']['unresolved'], 1)
+
     def test_web_persists_multiline_raw_roots(self):
         self.leaf(self.raw1 / 'V/A/release_a/LEF/a.lef')
         self.leaf(self.raw2 / 'V/B/release_b/LEF/b.lef')

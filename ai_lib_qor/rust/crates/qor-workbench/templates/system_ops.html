@@ -1,0 +1,126 @@
+{% extends "base.html" %}
+{% block title %}系统与运维{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1 class="page-title">系统与运维（工程后台）</h1>
+    <div class="page-sub">数据源路径、同步作业、本地查询缓存、存储统计与无头 AI Advisor 配置统一收纳于此，不干扰日常签核视图</div>
+  </div>
+  <div class="actions">
+    <a class="btn btn-sm" href="/agent">配置 LLM / 打开 AI 顾问 →</a>
+    <button type="button" class="btn btn-primary btn-sm" onclick="rebuildCatalog()">重建本地查询缓存</button>
+  </div>
+</div>
+
+<div class="kpis">
+  <div class="kpi"><div class="kpi-num">{{ storage.total }}</div><div class="kpi-label">工作区总占用</div><div class="kpi-detail">权威历史 {{ storage.auth }}</div></div>
+  <div class="kpi"><div class="kpi-num">{{ storage.cache }}</div><div class="kpi-label">可重建查询缓存</div><div class="kpi-detail">清理不丢失历史</div></div>
+  <div class="kpi"><div class="kpi-num">{{ jobs|length }}</div><div class="kpi-label">近期后台作业</div><div class="kpi-detail">JobManager 队列</div></div>
+  <div class="kpi {{ 'kpi-brand' if agent.ready_for_online_chat else 'kpi-warn' }}" onclick="location.href='/agent'">
+    <div class="kpi-num">{{ '在线就绪' if agent.ready_for_online_chat else '离线模式' }}</div>
+    <div class="kpi-label">无头 AI Advisor</div>
+    <div class="kpi-detail">模型：{{ agent.model }}（点击配置）</div>
+  </div>
+</div>
+
+<!-- AI Advisor / LLM Summary Card -->
+<div class="card">
+  <div class="card-head">
+    <h2>AI 审查顾问与 LLM 连接状态（ADR-0006）</h2>
+    <a class="btn btn-xs btn-primary" href="/agent">前往 LLM 配置与对话工作台 →</a>
+  </div>
+  <div class="card-body">
+    <div class="sub-panel" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;font-size:12.5px">
+      <div><span class="muted">当前模式：</span><strong>{{ '在线 LLM 对话已就绪' if agent.ready_for_online_chat else '离线审查包模式（零联网）' }}</strong></div>
+      <div><span class="muted">模型名称：</span><code class="mono">{{ agent.model }}</code></div>
+      <div><span class="muted">API Base URL：</span><code class="mono">{{ agent.base_url or '未配置' }}</code></div>
+      <div><span class="muted">API Key 状态：</span><strong>{{ agent.api_key_hint if agent.api_key_configured else '未配置（0600 加密落盘）' }}</strong></div>
+    </div>
+  </div>
+</div>
+
+<!-- External Data Sources -->
+<div class="card" data-qor-panel>
+  <div class="card-head">
+    <h2>外部数据源配置（只读展示）</h2>
+    <span class="qt-count" data-qt-count></span>
+  </div>
+  <div class="card-body">
+    <div class="filter-bar">
+      <div class="filter-group">
+        <input class="input" style="min-width:240px" data-qt-search placeholder="搜索路径或类型…">
+        <button type="button" class="btn btn-xs" data-qt-reset hidden>重置</button>
+      </div>
+    </div>
+    <div class="table-frame">
+      <table>
+        <thead><tr><th data-sort="text">类型</th><th data-sort="text">路径</th><th data-sort="text">状态</th></tr></thead>
+        <tbody>
+          {% for r in raw_roots %}
+          <tr><td><strong>RAW 交付源</strong></td><td class="mono">{{ r.path }}</td><td><span class="badge {{ 'b-PASS' if r.exists else 'b-FAIL' }}">{{ '可访问' if r.exists else '不可访问' }}</span></td></tr>
+          {% endfor %}
+          {% if formal_root %}
+          <tr><td><strong>Formal 正式区 (NL)</strong></td><td class="mono">{{ formal_root }}</td><td><span class="badge b-QUIET">{{ formal_version or 'NL' }}</span></td></tr>
+          {% endif %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<!-- Background Job Queue -->
+<div class="card" data-qor-panel>
+  <div class="card-head">
+    <h2>后台作业队列（JobManager）</h2>
+    <span class="qt-count" data-qt-count></span>
+  </div>
+  <div class="card-body">
+    {% if jobs %}
+    <div class="filter-bar">
+      <div class="filter-group">
+        <div class="seg" data-qt-chip-group="status">
+          <button type="button" class="active" data-val="all">全部</button>
+          <button type="button" data-val="SUCCEEDED">成功</button>
+          <button type="button" data-val="FAILED">失败</button>
+          <button type="button" data-val="RUNNING">运行中</button>
+        </div>
+      </div>
+      <div class="filter-group">
+        <input class="input" style="min-width:220px" data-qt-search placeholder="搜索作业 ID、类型或作用域…">
+        <button type="button" class="btn btn-xs" data-qt-reset hidden>重置</button>
+      </div>
+    </div>
+    <div class="table-frame">
+      <table>
+        <thead><tr><th data-sort="text">作业 ID</th><th data-sort="text">类型</th><th data-sort="text">作用域</th><th data-sort="severity">状态</th><th data-sort="text">创建时间</th></tr></thead>
+        <tbody>
+          {% for j in jobs %}
+          <tr data-status="{{ j.status }}">
+            <td class="mono">{{ j.job_id }}</td>
+            <td class="mono">{{ j.kind }}</td>
+            <td class="mono">{{ j.scope_key }}</td>
+            <td data-sort-val="{{ j.status }}"><span class="badge {{ 'b-PASS' if j.status == 'SUCCEEDED' else ('b-FAIL' if j.status == 'FAILED' else 'b-INCONCLUSIVE') }}">{{ j.status }}</span></td>
+            <td class="mono muted">{{ j.created_at }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="empty">暂无后台作业记录。</div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+async function rebuildCatalog() {
+  try {
+    const r = await qorApi('/api/v1/catalog/rebuild', { method: 'POST', body: '{}' });
+    toast('本地查询缓存已重建（' + (r.libraries ?? 0) + ' 个库）');
+  } catch (e) { toast('重建失败：' + e.message); }
+}
+</script>
+{% endblock %}

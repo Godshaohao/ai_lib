@@ -1,0 +1,25 @@
+[package]
+name = "qor-agent"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "Layer 6 (Stage 4): Headless QoR review advisor kernel (zero web framework dependencies)."
+
+[dependencies]
+chrono.workspace = true
+qor-application.workspace = true
+qor-checks.workspace = true
+qor-facts.workspace = true
+qor-reporting.workspace = true
+qor-sources.workspace = true
+qor-versions.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

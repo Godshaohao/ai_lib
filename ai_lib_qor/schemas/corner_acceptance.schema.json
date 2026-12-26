@@ -63,6 +63,7 @@
         "match_vendor": {"type": ["string", "null"]},
         "match_library": {"type": ["string", "null"]},
         "match_ip": {"type": ["string", "null"]},
+        "match_ip_type": {"type": ["string", "null"]},
         "groups": {
           "type": "array",
           "items": {"type": "string", "minLength": 1},

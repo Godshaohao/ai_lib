@@ -13,8 +13,11 @@ from .registry import (
     _strict_encoding,
     current_parser_info,
     get_parser,
+    parse_liberty_python,
+    parse_liberty_rs,
     parser_signature,
     register_parser,
+    shadow_compare_liberty,
     supported_views,
 )
 

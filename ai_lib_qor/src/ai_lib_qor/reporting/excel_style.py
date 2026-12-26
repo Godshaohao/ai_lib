@@ -30,6 +30,18 @@ _STATUS_EXACT = {
     '完整观察': 'ok',
     '已对齐': 'ok',
     '通过': 'ok',
+    '迁移未变': 'ok',
+    '迁移快检一致': 'info',
+    '实质变更': 'warn',
+    '真正新增': 'info',
+    '未变化': 'muted',
+    '快检一致': 'info',
+    '迁移·内容一致': 'ok',
+    '迁移·快检一致(192KB)': 'info',
+    '迁移替换': 'info',
+    '已迁移替换': 'muted',
+    '迁移·内容变化': 'warn',
+    '待配对冲突': 'fail',
     # Red / Fail / Error / Drift / Removed
     'FAIL': 'fail',
     '质检失败': 'fail',
@@ -169,44 +181,23 @@ def status_tone(value):
         return 'fail'
     if s.startswith('一致 (') or s.startswith('通过 ('):
         return 'ok'
-    if s.startswith('无结论 ') or s.startswith('部分'):
+    if s.startswith('无结论 ') or s.startswith('无法判定') or s.startswith('部分'):
         return 'warn'
     if '漂移' in s or '失败' in s or 'FAIL' in s:
         return 'fail'
     if '一致' in s and '不一致' not in s and '未验证' not in s:
         return 'ok'
-    if '待刷新' in s or '待核验' in s or '未采纳' in s or '待检查' in s or '无法确认' in s or '已采纳 rev_' in s or '无结论' in s:
+    if '待刷新' in s or '待核验' in s or '未采纳' in s or '待签核' in s or '待检查' in s or '尚未检查' in s or '无法确认' in s or '已采纳 rev_' in s or '无结论' in s or '无法判定' in s:
         return 'warn'
     return None
 
 
-PLUGIN_DIFF_TYPE_ZH = {
-    'MISSING_DB': '缺少 .db',
-    'ORPHAN_DB': '多余 .db',
-    'DUPLICATE_LIB_STEM': '重名 .lib',
-    'DUPLICATE_DB_STEM': '重名 .db',
-    'MISSING_CORNER': '缺失 Corner',
-    'MISSING_CELL': '缺失 Cell',
-    'MISSING_PIN': '缺信号 Pin',
-    'EXTRA_PIN': '多出信号 Pin',
-    'DIRECTION_MISMATCH': 'Pin 方向不一致',
-    'PIN_CONSISTENT_VARIANT': '候选 LEF（Pin 一致）',
-    'VARIANT_PIN_CONFLICT': 'LEF 变体冲突',
-    'AMBIGUOUS_LEF': '候选 LEF 不唯一',
-    'VERSION_CONFLICT': '跨版本软链冲突',
-    'DUPLICATE_ALIAS': '重复别名链接',
-    'DUPLICATE_TARGET': '重复链接冲突',
-}
+from ai_lib_qor.checks.path_plugins import PLUGIN_DIFF_TYPE_ZH, canonical_rule_title
 
 
 def short_rule_title_excel(desc: str, rule_id: str = '') -> str:
-    """Trim parenthetical implementation suffixes for crisp Excel rule labels."""
-    text = str(desc or rule_id or '').strip()
-    for sep in ('（支持', '（清单级', '（按 ', '（仅'):
-        idx = text.find(sep)
-        if idx > 4:
-            text = text[:idx].strip()
-    return text or str(rule_id or '')
+    """Return canonical Chinese rule title consistent across Web UI, offline HTML, and Excel."""
+    return canonical_rule_title(rule_id, desc)
 
 
 def compact_parse_note_excel(note: str, status: str = '') -> str:

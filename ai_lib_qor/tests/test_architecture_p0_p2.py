@@ -85,7 +85,10 @@ class ArchitectureP0P2Tests(unittest.TestCase):
                     check_scope_imports(rel_path, src_layer, scope_name, child)
 
         for layer in layer_rank:
-            for py in sorted((SRC_ROOT / layer).rglob('*.py')):
+            layer_dir = SRC_ROOT / layer
+            if not layer_dir.is_dir():
+                continue
+            for py in sorted(layer_dir.rglob('*.py')):
                 rel = py.relative_to(SRC_ROOT).as_posix()
                 tree = ast.parse(py.read_text(encoding='utf-8-sig'), filename=str(py))
                 check_scope_imports(rel, layer, '<module>', tree)
@@ -353,10 +356,13 @@ class ArchitectureP0P2Tests(unittest.TestCase):
                 p.write_text(txt, encoding='utf-8')
             (nl / 'a.lef').symlink_to(p1)
             (nl / 'keep.gds').symlink_to(g1)
-            (work / 'path_sources.json').write_text(json.dumps({'raw_root': str(raw), 'nl_root': str(nl), 'nl_version': 'NL1'}))
+            (work / 'path_sources.json').write_text(json.dumps({
+                'raw_root': str(raw),
+                'nl_root': str(nl),
+                'nl_version': 'NL1',
+                'effective_init_policy': 'formal_seed',
+            }))
             refresh_all(work)
-
-            # Baseline v1 unlinked file is NOT retroactively merged; surfaced via unadopted_new_files
             ctx1 = PathDataQuery(work).get_check_context('v', 'lib', 'rev_0001')
             self.assertEqual([(m['view'], m['path']) for m in ctx1['members']], [('GDS', 'GDS/keep.gds'), ('LEF', 'LEF/a.lef')])
             self.assertEqual(unadopted_new_files(work, 'v', 'lib')['count'], 1)
@@ -699,7 +705,12 @@ class ArchitectureP0P2Tests(unittest.TestCase):
             p1.write_text(_LEF_V1, encoding='utf-8')
             r1.write_text('net1 1.0\n', encoding='utf-8')
             (nl / 'a.lef').symlink_to(p1)
-            (work / 'path_sources.json').write_text(json.dumps({'raw_root': str(raw), 'nl_root': str(nl), 'nl_version': 'NL1'}))
+            (work / 'path_sources.json').write_text(json.dumps({
+                'raw_root': str(raw),
+                'nl_root': str(nl),
+                'nl_version': 'NL1',
+                'effective_init_policy': 'formal_seed',
+            }))
             refresh_all(work)
 
             # Initially RC/a.rcx is unadopted (OTHER). Ignore it via CLI -> unadopted count drops 1 -> 0!

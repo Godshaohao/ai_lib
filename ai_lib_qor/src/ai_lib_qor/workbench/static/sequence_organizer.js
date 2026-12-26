@@ -8,8 +8,10 @@
   try { initial = JSON.parse(dataEl.textContent || '{}'); } catch (e) { return; }
   if (!initial || !initial.mode) return;
 
-  var isMulti = initial.mode === 'multi_track';
-  var ipList = Array.isArray(initial.ip_list) ? initial.ip_list.slice() : [];
+  var savedIpList = Array.isArray(initial.ip_list) ? initial.ip_list.slice() : [];
+  var ipList = savedIpList.slice();
+  function isMultiMode() { return ipList.length > 0; }
+  var viewMode = 'timeline'; // 'timeline' (default unified timeline with multi-IP pills) | 'tracks' (per-IP grouped)
   var trackStatuses = initial.track_statuses || {};
 
   // Master metadata maps: per-(group, version) preserves per-track status for mixed deliveries
@@ -27,7 +29,7 @@
   function _itemMeta(groupKey, ver) {
     return metaByGroupVer[_gvKey(groupKey, ver)] || metaByVer[ver] || {version: ver, file_count: 0, view_counts: {}};
   }
-  if (isMulti) {
+  if (initial.mode === 'multi_track') {
     Object.keys(initial.tracks || {}).forEach(function(ip) { _registerItems(ip, initial.tracks[ip]); });
     _registerItems('__review__', initial.needs_review);
     _registerItems('__excluded__', initial.excluded);
@@ -35,22 +37,62 @@
     _registerItems('__active__', initial.order);
     _registerItems('__excluded__', initial.excluded);
   }
+  (initial.timeline_items || []).forEach(function(item) {
+    if (!item || !item.version) return;
+    var base = metaByVer[item.version] || {version: item.version, file_count: 0, view_counts: {}};
+    var merged = Object.assign({}, base, item);
+    metaByGroupVer[_gvKey('__timeline__', item.version)] = merged;
+    if (!metaByVer[item.version]) metaByVer[item.version] = merged;
+  });
+
+  function _cloneSavedTimelineOrder() {
+    var exclSet = {};
+    (initial.excluded || []).forEach(function(x) { if (x && x.version) exclSet[x.version] = true; });
+    if (Array.isArray(initial.timeline_items) && initial.timeline_items.length > 0) {
+      return initial.timeline_items
+        .map(function(x) { return x.version; })
+        .filter(function(v) { return v && !exclSet[v]; });
+    }
+    if (initial.mode !== 'multi_track') {
+      return (initial.order || []).map(function(x) { return x.version; });
+    }
+    var seen = {};
+    var seq = [];
+    savedIpList.forEach(function(ip) {
+      ((initial.tracks || {})[ip] || []).forEach(function(x) {
+        if (x && x.version && !seen[x.version] && !exclSet[x.version]) {
+          seen[x.version] = true;
+          seq.push(x.version);
+        }
+      });
+    });
+    (initial.needs_review || []).forEach(function(x) {
+      if (x && x.version && !seen[x.version] && !exclSet[x.version]) {
+        seen[x.version] = true;
+        seq.push(x.version);
+      }
+    });
+    return seq;
+  }
 
   function _cloneSavedGroups() {
     var g = {};
-    if (isMulti) {
+    var tl = _cloneSavedTimelineOrder();
+    g.__active__ = tl.slice();
+    g.__excluded__ = (initial.excluded || []).map(function(x) { return x.version; });
+    if (savedIpList.length > 0) {
       g.__review__ = (initial.needs_review || []).map(function(x) { return x.version; });
-      ipList.forEach(function(ip) {
+      savedIpList.forEach(function(ip) {
         g[ip] = ((initial.tracks || {})[ip] || []).map(function(x) { return x.version; });
       });
-      g.__excluded__ = (initial.excluded || []).map(function(x) { return x.version; });
     } else {
-      g.__active__ = (initial.order || []).map(function(x) { return x.version; });
-      g.__excluded__ = (initial.excluded || []).map(function(x) { return x.version; });
+      g.__review__ = [];
     }
     return g;
   }
 
+  var savedTimelineOrder = _cloneSavedTimelineOrder();
+  var draftTimelineOrder = savedTimelineOrder.slice();
   var savedGroups = _cloneSavedGroups();
   var draftGroups = _cloneSavedGroups();
   var selectedSet = {};
@@ -60,6 +102,11 @@
   var dragState = null; // {ver, fromGroup}
   var ctxTarget = null; // {ver, group}
 
+  var ipChipListEl = document.getElementById('org-ip-chip-list');
+  var newIpInputEl = document.getElementById('org-new-ip-input');
+  var addIpBtnEl = document.getElementById('org-add-ip-btn');
+  var viewModeWrapEl = document.getElementById('org-view-mode-wrap');
+  var viewModeSegEl = document.getElementById('org-view-mode-seg');
   var toastEl = document.getElementById('org-inline-toast');
   var scopeSegEl = document.getElementById('org-scope-seg');
   var viewChipsEl = document.getElementById('org-view-chips');
@@ -88,8 +135,15 @@
   }
 
   function _csrf() {
+    if (window.AiLib && window.AiLib.csrfToken) return window.AiLib.csrfToken();
     var m = document.querySelector('meta[name="csrf-token"]');
     return m ? m.getAttribute('content') : '';
+  }
+
+  function _esc(s) {
+    if (window.AiLib && window.AiLib.escHtml) return window.AiLib.escHtml(s);
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
   function _validateSingleTrackOrder(orderList) {
@@ -108,9 +162,94 @@
     return null;
   }
 
+  function _assignedIpsOf(ver) {
+    return ipList.filter(function(ip) {
+      return (draftGroups[ip] || []).indexOf(ver) !== -1;
+    });
+  }
+
+  function _syncTracksToTimelineOrder() {
+    var rank = {};
+    draftTimelineOrder.forEach(function(v, i) { rank[v] = i; });
+    draftGroups.__active__ = draftTimelineOrder.slice();
+    ipList.forEach(function(ip) {
+      var list = (draftGroups[ip] || []).filter(function(v) { return rank[v] !== undefined; });
+      list.sort(function(a, b) { return rank[a] - rank[b]; });
+      draftGroups[ip] = list;
+    });
+    if (isMultiMode()) {
+      draftGroups.__review__ = draftTimelineOrder.filter(function(v) {
+        return _assignedIpsOf(v).length === 0;
+      });
+    } else {
+      draftGroups.__review__ = [];
+    }
+  }
+
+  function _toggleVersionIp(ver, ip) {
+    if (!draftGroups[ip]) draftGroups[ip] = [];
+    var idx = draftGroups[ip].indexOf(ver);
+    if (idx !== -1) {
+      draftGroups[ip] = draftGroups[ip].filter(function(x) { return x !== ver; });
+    } else {
+      draftGroups[ip] = draftGroups[ip].concat([ver]);
+    }
+    _syncTracksToTimelineOrder();
+    return true;
+  }
+
+  function _assignAllActiveToIp(ip) {
+    if (!draftGroups[ip]) draftGroups[ip] = [];
+    draftGroups[ip] = draftTimelineOrder.slice();
+    _syncTracksToTimelineOrder();
+    showToast('已将当前全部 ' + draftTimelineOrder.length + ' 个有效交付暂存归入业务 IP「' + ip + '」。', 'ok');
+    render();
+  }
+
+  function _addBusinessIp(rawName) {
+    var name = String(rawName || '').trim();
+    if (!name) {
+      showToast('请输入业务 IP 名称（例如 PCIE_PHY、DDR_PHY）。', 'warn');
+      return false;
+    }
+    if (!/^[A-Za-z0-9._-]+$/.test(name) || name.indexOf('__') !== -1 || name === '.' || name === '..') {
+      showToast('业务 IP 名称仅允许字母、数字、点、连字符和单下划线，且不能包含双下划线。', 'bad');
+      return false;
+    }
+    var low = name.toLowerCase();
+    if (ipList.some(function(x) { return x.toLowerCase() === low; })) {
+      showToast('业务 IP「' + name + '」已存在。', 'warn');
+      return false;
+    }
+    ipList.push(name);
+    draftGroups[name] = [];
+    _syncTracksToTimelineOrder();
+    if (newIpInputEl) newIpInputEl.value = '';
+    showToast('已添加业务 IP「' + name + '」（草稿）：请在下方交付行勾选对应标签，保存后生效。', 'ok');
+    render();
+    return true;
+  }
+
+  function _removeBusinessIp(ip) {
+    var st = trackStatuses[ip];
+    if (st && st.is_accepted) {
+      showToast('业务 IP「' + ip + '」已有人工签核版本 ' + st.accepted_revision + '，受保护禁止移除。', 'bad');
+      return false;
+    }
+    ipList = ipList.filter(function(x) { return x !== ip; });
+    delete draftGroups[ip];
+    if (scopeFilter === ip) scopeFilter = 'all';
+    if (!isMultiMode()) viewMode = 'timeline';
+    _syncTracksToTimelineOrder();
+    showToast('已从草稿移除业务 IP「' + ip + '」。', 'ok');
+    render();
+    return true;
+  }
+
   function _findAllGroups(ver) {
     var out = [];
     Object.keys(draftGroups).forEach(function(k) {
+      if (k === '__active__' && isMultiMode()) return;
       if ((draftGroups[k] || []).indexOf(ver) !== -1) out.push(k);
     });
     return out;
@@ -122,29 +261,49 @@
   }
 
   function _moveVersion(ver, fromGroup, toGroup, targetIndex) {
-    var srcGroup = (fromGroup && draftGroups[fromGroup] && draftGroups[fromGroup].indexOf(ver) !== -1)
-      ? fromGroup
-      : _findGroup(ver);
-    if (!srcGroup || !draftGroups[toGroup]) return false;
-
-    // 1. Reorder within the exact same group (never touches other tracks of a mixed delivery)
-    if (srcGroup === toGroup) {
-      var nextSame = draftGroups[srcGroup].filter(function(x) { return x !== ver; });
-      var sameIdx = (typeof targetIndex === 'number' && targetIndex >= 0 && targetIndex <= nextSame.length) ? targetIndex : nextSame.length;
-      nextSame.splice(sameIdx, 0, ver);
-      if (!isMulti && toGroup === '__active__') {
-        var errSame = _validateSingleTrackOrder(nextSame);
-        if (errSame) {
-          showToast(errSame, 'bad');
-          return false;
-        }
+    // Timeline unified reordering / exclude / restore
+    if (fromGroup === '__timeline__' && toGroup === '__timeline__') {
+      var nextTl = draftTimelineOrder.filter(function(x) { return x !== ver; });
+      var tlIdx = (typeof targetIndex === 'number' && targetIndex >= 0 && targetIndex <= nextTl.length) ? targetIndex : nextTl.length;
+      nextTl.splice(tlIdx, 0, ver);
+      var errTl = _validateSingleTrackOrder(nextTl);
+      if (errTl) {
+        showToast(errTl, 'bad');
+        return false;
       }
-      draftGroups[srcGroup] = nextSame;
+      draftTimelineOrder = nextTl;
+      _syncTracksToTimelineOrder();
+      return true;
+    }
+    if (toGroup === '__timeline__' && fromGroup === '__excluded__') {
+      var nextRestored = draftTimelineOrder.filter(function(x) { return x !== ver; });
+      var rPos = (typeof targetIndex === 'number' && targetIndex >= 0 && targetIndex <= nextRestored.length) ? targetIndex : nextRestored.length;
+      nextRestored.splice(rPos, 0, ver);
+      var errRes = _validateSingleTrackOrder(nextRestored);
+      if (errRes) {
+        // Fallback: insert at chronological position if appending violates date order
+        var vd = (metaByVer[ver] || {}).version_date || '';
+        var insertPos = nextRestored.length;
+        if (vd) {
+          for (var ri = 0; ri < nextRestored.length; ri++) {
+            var rvd = (metaByVer[nextRestored[ri]] || {}).version_date || '';
+            if (rvd && rvd > vd) { insertPos = ri; break; }
+          }
+        }
+        nextRestored = draftTimelineOrder.filter(function(x) { return x !== ver; });
+        nextRestored.splice(insertPos, 0, ver);
+      }
+      draftGroups.__excluded__ = (draftGroups.__excluded__ || []).filter(function(x) { return x !== ver; });
+      draftTimelineOrder = nextRestored;
+      _syncTracksToTimelineOrder();
       return true;
     }
 
-    // 2. Excluding a version removes it from ALL tracks (including mixed multi-track memberships)
+    var srcGroup = (fromGroup && fromGroup !== '__timeline__' && draftGroups[fromGroup] && draftGroups[fromGroup].indexOf(ver) !== -1)
+      ? fromGroup
+      : _findGroup(ver);
     if (toGroup === '__excluded__') {
+      draftTimelineOrder = draftTimelineOrder.filter(function(x) { return x !== ver; });
       Object.keys(draftGroups).forEach(function(k) {
         if (k !== '__excluded__') {
           draftGroups[k] = (draftGroups[k] || []).filter(function(x) { return x !== ver; });
@@ -157,9 +316,28 @@
       return true;
     }
 
+    if (!srcGroup || !draftGroups[toGroup]) return false;
+
+    // 1. Reorder within the exact same group (never touches other tracks of a mixed delivery)
+    if (srcGroup === toGroup) {
+      var nextSame = draftGroups[srcGroup].filter(function(x) { return x !== ver; });
+      var sameIdx = (typeof targetIndex === 'number' && targetIndex >= 0 && targetIndex <= nextSame.length) ? targetIndex : nextSame.length;
+      nextSame.splice(sameIdx, 0, ver);
+      if (!isMultiMode() && toGroup === '__active__') {
+        var errSame = _validateSingleTrackOrder(nextSame);
+        if (errSame) {
+          showToast(errSame, 'bad');
+          return false;
+        }
+        draftTimelineOrder = nextSame.slice();
+      }
+      draftGroups[srcGroup] = nextSame;
+      return true;
+    }
+
     // 3. Moving a mixed delivery into a target track that already contains it: reject cleanly
     if (toGroup !== '__review__' && (draftGroups[toGroup] || []).indexOf(ver) !== -1) {
-      showToast('混装版本 ' + ver + ' 已存在于轨道「' + _groupTitle(toGroup) + '」；如需调序请在该轨道内拖动或使用 ↑/↓。', 'warn');
+      showToast('交付 ' + ver + ' 已存在于轨道「' + _groupTitle(toGroup) + '」；如需调序请在该轨道或总时间轴内拖动或使用 ↑/↓。', 'warn');
       return false;
     }
 
@@ -168,6 +346,9 @@
     // 4. Moving to __review__: if this mixed version still remains on other tracks, only remove from srcGroup
     if (toGroup === '__review__') {
       draftGroups[srcGroup] = nextFrom;
+      if (srcGroup === '__excluded__' && draftTimelineOrder.indexOf(ver) === -1) {
+        draftTimelineOrder.push(ver);
+      }
       var remainingTracks = ipList.filter(function(ip) { return (draftGroups[ip] || []).indexOf(ver) !== -1; });
       if (remainingTracks.length === 0 && (draftGroups.__review__ || []).indexOf(ver) === -1) {
         var nextRev = (draftGroups.__review__ || []).slice();
@@ -185,12 +366,15 @@
     var idx = (typeof targetIndex === 'number' && targetIndex >= 0 && targetIndex <= nextTo.length) ? targetIndex : nextTo.length;
     nextTo.splice(idx, 0, ver);
 
-    if (!isMulti && toGroup === '__active__') {
+    if (!isMultiMode() && toGroup === '__active__') {
       var err = _validateSingleTrackOrder(nextTo);
       if (err) {
         showToast(err, 'bad');
         return false;
       }
+      draftTimelineOrder = nextTo.slice();
+    } else if (srcGroup === '__excluded__' && draftTimelineOrder.indexOf(ver) === -1) {
+      draftTimelineOrder.push(ver);
     }
 
     draftGroups[srcGroup] = nextFrom;
@@ -199,6 +383,14 @@
   }
 
   function _stepVersion(ver, groupKey, delta) {
+    if (groupKey === '__timeline__') {
+      var ti = draftTimelineOrder.indexOf(ver);
+      if (ti === -1) return;
+      var tNext = ti + delta;
+      if (tNext < 0 || tNext >= draftTimelineOrder.length) return;
+      if (_moveVersion(ver, '__timeline__', '__timeline__', tNext)) render();
+      return;
+    }
     var g = groupKey || _findGroup(ver);
     if (!g || !draftGroups[g]) return;
     var arr = draftGroups[g];
@@ -220,7 +412,15 @@
     var rebuildable = [];
     var protectedTracks = [];
 
-    Object.keys(draftGroups).forEach(function(g) {
+    var ipListChanged = (savedIpList.length !== ipList.length) || savedIpList.some(function(v, i) { return v !== ipList[i]; });
+    var timelineChanged = (savedTimelineOrder.length !== draftTimelineOrder.length) ||
+      savedTimelineOrder.some(function(v, i) { return v !== draftTimelineOrder[i]; });
+
+    var allGroupKeys = {};
+    Object.keys(savedGroups).forEach(function(k) { allGroupKeys[k] = true; });
+    Object.keys(draftGroups).forEach(function(k) { allGroupKeys[k] = true; });
+    Object.keys(allGroupKeys).forEach(function(g) {
+      if (g === '__active__' && isMultiMode()) return;
       var oldArr = savedGroups[g] || [];
       var newArr = draftGroups[g] || [];
       var oldSet = {};
@@ -238,7 +438,7 @@
     });
     var assignedChanges = Math.max(addedNonExcl, removedNonExcl);
 
-    var checkKeys = isMulti ? ipList : ['__active__'];
+    var checkKeys = isMultiMode() ? ipList : ['__active__'];
     checkKeys.forEach(function(key) {
       var oldArr = savedGroups[key] || [];
       var newArr = draftGroups[key] || [];
@@ -254,7 +454,7 @@
           reorderedGroups.push(key);
         }
       }
-      var stKey = isMulti ? key : '__single__';
+      var stKey = isMultiMode() ? key : '__single__';
       var st = trackStatuses[stKey];
       if (!st || !st.has_history) return;
       var evolvedSet = {};
@@ -274,24 +474,26 @@
       }
       if (historyChanged) {
         touchedEvolved.push(stKey);
-        if (st.is_accepted) protectedTracks.push({key: stKey, label: isMulti ? key : initial.library, rev: st.accepted_revision});
-        else rebuildable.push({key: stKey, label: isMulti ? key : initial.library});
+        if (st.is_accepted) protectedTracks.push({key: stKey, label: isMultiMode() ? key : initial.library, rev: st.accepted_revision});
+        else rebuildable.push({key: stKey, label: isMultiMode() ? key : initial.library});
       }
     });
 
-    var hasAnyChange = assignedChanges > 0 || excludedChanges > 0 || reorderedGroups.length > 0;
+    var hasAnyChange = ipListChanged || timelineChanged || assignedChanges > 0 || excludedChanges > 0 || reorderedGroups.length > 0;
     if (!hasAnyChange) {
-      // Fallback exact check across all groups
-      hasAnyChange = Object.keys(draftGroups).some(function(k) {
+      hasAnyChange = Object.keys(allGroupKeys).some(function(k) {
+        if (k === '__active__' && isMultiMode()) return false;
         var a = savedGroups[k] || [], b = draftGroups[k] || [];
         return a.length !== b.length || a.some(function(v, i) { return v !== b[i]; });
       });
     }
     return {
       hasAnyChange: hasAnyChange,
+      ipListChanged: ipListChanged,
+      timelineChanged: timelineChanged,
       assignedChanges: assignedChanges,
       excludedChanges: excludedChanges,
-      reorderedCount: reorderedGroups.length,
+      reorderedCount: reorderedGroups.length + (timelineChanged && reorderedGroups.length === 0 ? 1 : 0),
       touchedEvolved: touchedEvolved,
       rebuildable: rebuildable,
       protectedTracks: protectedTracks
@@ -299,6 +501,7 @@
   }
 
   function _groupTitle(gKey) {
+    if (gKey === '__timeline__') return isMultiMode() ? '总交付时间轴（按演进先后 · 每行可多选业务 IP）' : '总交付时间轴（按演进先后排列）';
     if (gKey === '__review__') return '待复核队列（冲突 / 未归类）';
     if (gKey === '__active__') return '正常纳入版本（按演进先后排列）';
     if (gKey === '__excluded__') return '已排除版本（不参与演进）';
@@ -307,9 +510,9 @@
 
   function _targetOptions() {
     var opts = [];
-    if (isMulti) {
-      ipList.forEach(function(ip) { opts.push({value: ip, label: ip}); });
-      opts.push({value: '__review__', label: '移至待复核'});
+    if (isMultiMode()) {
+      ipList.forEach(function(ip) { opts.push({value: ip, label: '归入 IP: ' + ip}); });
+      opts.push({value: '__review__', label: '清空 IP 归属（待复核）'});
       opts.push({value: '__excluded__', label: '排除此版本'});
     } else {
       opts.push({value: '__active__', label: '正常纳入'});
@@ -322,18 +525,15 @@
     var base = '/path/index?vendor=' + encodeURIComponent(initial.vendor) +
       '&library=' + encodeURIComponent(initial.library) +
       '&delivery=' + encodeURIComponent(ver);
-    if (isMulti && groupKey && groupKey !== '__review__' && groupKey !== '__excluded__') {
+    if (isMultiMode() && groupKey && groupKey !== '__review__' && groupKey !== '__excluded__' && groupKey !== '__timeline__' && groupKey !== '__active__') {
       base += '&ip=' + encodeURIComponent(groupKey);
     }
     return base;
   }
 
   function _isMixedVer(ver) {
-    if (!isMulti) return false;
-    var activeTracks = 0;
-    ipList.forEach(function(ip) {
-      if ((draftGroups[ip] || []).indexOf(ver) !== -1) activeTracks++;
-    });
+    if (!isMultiMode()) return false;
+    var activeTracks = _assignedIpsOf(ver).length;
     if (activeTracks > 1) return true;
     var m = metaByVer[ver];
     return !!(m && Array.isArray(m.shared_tracks) && m.shared_tracks.length > 1);
@@ -341,13 +541,30 @@
 
   function _rowMatchesFilters(ver, groupKey) {
     var m = _itemMeta(groupKey, ver);
+    var ips = _assignedIpsOf(ver);
     if (scopeFilter === '__mixed__' && !_isMixedVer(ver)) return false;
     if (scopeFilter === '__undated__' && m.version_date) return false;
-    if (scopeFilter !== 'all' && scopeFilter !== '__mixed__' && scopeFilter !== '__undated__' && groupKey !== scopeFilter) return false;
+    if (scopeFilter === '__review__') {
+      if (groupKey === '__timeline__') {
+        if (ips.length > 0) return false;
+      } else if (groupKey !== '__review__') {
+        return false;
+      }
+    } else if (scopeFilter === '__excluded__') {
+      if (groupKey !== '__excluded__') return false;
+    } else if (scopeFilter === '__active__') {
+      if (groupKey === '__excluded__') return false;
+    } else if (scopeFilter !== 'all' && scopeFilter !== '__mixed__' && scopeFilter !== '__undated__') {
+      if (groupKey === '__timeline__') {
+        if (ips.indexOf(scopeFilter) === -1) return false;
+      } else if (groupKey !== scopeFilter) {
+        return false;
+      }
+    }
     if (viewFilter && !(m.view_counts && m.view_counts[viewFilter] > 0)) return false;
     var q = searchQuery;
     if (q) {
-      var hay = (ver + ' ' + groupKey + ' ' + (m.version_date || '') + ' ' + Object.keys(m.view_counts || {}).join(' ') + ' ' + (m.reason || '') + ' ' + ((m.shared_tracks || []).join(' '))).toLowerCase();
+      var hay = (ver + ' ' + groupKey + ' ' + ips.join(' ') + ' ' + (m.version_date || '') + ' ' + Object.keys(m.view_counts || {}).join(' ') + ' ' + (m.reason || '') + ' ' + ((m.shared_tracks || []).join(' '))).toLowerCase();
       if (hay.indexOf(q) === -1) return false;
     }
     return true;
@@ -357,6 +574,8 @@
     var m = _itemMeta(groupKey, ver);
     var selKey = _gvKey(groupKey, ver);
     var matchesSearch = _rowMatchesFilters(ver, groupKey);
+    var isTimeline = (groupKey === '__timeline__');
+    var assignedIps = _assignedIpsOf(ver);
 
     var row = document.createElement('div');
     row.className = 'org-row' + (selectedSet[selKey] ? ' is-selected' : '');
@@ -365,7 +584,20 @@
     row.setAttribute('data-ver', ver);
     row.setAttribute('data-group', groupKey);
 
-    var isChanged = (savedGroups[groupKey] || []).indexOf(ver) !== idx;
+    var isChanged = false;
+    if (isTimeline) {
+      var savedTlIdx = savedTimelineOrder.indexOf(ver);
+      if (savedTlIdx !== idx) {
+        isChanged = true;
+      } else if (isMultiMode()) {
+        var savedIpsForVer = savedIpList.filter(function(ip) { return (savedGroups[ip] || []).indexOf(ver) !== -1; });
+        if (savedIpsForVer.length !== assignedIps.length || savedIpsForVer.some(function(x, i) { return x !== assignedIps[i]; })) {
+          isChanged = true;
+        }
+      }
+    } else {
+      isChanged = (savedGroups[groupKey] || []).indexOf(ver) !== idx;
+    }
     if (isChanged) row.classList.add('is-dirty');
 
     // Drag events
@@ -399,7 +631,7 @@
       var rect = row.getBoundingClientRect();
       var before = (e.clientY - rect.top) < (rect.height / 2);
       row.classList.remove('drop-before', 'drop-after');
-      var list = draftGroups[groupKey] || [];
+      var list = isTimeline ? draftTimelineOrder : (draftGroups[groupKey] || []);
       var targetIdx = list.indexOf(ver);
       if (targetIdx < 0) return;
       var srcIdx = (dragState.fromGroup === groupKey) ? list.indexOf(dragState.ver) : -1;
@@ -447,7 +679,7 @@
     lead.appendChild(seq);
     row.appendChild(lead);
 
-    // 2. Main Info (Version, Date/mtime, Status Tags, Review Candidates)
+    // 2. Main Info (Version, Date/mtime, Status Tags, Multi-IP Pills)
     var main = document.createElement('div');
     main.className = 'org-row-main';
 
@@ -461,19 +693,22 @@
 
     if (m.in_revisions && m.in_revisions.length > 0) {
       var revTag = document.createElement('span');
-      revTag.className = 'tag tag-new tag-sm';
+      revTag.className = 'state-ok-quiet';
       revTag.setAttribute('translate', 'no');
-      revTag.textContent = '已入 ' + m.in_revisions[m.in_revisions.length - 1];
+      var firstRev = m.in_revisions[0];
+      var lastRev = m.in_revisions[m.in_revisions.length - 1];
+      revTag.innerHTML = '<span class="dot" aria-hidden="true"></span>' + _esc(firstRev === lastRev ? ('已入 ' + firstRev) : ('首入 ' + firstRev));
+      revTag.title = '纳入有效版本：' + m.in_revisions.join(', ');
       topLine.appendChild(revTag);
     } else if (m.is_evolved) {
       var procTag = document.createElement('span');
       procTag.className = 'tag tag-inherited tag-sm';
-      procTag.textContent = '已处理';
+      procTag.textContent = '已入有效版';
       topLine.appendChild(procTag);
-    } else if (groupKey === '__review__') {
+    } else if (groupKey === '__review__' || (isTimeline && isMultiMode() && assignedIps.length === 0)) {
       var rvTag = document.createElement('span');
       rvTag.className = 'tag tag-partial tag-sm';
-      rvTag.textContent = (m.review_kind === 'CONFLICT') ? '多命中冲突' : '待归类';
+      rvTag.textContent = (m.review_kind === 'CONFLICT') ? '多命中冲突' : '待勾选 IP';
       topLine.appendChild(rvTag);
     } else if (groupKey !== '__excluded__') {
       var pendTag = document.createElement('span');
@@ -482,13 +717,24 @@
       topLine.appendChild(pendTag);
     }
 
-    if (m.is_mixed) {
+    if (m.is_file_split || m.is_mixed) {
       var mixTag = document.createElement('span');
       mixTag.className = 'tag tag-accent tag-sm';
-      var selCnt = (typeof m.selected_file_count === 'number') ? m.selected_file_count : (m.file_count || 0);
-      mixTag.textContent = '混装 · 本轨 ' + selCnt + '/' + (m.file_count || 0) + ' 文件';
-      mixTag.title = '同目录多 IP 混装交付，按文件归属拆轨（共用轨道：' + ((m.shared_tracks || []).join(' / ')) + '）';
+      if (isTimeline && m.is_file_split) {
+        mixTag.textContent = '已按文件拆分';
+        mixTag.title = '该交付包存在按文件/子目录拆分到不同 IP 的明细（勾选或保留 IP 将继续保留文件拆分规则）';
+      } else {
+        var selCnt = (typeof m.selected_file_count === 'number') ? m.selected_file_count : (m.file_count || 0);
+        mixTag.textContent = '混装 · 本轨 ' + selCnt + '/' + (m.file_count || 0) + ' 文件';
+        mixTag.title = '同目录多 IP 混装交付，按文件归属拆轨（共用轨道：' + ((m.shared_tracks || []).join(' / ')) + '）';
+      }
       topLine.appendChild(mixTag);
+    } else if (isTimeline && isMultiMode() && assignedIps.length > 1) {
+      var multiWholeTag = document.createElement('span');
+      multiWholeTag.className = 'tag tag-accent tag-sm';
+      multiWholeTag.textContent = '整包多 IP (' + assignedIps.length + ')';
+      multiWholeTag.title = '整包同时归属多个业务 IP：' + assignedIps.join(' / ');
+      topLine.appendChild(multiWholeTag);
     }
 
     if (isChanged) {
@@ -499,22 +745,48 @@
     }
     main.appendChild(topLine);
 
-    // Sub-meta: date, mtime, views, shared tracks
+    // Sub-meta: date, mtime, views
     var sub = document.createElement('div');
     sub.className = 'org-row-sub num';
     var parts = [];
     parts.push(m.version_date ? ('目录日期 ' + m.version_date) : '无日期目录');
     if (m.registration_time) parts.push('登记 ' + m.registration_time.slice(0, 16).replace('T', ' '));
     else if (m.directory_mtime) parts.push('修改时间 ' + m.directory_mtime.slice(0, 10));
-    var viewText = Object.keys(m.view_counts || {}).slice(0, 4).map(function(k) { return k + ' ' + m.view_counts[k]; }).join(' · ');
+    var viewText = Object.keys(m.view_counts || {}).sort().map(function(k) { return k + ' ' + m.view_counts[k]; }).join(' · ');
     parts.push((m.file_count || 0) + ' 文件' + (viewText ? ' (' + viewText + ')' : ''));
-    if (m.is_mixed && Array.isArray(m.shared_tracks) && m.shared_tracks.length > 1) {
+    if (!isTimeline && m.is_mixed && Array.isArray(m.shared_tracks) && m.shared_tracks.length > 1) {
       parts.push('参与轨道 ' + m.shared_tracks.join(' / '));
     }
     sub.textContent = parts.join(' · ');
     main.appendChild(sub);
 
-    // Conflict / unassigned quick-assign candidates
+    // Unified timeline multi-IP checkbox pills (整包多选勾选业务 IP)
+    if (isTimeline && isMultiMode()) {
+      var pillsWrap = document.createElement('div');
+      pillsWrap.className = 'org-ip-pills';
+      pillsWrap.setAttribute('role', 'group');
+      pillsWrap.setAttribute('aria-label', '选择版本 ' + ver + ' 所属业务 IP');
+      ipList.forEach(function(ip) {
+        var checked = assignedIps.indexOf(ip) !== -1;
+        var pill = document.createElement('button');
+        pill.type = 'button';
+        pill.className = 'org-ip-pill' + (checked ? ' is-checked' : '');
+        pill.setAttribute('aria-pressed', checked ? 'true' : 'false');
+        pill.setAttribute('translate', 'no');
+        pill.setAttribute('data-ip-pill', ip);
+        pill.innerHTML = '<span class="org-ip-pill-box" aria-hidden="true">' + (checked ? '✓' : '') + '</span><span>' + _esc(ip) + '</span>';
+        pill.title = checked ? ('点击取消归属业务 IP ' + ip) : ('点击整包归入业务 IP ' + ip);
+        pill.addEventListener('click', function(ev) {
+          ev.stopPropagation();
+          _toggleVersionIp(ver, ip);
+          render();
+        });
+        pillsWrap.appendChild(pill);
+      });
+      main.appendChild(pillsWrap);
+    }
+
+    // Conflict / unassigned quick-assign candidates (tracks mode)
     if (groupKey === '__review__' && (m.reason || (m.candidates && m.candidates.length))) {
       var rvMeta = document.createElement('div');
       rvMeta.className = 'org-review-line';
@@ -545,29 +817,50 @@
     }
     row.appendChild(main);
 
-    // 3. Explicit Inline Controls (Track Select + Up/Down + Inspector)
+    // 3. Explicit Inline Controls
     var actions = document.createElement('div');
     actions.className = 'org-row-actions';
 
-    var sel = document.createElement('select');
-    sel.className = 'ctrl-sm org-track-select';
-    sel.setAttribute('aria-label', '调整版本 ' + ver + ' 的归属');
-    var inMultiDraft = isMulti && _findAllGroups(ver).filter(function(g) { return g !== '__review__' && g !== '__excluded__'; }).length > 1;
-    _targetOptions().forEach(function(opt) {
-      var o = document.createElement('option');
-      o.value = opt.value;
-      o.textContent = (opt.value === '__review__' && inMultiDraft) ? '从本轨移出' : opt.label;
-      if (opt.value === groupKey) o.selected = true;
-      sel.appendChild(o);
-    });
-    sel.addEventListener('change', function() {
-      if (_moveVersion(ver, groupKey, sel.value)) {
-        render();
-      } else {
-        sel.value = groupKey;
-      }
-    });
-    actions.appendChild(sel);
+    if (isTimeline) {
+      var exclBtn = document.createElement('button');
+      exclBtn.type = 'button';
+      exclBtn.className = 'ghost btn-xs';
+      exclBtn.textContent = '排除';
+      exclBtn.title = '将该交付包标记为排除（不参与有效版本演进）';
+      exclBtn.addEventListener('click', function() {
+        if (_moveVersion(ver, '__timeline__', '__excluded__')) render();
+      });
+      actions.appendChild(exclBtn);
+    } else if (viewMode === 'timeline' && groupKey === '__excluded__') {
+      var restBtn = document.createElement('button');
+      restBtn.type = 'button';
+      restBtn.className = 'secondary btn-xs';
+      restBtn.textContent = '恢复纳入';
+      restBtn.addEventListener('click', function() {
+        if (_moveVersion(ver, '__excluded__', '__timeline__')) render();
+      });
+      actions.appendChild(restBtn);
+    } else {
+      var sel = document.createElement('select');
+      sel.className = 'ctrl-sm org-track-select';
+      sel.setAttribute('aria-label', '调整版本 ' + ver + ' 的归属');
+      var inMultiDraft = isMultiMode() && _assignedIpsOf(ver).length > 1;
+      _targetOptions().forEach(function(opt) {
+        var o = document.createElement('option');
+        o.value = opt.value;
+        o.textContent = (opt.value === '__review__' && inMultiDraft) ? '从本轨移出' : opt.label;
+        if (opt.value === groupKey) o.selected = true;
+        sel.appendChild(o);
+      });
+      sel.addEventListener('change', function() {
+        if (_moveVersion(ver, groupKey, sel.value)) {
+          render();
+        } else {
+          sel.value = groupKey;
+        }
+      });
+      actions.appendChild(sel);
+    }
 
     if (groupKey !== '__review__' && groupKey !== '__excluded__') {
       var upBtn = document.createElement('button');
@@ -594,7 +887,7 @@
     var inspectBtn = document.createElement('button');
     inspectBtn.type = 'button';
     inspectBtn.className = 'ghost btn-xs org-inspect-btn';
-    inspectBtn.textContent = (groupKey === '__review__') ? '看证据' : (m.is_mixed ? '文件归属' : '文件');
+    inspectBtn.textContent = (groupKey === '__review__') ? '看证据' : ((m.is_mixed || m.is_file_split) ? '文件归属' : '文件');
     inspectBtn.title = '原地预览该版本文件清单、轨道归属与检查覆盖（不打断当前草稿）';
     inspectBtn.addEventListener('click', function() { openInspector(ver, groupKey); });
     actions.appendChild(inspectBtn);
@@ -604,7 +897,7 @@
   }
 
   function _buildGroupCard(gKey) {
-    var list = draftGroups[gKey] || [];
+    var list = (gKey === '__timeline__') ? draftTimelineOrder : (draftGroups[gKey] || []);
     var card = document.createElement('div');
     card.className = 'org-group' + (gKey === '__review__' && list.length ? ' org-group-warn' : '') + (gKey === '__excluded__' ? ' org-group-muted' : '');
     card.setAttribute('data-group-card', gKey);
@@ -634,7 +927,7 @@
 
     var h3 = document.createElement('h3');
     h3.className = 'org-group-title';
-    if (gKey !== '__review__' && gKey !== '__active__' && gKey !== '__excluded__') {
+    if (gKey !== '__review__' && gKey !== '__active__' && gKey !== '__excluded__' && gKey !== '__timeline__') {
       h3.setAttribute('translate', 'no');
     }
     h3.textContent = _groupTitle(gKey);
@@ -646,7 +939,9 @@
     left.appendChild(cnt);
 
     // Runtime track status badge (Policy A visibility!)
-    var stKey = (isMulti && gKey !== '__review__' && gKey !== '__excluded__') ? gKey : (gKey === '__active__' ? '__single__' : null);
+    var stKey = (isMultiMode() && gKey !== '__review__' && gKey !== '__excluded__' && gKey !== '__timeline__' && gKey !== '__active__')
+      ? gKey
+      : ((!isMultiMode() && (gKey === '__active__' || gKey === '__timeline__')) ? '__single__' : null);
     if (stKey && trackStatuses[stKey]) {
       var st = trackStatuses[stKey];
       var stTag = document.createElement('span');
@@ -666,7 +961,9 @@
 
     var rightHint = document.createElement('span');
     rightHint.className = 'muted text-xs';
-    rightHint.textContent = (gKey === '__review__') ? '拖出或快捷归入目标轨道' : (gKey === '__excluded__' ? '拖入此处可排除' : '可拖拽 / ↑↓ 调整先后顺序');
+    rightHint.textContent = (gKey === '__review__')
+      ? '拖出或快捷归入目标轨道'
+      : (gKey === '__excluded__' ? '拖入此处可排除' : (gKey === '__timeline__' && isMultiMode() ? '拖拽 / ↑↓ 统一调序 · 点击标签多选 IP' : '可拖拽 / ↑↓ 调整先后顺序'));
     head.appendChild(rightHint);
     card.appendChild(head);
 
@@ -695,11 +992,14 @@
     }
     batchBar.hidden = false;
     if (batchCountEl) batchCountEl.textContent = '已选 ' + picked.length + ' 个交付';
-    if (batchTargetSel && batchTargetSel.options.length === 0) {
+    if (batchTargetSel) {
+      var prevVal = batchTargetSel.value;
+      batchTargetSel.innerHTML = '';
       _targetOptions().forEach(function(opt) {
         var o = document.createElement('option');
         o.value = opt.value;
         o.textContent = opt.label;
+        if (opt.value === prevVal) o.selected = true;
         batchTargetSel.appendChild(o);
       });
     }
@@ -984,7 +1284,7 @@
     qLabel.className = 'muted text-xs';
     qLabel.textContent = '快捷归入草稿：';
     quickRow.appendChild(qLabel);
-    var inMultiDrawer = isMulti && allGroups.filter(function(g) { return g !== '__review__' && g !== '__excluded__'; }).length > 1;
+    var inMultiDrawer = isMultiMode() && allGroups.filter(function(g) { return g !== '__review__' && g !== '__excluded__'; }).length > 1;
     _targetOptions().forEach(function(opt) {
       var b = document.createElement('button');
       b.type = 'button';
@@ -1051,7 +1351,7 @@
           btn.setAttribute('aria-pressed', 'false');
           btn.setAttribute('translate', 'no');
           btn.title = tName + ' · ' + revTxt + ' (' + chkTxt + ')';
-          btn.innerHTML = tName + ' <span class="num">' + t.file_count + ' · ' + chkTxt + '</span>';
+          btn.innerHTML = _esc(tName) + ' <span class="num">' + t.file_count + ' · ' + _esc(chkTxt) + '</span>';
           btn.addEventListener('click', function() {
             covTrackFilter = (covTrackFilter === tName) ? '' : tName;
             syncCovControls();
@@ -1300,7 +1600,7 @@
         vb.className = 'filter-chip';
         vb.setAttribute('aria-pressed', 'false');
         vb.setAttribute('translate', 'no');
-        vb.innerHTML = vk + ' <span class="num">' + (fbv[vk] || []).length + '</span>';
+        vb.innerHTML = _esc(vk) + ' <span class="num">' + (fbv[vk] || []).length + '</span>';
         vb.addEventListener('click', function() {
           drawerViewFilter = (drawerViewFilter === vk) ? '' : vk;
           syncDrawerViewChips();
@@ -1335,7 +1635,7 @@
         grp.className = 'org-drawer-view-group';
         var vh = document.createElement('div');
         vh.className = 'org-drawer-view-head';
-        vh.innerHTML = '<span class="chip" translate="no">' + vk + '</span><span class="muted text-xs num">' + matches.length + ' 项</span>';
+        vh.innerHTML = '<span class="chip" translate="no">' + _esc(vk) + '</span><span class="muted text-xs num">' + matches.length + ' 项</span>';
         grp.appendChild(vh);
         var ul = document.createElement('ul');
         ul.className = 'org-ev-list mono';
@@ -1391,8 +1691,73 @@
     render();
   }
 
+  function _renderIpManager() {
+    if (ipChipListEl) {
+      ipChipListEl.innerHTML = '';
+      if (ipList.length === 0) {
+        var emptyHint = document.createElement('span');
+        emptyHint.className = 'muted text-xs';
+        emptyHint.textContent = '当前为单轨模式；添加业务 IP 后可在每条交付行上整包多选勾选归属。';
+        ipChipListEl.appendChild(emptyHint);
+      } else {
+        ipList.forEach(function(ip) {
+          var st = trackStatuses[ip];
+          var chip = document.createElement('span');
+          chip.className = 'org-ip-chip';
+          var nameSpan = document.createElement('span');
+          nameSpan.className = 'mono';
+          nameSpan.setAttribute('translate', 'no');
+          nameSpan.textContent = ip;
+          chip.appendChild(nameSpan);
+
+          var cntSpan = document.createElement('span');
+          cntSpan.className = 'org-ip-chip-cnt num';
+          cntSpan.textContent = String((draftGroups[ip] || []).length);
+          chip.appendChild(cntSpan);
+
+          var allBtn = document.createElement('button');
+          allBtn.type = 'button';
+          allBtn.className = 'org-ip-chip-act';
+          allBtn.title = '一键将当前全部未排除交付勾选归入 ' + ip;
+          allBtn.textContent = '全选';
+          allBtn.addEventListener('click', function() { _assignAllActiveToIp(ip); });
+          chip.appendChild(allBtn);
+
+          var rmBtn = document.createElement('button');
+          rmBtn.type = 'button';
+          rmBtn.className = 'org-ip-chip-rm';
+          rmBtn.setAttribute('aria-label', '移除业务 IP ' + ip);
+          rmBtn.textContent = '×';
+          if (st && st.is_accepted) {
+            rmBtn.disabled = true;
+            rmBtn.title = '该轨道已有签核版本 ' + st.accepted_revision + '，受保护禁止移除';
+          } else {
+            rmBtn.title = '从草稿移除业务 IP ' + ip;
+            rmBtn.addEventListener('click', function() { _removeBusinessIp(ip); });
+          }
+          chip.appendChild(rmBtn);
+          ipChipListEl.appendChild(chip);
+        });
+      }
+    }
+    if (viewModeWrapEl) {
+      viewModeWrapEl.hidden = !isMultiMode();
+    }
+    if (viewModeSegEl) {
+      viewModeSegEl.querySelectorAll('button[data-org-view]').forEach(function(btn) {
+        var on = btn.getAttribute('data-org-view') === viewMode;
+        btn.classList.toggle('active', on);
+        btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+      });
+    }
+  }
+
   function _renderFilterBar() {
-    var allKeys = isMulti ? ['__review__'].concat(ipList, ['__excluded__']) : ['__active__', '__excluded__'];
+    var multi = isMultiMode();
+    var useTimeline = (viewMode === 'timeline');
+    var allKeys = useTimeline
+      ? ['__timeline__', '__excluded__']
+      : (multi ? ['__review__'].concat(ipList, ['__excluded__']) : ['__active__', '__excluded__']);
     var totalRows = 0;
     var mixedCount = 0;
     var undatedCount = 0;
@@ -1400,14 +1765,15 @@
     var mixedSeen = {};
 
     allKeys.forEach(function(k) {
-      (draftGroups[k] || []).forEach(function(ver) {
+      var list = (k === '__timeline__') ? draftTimelineOrder : (draftGroups[k] || []);
+      list.forEach(function(ver) {
         totalRows++;
         var m = _itemMeta(k, ver);
-        if (isMulti && _isMixedVer(ver) && !mixedSeen[ver]) {
+        if (multi && _isMixedVer(ver) && !mixedSeen[ver]) {
           mixedSeen[ver] = true;
           mixedCount++;
         }
-        if (!isMulti && !m.version_date) undatedCount++;
+        if (!m.version_date) undatedCount++;
         Object.keys(m.view_counts || {}).forEach(function(vk) {
           if (m.view_counts[vk] > 0) viewCountsAll[vk] = (viewCountsAll[vk] || 0) + 1;
         });
@@ -1418,25 +1784,28 @@
     if (scopeSegEl) {
       scopeSegEl.innerHTML = '';
       var opts = [{val: 'all', label: '全部', count: totalRows}];
-      if (isMulti) {
+      if (multi) {
         var revCnt = (draftGroups.__review__ || []).length;
         if (revCnt > 0 || scopeFilter === '__review__') {
-          opts.push({val: '__review__', label: '待复核', count: revCnt});
+          opts.push({val: '__review__', label: '待勾选 IP', count: revCnt});
         }
         if (mixedCount > 0 || scopeFilter === '__mixed__') {
-          opts.push({val: '__mixed__', label: '混装交付', count: mixedCount});
+          opts.push({val: '__mixed__', label: '多 IP 交付', count: mixedCount});
         }
         if (ipList.length <= 5) {
           ipList.forEach(function(ip) {
             opts.push({val: ip, label: ip, count: (draftGroups[ip] || []).length, mono: true});
           });
         }
+        if (undatedCount > 0 || scopeFilter === '__undated__') {
+          opts.push({val: '__undated__', label: '无日期', count: undatedCount});
+        }
         var exCnt = (draftGroups.__excluded__ || []).length;
         if (exCnt > 0 || scopeFilter === '__excluded__') {
           opts.push({val: '__excluded__', label: '已排除', count: exCnt});
         }
       } else {
-        opts.push({val: '__active__', label: '正常纳入', count: (draftGroups.__active__ || []).length});
+        opts.push({val: '__active__', label: '正常纳入', count: draftTimelineOrder.length});
         if (undatedCount > 0 || scopeFilter === '__undated__') {
           opts.push({val: '__undated__', label: '无日期', count: undatedCount});
         }
@@ -1453,7 +1822,7 @@
         b.className = on ? 'active' : '';
         b.setAttribute('aria-pressed', on ? 'true' : 'false');
         if (o.mono) b.setAttribute('translate', 'no');
-        b.innerHTML = o.label + ' <span class="seg-cnt num">' + o.count + '</span>';
+        b.innerHTML = _esc(o.label) + ' <span class="seg-cnt num">' + o.count + '</span>';
         b.addEventListener('click', function() {
           scopeFilter = o.val;
           render();
@@ -1463,12 +1832,12 @@
 
       // If >5 tracks in multi-track mode, offer a compact track <select> right after the seg
       var existingTrackSel = document.getElementById('org-track-select');
-      if (isMulti && ipList.length > 5) {
+      if (multi && ipList.length > 5) {
         var tSel = existingTrackSel || document.createElement('select');
         tSel.id = 'org-track-select';
         tSel.className = 'ctrl-sm';
         tSel.setAttribute('aria-label', '按业务 IP 轨道筛选');
-        tSel.innerHTML = '<option value="">全部轨道 (' + ipList.length + ')</option>';
+        tSel.innerHTML = '<option value="">全部 IP (' + ipList.length + ')</option>';
         ipList.forEach(function(ip) {
           var opt = document.createElement('option');
           opt.value = ip;
@@ -1505,7 +1874,7 @@
             cb.className = 'filter-chip' + (on ? ' active' : '');
             cb.setAttribute('aria-pressed', on ? 'true' : 'false');
             cb.setAttribute('translate', 'no');
-            cb.innerHTML = vk + ' <span class="num">' + viewCountsAll[vk] + '</span>';
+            cb.innerHTML = _esc(vk) + ' <span class="num">' + viewCountsAll[vk] + '</span>';
             cb.addEventListener('click', function() {
               viewFilter = (viewFilter === vk) ? '' : vk;
               render();
@@ -1535,21 +1904,29 @@
   }
 
   function render() {
+    _renderIpManager();
     _renderFilterBar();
     boardEl.innerHTML = '';
-    var keys = isMulti ? ['__review__'].concat(ipList, ['__excluded__']) : ['__active__', '__excluded__'];
+    var multi = isMultiMode();
+    var useTimeline = (viewMode === 'timeline');
+    var keys = useTimeline
+      ? ['__timeline__', '__excluded__']
+      : (multi ? ['__review__'].concat(ipList, ['__excluded__']) : ['__active__', '__excluded__']);
     var isFiltered = (scopeFilter !== 'all' || !!viewFilter || !!searchQuery);
     var totalRows = 0;
     var visibleRows = 0;
 
     keys.forEach(function(k) {
-      var list = draftGroups[k] || [];
+      var list = (k === '__timeline__') ? draftTimelineOrder : (draftGroups[k] || []);
       totalRows += list.length;
       if (k === '__review__' && list.length === 0 && (savedGroups.__review__ || []).length === 0) {
         return;
       }
+      if (k === '__excluded__' && list.length === 0 && (savedGroups.__excluded__ || []).length === 0 && !isFiltered) {
+        // Still render empty excluded dropzone in tracks mode, or collapse subtly in timeline mode
+      }
       if (isFiltered) {
-        if (scopeFilter !== 'all' && scopeFilter !== '__mixed__' && scopeFilter !== '__undated__' && k !== scopeFilter) {
+        if (!useTimeline && scopeFilter !== 'all' && scopeFilter !== '__mixed__' && scopeFilter !== '__undated__' && k !== scopeFilter) {
           return;
         }
         var matchedInGroup = list.filter(function(ver) { return _rowMatchesFilters(ver, k); }).length;
@@ -1593,6 +1970,31 @@
     updateDraftBar();
   }
 
+  // Bind IP manager & view mode controls
+  if (addIpBtnEl && newIpInputEl) {
+    addIpBtnEl.addEventListener('click', function() {
+      _addBusinessIp(newIpInputEl.value);
+    });
+    newIpInputEl.addEventListener('keydown', function(ev) {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        _addBusinessIp(newIpInputEl.value);
+      }
+    });
+  }
+  if (viewModeSegEl) {
+    viewModeSegEl.querySelectorAll('button[data-org-view]').forEach(function(btn) {
+      btn.addEventListener('click', function() {
+        var nextMode = btn.getAttribute('data-org-view');
+        if (nextMode && nextMode !== viewMode) {
+          viewMode = nextMode;
+          selectedSet = {};
+          render();
+        }
+      });
+    });
+  }
+
   // Bind toolbar controls
   var searchInp = document.getElementById('org-search-input');
   if (searchInp) {
@@ -1613,10 +2015,26 @@
       var moved = 0;
       Object.keys(selectedSet).forEach(function(sk) {
         var entry = selectedSet[sk];
-        if (entry && _moveVersion(entry.ver, entry.group, target)) moved++;
+        if (!entry) return;
+        if (entry.group === '__timeline__' && ipList.indexOf(target) !== -1) {
+          if ((draftGroups[target] || []).indexOf(entry.ver) === -1) {
+            _toggleVersionIp(entry.ver, target);
+            moved++;
+          }
+        } else if (entry.group === '__timeline__' && target === '__review__') {
+          ipList.forEach(function(ip) {
+            draftGroups[ip] = (draftGroups[ip] || []).filter(function(x) { return x !== entry.ver; });
+          });
+          _syncTracksToTimelineOrder();
+          moved++;
+        } else if (entry.group === '__excluded__' && target === '__active__') {
+          if (_moveVersion(entry.ver, '__excluded__', '__timeline__')) moved++;
+        } else if (_moveVersion(entry.ver, entry.group, target)) {
+          moved++;
+        }
       });
       selectedSet = {};
-      if (moved > 0) showToast('已将 ' + moved + ' 个版本移入草稿「' + _groupTitle(target) + '」。', 'ok');
+      if (moved > 0) showToast('已将 ' + moved + ' 个版本应用到草稿「' + _groupTitle(target) + '」。', 'ok');
       render();
     });
   }
@@ -1632,8 +2050,11 @@
   var resetBtn = document.getElementById('org-reset-btn');
   if (resetBtn) {
     resetBtn.addEventListener('click', function() {
+      ipList = savedIpList.slice();
+      draftTimelineOrder = savedTimelineOrder.slice();
       draftGroups = _cloneSavedGroups();
       selectedSet = {};
+      if (!isMultiMode()) viewMode = 'timeline';
       if (rebuildCheckEl) rebuildCheckEl.checked = false;
       render();
       showToast('已撤销全部未保存草稿。', 'ok');
@@ -1653,14 +2074,20 @@
         library: initial.library,
         excluded: draftGroups.__excluded__ || [],
         rebuild_tracks: rebuildList,
+        allow_whole_package_multi_ip: true,
         refresh: true
       };
-      if (isMulti) {
+      if (isMultiMode()) {
         var tracksMap = {};
         ipList.forEach(function(ip) { tracksMap[ip] = draftGroups[ip] || []; });
+        body.ip_list = ipList.slice();
         body.tracks = tracksMap;
+        if (viewMode === 'timeline' || diff.timelineChanged) {
+          body.order = draftTimelineOrder.slice();
+        }
       } else {
-        body.order = draftGroups.__active__ || [];
+        if (diff.ipListChanged) body.ip_list = [];
+        body.order = draftTimelineOrder.slice();
       }
 
       applyBtn.disabled = true;
@@ -1685,7 +2112,7 @@
             return;
           }
           var archCount = (res.data && res.data.archived_tracks) ? res.data.archived_tracks.length : 0;
-          var msg = '已保存交付顺序与分组并完成有效版本与索引更新' + (archCount ? ('（已无损归档重建 ' + archCount + ' 条轨道）') : '') + '，正在更新视图…';
+          var msg = '已保存交付顺序与多业务 IP 归属并完成有效版本与索引更新' + (archCount ? ('（已无损归档重建 ' + archCount + ' 条轨道）') : '') + '，正在更新视图…';
           showToast(msg, 'ok');
           setTimeout(function() {
             window.location.hash = '#deliveries';

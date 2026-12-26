@@ -6,7 +6,8 @@ import os
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from flask import Flask, abort, g, has_request_context, request, session
+from flask import Flask, abort, g, has_request_context, request, send_from_directory, session
+from jinja2 import ChoiceLoader, FileSystemLoader
 
 from ai_lib_qor.application.path_storage import StorageStatsCache
 from ai_lib_qor.sources.layout import library_folder
@@ -23,9 +24,17 @@ def create_path_app(work_root, *, subprocess_jobs: bool | None = None):
     if not work.is_dir():
         raise ValueError('工作目录不存在')
     from ai_lib_qor.application.plugin_loader import load_configured_plugins
+    from ai_lib_qor.reporting.fragment_env import WEB_ASSETS_DIR, WEB_FRAGMENTS_DIR
+    from ai_lib_qor.reporting.static_portal import disable_auto_portal_sync, enable_auto_portal_sync
     load_configured_plugins(work)
+    enable_auto_portal_sync(work)
     app = Flask(__name__)
+    app.jinja_loader = ChoiceLoader([app.jinja_loader, FileSystemLoader(str(WEB_FRAGMENTS_DIR))])
     app.secret_key = os.urandom(32)
+
+    @app.get('/shared-assets/<path:filename>')
+    def shared_assets(filename: str):
+        return send_from_directory(str(WEB_ASSETS_DIR), filename)
     app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Strict')
     settings = load_work_config(work).get('workbench', {})
     if not isinstance(settings, dict):
@@ -57,6 +66,7 @@ def create_path_app(work_root, *, subprocess_jobs: bool | None = None):
     else:
         use_subprocess = bool(settings.get('subprocess_jobs', False))
     jobs = JobManager(max_workers=runtime_cfg['max_workers'], work_root=work, subprocess_jobs=use_subprocess)
+    jobs.add_shutdown_hook(lambda wait=True: disable_auto_portal_sync(work, wait=wait))
     read_cache = WorkbenchReadCache(work)
     app.extensions['jobs'] = jobs
     app.extensions['read_cache'] = read_cache
@@ -232,15 +242,28 @@ def create_path_app(work_root, *, subprocess_jobs: bool | None = None):
             return '暂不支持'
         return txt[:28] + ('…' if len(txt) > 28 else '')
 
+    from ai_lib_qor.checks.path_plugins import (
+        PLUGIN_DIFF_TYPE_ZH as _PLUGIN_DIFF_TYPE_ZH,
+        RULE_CATEGORY_ZH as _RULE_CATEGORY_ZH,
+        canonical_rule_title as _canonical_rule_title,
+        diff_type_css_class as _diff_type_css_class,
+        diff_type_label as _diff_type_label,
+        get_plugin_meta as _get_plugin_meta,
+    )
+    app.jinja_env.globals['PLUGIN_DIFF_TYPE_ZH'] = _PLUGIN_DIFF_TYPE_ZH
+    app.jinja_env.globals['RULE_CATEGORY_ZH'] = _RULE_CATEGORY_ZH
+    app.jinja_env.globals['diff_type_label'] = _diff_type_label
+    app.jinja_env.globals['diff_type_css_class'] = _diff_type_css_class
+    app.jinja_env.globals['get_plugin_meta'] = _get_plugin_meta
+
+    @app.template_filter('rule_category_label')
+    def _rule_category_label_filter(cat):
+        key = str(cat or '').strip().upper()
+        return _RULE_CATEGORY_ZH.get(key, key or '内容解析检查')
+
     @app.template_filter('short_rule_title')
     def _short_rule_title_filter(desc, rule_id=''):
-        txt = str(desc or rule_id or '').strip()
-        if not txt:
-            return str(rule_id or '')
-        for sep in ('（支持', '（清单级，支持', '（按 IP'):
-            if sep in txt:
-                txt = txt.split(sep, 1)[0].strip()
-        return txt
+        return _canonical_rule_title(rule_id, desc)
 
     def request_signature():
         if has_request_context():
@@ -341,35 +364,42 @@ def create_path_app(work_root, *, subprocess_jobs: bool | None = None):
     def _static_asset_version() -> str:
         if not app.static_folder:
             return '1'
+        static_root = Path(app.static_folder)
         mtimes = []
-        for fn in ('path_workbench.css', 'path_workbench.js'):
+        for pattern in ('*.css', '*.js'):
+            for fp in static_root.glob(pattern):
+                try:
+                    mtimes.append(int(fp.stat().st_mtime))
+                except OSError:
+                    pass
+        for fp in WEB_ASSETS_DIR.glob('*.css'):
             try:
-                mtimes.append(int((Path(app.static_folder) / fn).stat().st_mtime))
+                mtimes.append(int(fp.stat().st_mtime))
             except OSError:
                 pass
         return str(max(mtimes)) if mtimes else '1'
 
     _asset_version = _static_asset_version()
 
+    def load_libraries():
+        cfg = source_config() or {}
+        libs_cfg = cfg.get('libraries') if isinstance(cfg.get('libraries'), dict) else {}
+        out = []
+        try:
+            for f in sorted((work / 'libraries').glob('*/*')):
+                if f.is_dir() and not f.is_symlink() and not f.parent.is_symlink():
+                    vname, lname = f.parent.name, f.name
+                    v_cfg = libs_cfg.get(vname) if isinstance(libs_cfg.get(vname), dict) else {}
+                    l_cfg = v_cfg.get(lname) if isinstance(v_cfg.get(lname), dict) else {}
+                    ip_type = str(l_cfg.get('ip_type') or '').strip()
+                    out.append({'vendor': vname, 'library': lname, 'ip_type': ip_type})
+        except OSError:
+            pass
+        return out
+
     @app.context_processor
     def common():
-        def _load_libs():
-            cfg = source_config() or {}
-            libs_cfg = cfg.get('libraries') if isinstance(cfg.get('libraries'), dict) else {}
-            out = []
-            try:
-                for f in sorted((work / 'libraries').glob('*/*')):
-                    if f.is_dir() and not f.is_symlink() and not f.parent.is_symlink():
-                        vname, lname = f.parent.name, f.name
-                        v_cfg = libs_cfg.get(vname) if isinstance(libs_cfg.get(vname), dict) else {}
-                        l_cfg = v_cfg.get(lname) if isinstance(v_cfg.get(lname), dict) else {}
-                        ip_type = str(l_cfg.get('ip_type') or '').strip()
-                        out.append({'vendor': vname, 'library': lname, 'ip_type': ip_type})
-            except OSError:
-                pass
-            return out
-
-        lib_list = read_cache.get_or_compute('sidebar_all_libraries', _load_libs, sig=sidebar_signature())
+        lib_list = read_cache.get_or_compute('sidebar_all_libraries', load_libraries, sig=sidebar_signature())
         total_libs = len(lib_list)
         vendor_counts = {}
         iptype_counts = {}
@@ -393,9 +423,11 @@ def create_path_app(work_root, *, subprocess_jobs: bool | None = None):
             sidebar_libs = compact_list
         else:
             sidebar_libs = lib_list
+        from ai_lib_qor.application.path_config import effective_diff_command
         return {
             'csrf': session.get('csrf'),
             'work_root': str(work),
+            'diff_command': effective_diff_command(work),
             'notice': session.pop('path_notice', None),
             'all_libraries': sidebar_libs,
             'all_libraries_total': total_libs,
@@ -417,6 +449,7 @@ def create_path_app(work_root, *, subprocess_jobs: bool | None = None):
         'scope': scope,
         'index_state': index_state,
         'source_config': source_config,
+        'load_libraries': load_libraries,
     }
     register_page_routes(app, ctx)
     register_action_routes(app, ctx)

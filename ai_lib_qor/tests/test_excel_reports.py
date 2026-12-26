@@ -145,10 +145,11 @@ class ExcelReportsTests(unittest.TestCase):
         expected_sheets = [
             '00-决策概览', '01-风险与检查', '02-文件版本矩阵', '03-对象与接口差异',
             '04-MacroView对齐', '05-LEF宏明细', '06-Liberty单元明细', '07-正式库与证据溯源',
+            '08-PVT与RC统计', '09-未纳入交付清单',
         ]
         self.assertEqual(wb_f.sheetnames, expected_sheets)
 
-        # 00-决策概览: action callout, Vendor, Verdict, Acceptance separated from latest, 7 hyperlinks & COUNTA formulas
+        # 00-决策概览: action callout, Vendor, Verdict, Acceptance separated from latest, 9 hyperlinks & COUNTA formulas
         ov_v = wb_v['00-决策概览']
         ov_f = wb_f['00-决策概览']
         ov_text = '\n'.join(str(v) for row in ov_v.iter_rows(values_only=True) for v in row if v is not None)
@@ -158,7 +159,9 @@ class ExcelReportsTests(unittest.TestCase):
         self.assertIn('已采纳 rev_0001（非本次检查版本）', ov_text)
         self.assertIn('rev_0003', ov_text)
         links = [c.hyperlink.target or c.hyperlink.location for row in ov_f.iter_rows() for c in row if c.hyperlink]
-        self.assertEqual(len(links), 7)
+        self.assertEqual(len(links), 9)
+        sh9 = list(wb_v['09-未纳入交付清单'].iter_rows(min_row=5, values_only=True))
+        self.assertTrue(any(r[2] == 'SPICE/unselected.spice' for r in sh9))
         formulas_ov = [str(c.value) for row in ov_f.iter_rows() for c in row if isinstance(c.value, str) and c.value.startswith('=')]
         self.assertGreaterEqual(len(formulas_ov), 6)
 
@@ -172,12 +175,10 @@ class ExcelReportsTests(unittest.TestCase):
         self.assertEqual(sh1_v[0][3], 'FAIL')
         self.assertIn('facts/fact_ca_', str(sh1_v[0][8]))
 
-        # 02-文件版本矩阵: dynamic SUBTOTAL row 4, data starts row 6, RAW version count col J
+        # 02-文件版本矩阵: dynamic SUBTOTAL row 4, data starts row 6, strictly scoped to current/baseline (no unrelated library RAW!)
         self.assertIn('SUBTOTAL(103', str(wb_f['02-文件版本矩阵']['C4'].value))
         sh2 = list(wb_v['02-文件版本矩阵'].iter_rows(min_row=6, values_only=True))
-        unselected = next(r for r in sh2 if r[2] == 'SPICE/unselected.spice')
-        self.assertEqual(unselected[0], '未纳入当前有效集')
-        self.assertEqual(unselected[6], '未纳入有效集')
+        self.assertFalse(any(r[2] == 'SPICE/unselected.spice' for r in sh2))
         lef_row = next(r for r in sh2 if r[2] == 'LEF/ip_top.lef')
         self.assertEqual(lef_row[3], '来源变化')
         self.assertEqual(lef_row[7], '内容变化')
@@ -339,7 +340,7 @@ class ExcelReportsTests(unittest.TestCase):
         self.assertEqual(sh1_headers[-1], '规则名称')
 
         sh3_headers = [c for c in next(wb_v['03-对象与接口差异'].iter_rows(min_row=4, max_row=4, values_only=True)) if c is not None]
-        self.assertEqual(sh3_headers[-1], '处理性质')
+        self.assertEqual(sh3_headers[-3:], ['处理性质', '基线 RAW 绝对路径', '目标 RAW 绝对路径'])
         sh3_rows = list(wb_v['03-对象与接口差异'].iter_rows(min_row=5, values_only=True))
         natures = {r[10] for r in sh3_rows if len(r) > 10}
         self.assertIn('缺陷·待修复', natures)
@@ -405,7 +406,7 @@ class ExcelReportsTests(unittest.TestCase):
         wst = wb_t['00-版本演进时间线']
         verdict_row_idx = next(
             r for r in range(5, wst.max_row + 1)
-            if str(wst.cell(r, 1).value or '') == '质检结论'
+            if str(wst.cell(r, 1).value or '') == '质量结论'
         )
         # rev_0001 (col 2) is PARTIAL (amber FEF3C7), rev_0002 (col 3) is FAIL (red FEE2E2)
         self.assertIn('FEF3C7', str(wst.cell(verdict_row_idx, 2).fill.start_color.rgb or ''))

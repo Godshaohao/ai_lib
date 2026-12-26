@@ -224,6 +224,28 @@
                       "type": "string",
                       "minLength": 1
                     },
+                    "area": {
+                      "type": "number"
+                    },
+                    "cell_footprint": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "cell_leakage_power": {
+                      "type": "number"
+                    },
+                    "leakage_power": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    },
+                    "buses": {
+                      "type": "array",
+                      "items": {
+                        "type": "object"
+                      }
+                    },
                     "pins": {
                       "type": "array",
                       "items": {
@@ -236,6 +258,33 @@
                           "direction": {
                             "type": "string",
                             "minLength": 1
+                          },
+                          "function": {
+                            "type": "string"
+                          },
+                          "capacitance": {
+                            "type": "number"
+                          },
+                          "rise_capacitance": {
+                            "type": "number"
+                          },
+                          "fall_capacitance": {
+                            "type": "number"
+                          },
+                          "max_capacitance": {
+                            "type": "number"
+                          },
+                          "timing_arcs": {
+                            "type": "array",
+                            "items": {
+                              "type": "object"
+                            }
+                          },
+                          "internal_power": {
+                            "type": "array",
+                            "items": {
+                              "type": "object"
+                            }
                           }
                         },
                         "required": [
@@ -264,6 +313,9 @@
                 "items": {
                   "type": "object"
                 }
+              },
+              "library_meta": {
+                "type": "object"
               }
             },
             "required": [

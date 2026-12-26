@@ -1,0 +1,70 @@
+{% if evolution_matrix and evolution_matrix.revisions %}
+<section id="inline-evolution-matrix" class="card evo-matrix-card" aria-label="多版本 Macro、Liberty Cell 与 Corner 演进矩阵">
+  <div class="card-head">
+    <div>
+      <h2>
+        <span class="sec-idx">{{ evo_sec_num|default('01') }}</span>
+        多版本 Macro / Liberty Cell / Corner 演进矩阵{% if business_ip %} · <span translate="no">{{ business_ip }}</span>{% endif %}
+      </h2>
+      <p>只读聚合已保存解析事实与 PVT 清单（零重跑、零扫描）；静默呈现未变化项，点击高亮格原地展开逐项变更。</p>
+    </div>
+    {% if timeline_excel_name %}
+    <div class="toolbar-group nowrap">
+      <a class="btn secondary btn-xs" href="{{ url_for('artifact',vendor=vendor,library=library,name=timeline_excel_name) }}">导出含演进矩阵 Excel</a>
+    </div>
+    {% endif %}
+  </div>
+
+  {% if evolution_matrix.has_data %}
+  {% set _dims = evolution_matrix.dimensions %}
+  {% set _def_dim = evolution_matrix.default_dimension %}
+  <div class="evo-toolbar" role="region" aria-label="演进矩阵维度与筛选">
+    <div class="toolbar-group">
+      <div class="seg" id="evo-dim-seg" role="tablist" aria-label="切换演进对象维度">
+        {% for dkey in ('lef_macros', 'liberty_cells', 'pvt_corners') %}
+        {% set d = _dims[dkey] %}
+        <button
+          type="button"
+          role="tab"
+          data-evo-dim="{{ dkey }}"
+          data-default-changed="{{ '1' if d.default_changed_only else '0' }}"
+          class="{{ 'active' if dkey == _def_dim else '' }}"
+          aria-selected="{{ 'true' if dkey == _def_dim else 'false' }}"
+        >
+          {{ d.label }}
+          <span class="seg-cnt num">{{ d.total_count }}</span>
+          {% if d.changed_count > 0 %}
+          <span class="evo-chg-dot num" title="{{ d.changed_count }} 项跨版有变化">Δ{{ d.changed_count }}</span>
+          {% endif %}
+        </button>
+        {% endfor %}
+      </div>
+      <div class="seg" id="evo-change-seg" role="group" aria-label="按是否变化筛选">
+        <button type="button" data-evo-filter="all" class="active" aria-pressed="true">全部</button>
+        <button type="button" data-evo-filter="changed" aria-pressed="false">仅看有变化</button>
+      </div>
+    </div>
+    <div class="toolbar-group">
+      <div class="search-wrap">
+        <svg class="ico ico-sm search-ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        <input type="search" id="evo-search-input" class="search-input ctrl-sm" aria-label="搜索 Macro、Cell 或 Corner" placeholder="搜索 Macro / Cell / Corner…" autocomplete="off" spellcheck="false">
+      </div>
+      <span id="evo-count-label" class="muted text-xs num" aria-live="polite"></span>
+    </div>
+  </div>
+
+  <!-- 变动速览条（1 秒看清当前维度变化分布，点击即筛选） -->
+  <div id="evo-summary-strip" class="evo-summary-strip" hidden role="region" aria-label="当前维度变动速览"></div>
+
+  <div id="evo-matrix-host"></div>
+
+  <script id="evo-matrix-data" type="application/json">{"default_dim":{{ _def_dim|tojson }},"revs":[{% for col in evolution_matrix.revisions %}{"r":{{ col.revision|tojson }},"s":{{ (col.source_version if (col.source_version and col.source_version != '—') else col.header)|tojson }},"a":{{ 'true' if col.is_accepted else 'false' }},"u":{{ (url_for('check_view_page',vendor=vendor,library=library,name=col.check_name) if col.check_name else '')|tojson }}}{{ ',' if not loop.last else '' }}{% endfor %}],"dims":{{ '{' }}{% for dkey in ('lef_macros', 'liberty_cells', 'pvt_corners') %}{% set d = _dims[dkey] %}{{ dkey|tojson }}:{"label":{{ d.label|tojson }},"tot":{{ d.total_count }},"chg":{{ d.changed_count }},"disp":{{ d.displayed_count }},"trunc":{{ d.truncated }},"defChg":{{ 'true' if d.default_changed_only else 'false' }},"hasChk":{{ 'true' if d.has_checked_rev else 'false' }},"rows":[{% for row in d.rows %}[{{ row.title|tojson }},{{ (row.subtitle or '')|tojson }},{{ 1 if row.has_change else 0 }},{{ row.change_badges|tojson }},[{% for c in row.cells %}[{{ c.status|tojson }},{{ c.primary|tojson }},{{ (c.secondary or '')|tojson }},{{ c.badges|tojson }},{{ (c.diff_lines if c.status in ('ADDED','CHANGED','REMOVED') else [])|tojson }}]{{ ',' if not loop.last else '' }}{% endfor %}]]{{ ',' if not loop.last else '' }}{% endfor %}]}{{ ',' if not loop.last else '' }}{% endfor %}{{ '}' }}}</script>
+  <script src="{{ url_for('static', filename='evolution_matrix.js') }}"></script>
+  {% else %}
+  <div class="empty-state">
+    <p class="empty-state-title">尚无可供跨版对比的 Macro / Liberty Cell / Corner 数据</p>
+    <p class="empty-state-desc">请先对至少一个合成有效版本执行检查，随后即可在此横向查看各版 Macro 尺寸、Pin、电压与 Corner 演进。</p>
+  </div>
+  {% endif %}
+</section>
+{% endif %}

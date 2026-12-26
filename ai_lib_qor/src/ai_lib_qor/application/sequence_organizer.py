@@ -197,6 +197,28 @@ def get_organizer_state(work, vendor: str, library: str, *, include_files: bool 
                     meta['evidence'] = None
                 review_items.append(meta)
 
+        timeline_items: list[dict] = []
+        for rec in ordered_records:
+            ver = rec['version']
+            assigned_ips = list(ver_to_ips.get(ver, [])) if ver not in excluded else []
+            t_meta = {
+                'version': ver,
+                'assigned_ips': assigned_ips,
+                'is_file_split': any(
+                    isinstance(selections_map.get(ip_k, {}).get(ver), list) for ip_k in assigned_ips
+                ),
+                'is_evolved': any(
+                    ver in track_statuses[ip_k]['processed_versions']
+                    for ip_k in assigned_ips
+                    if ip_k in track_statuses
+                ),
+            }
+            if ver in conflict_map and not assigned_ips and ver not in excluded:
+                t_meta['review_kind'] = 'CONFLICT'
+            elif not assigned_ips and ver not in excluded:
+                t_meta['review_kind'] = 'UNASSIGNED'
+            timeline_items.append(t_meta)
+
         return {
             'mode': 'multi_track',
             'vendor': vendor,
@@ -204,6 +226,7 @@ def get_organizer_state(work, vendor: str, library: str, *, include_files: bool 
             'ip_type': ip_cfg.get('ip_type'),
             'ip_list': ip_list,
             'tracks': tracks_out,
+            'timeline_items': timeline_items,
             'track_statuses': track_statuses,
             'needs_review': review_items,
             'excluded': excluded_items,
@@ -215,11 +238,20 @@ def get_organizer_state(work, vendor: str, library: str, *, include_files: bool 
     st = _track_runtime_status(root, folder, vendor, library, business_ip=None)
     active_items: list[dict] = []
     excluded_items: list[dict] = []
+    timeline_items_single: list[dict] = []
     for rec in ordered_records:
         ver = rec['version']
         meta = dict(delivery_meta[ver])
         meta['in_revisions'] = st['version_revisions'].get(ver, [])
         meta['is_evolved'] = ver in st['processed_versions']
+        meta['assigned_ips'] = []
+        meta['is_file_split'] = False
+        timeline_items_single.append({
+            'version': ver,
+            'assigned_ips': [],
+            'is_file_split': False,
+            'is_evolved': ver in st['processed_versions'],
+        })
         if ver in excluded:
             excluded_items.append(meta)
         else:
@@ -232,6 +264,7 @@ def get_organizer_state(work, vendor: str, library: str, *, include_files: bool 
         'ip_type': ip_cfg.get('ip_type'),
         'ip_list': [],
         'order': active_items,
+        'timeline_items': timeline_items_single,
         'track_statuses': {'__single__': st},
         'needs_review': [],
         'excluded': excluded_items,
@@ -394,6 +427,12 @@ def _collect_track_artifact_files(folder: Path, library: str, business_ip=None) 
                     if p.is_file() and not p.is_symlink() and not p.name.startswith(('check__', 'overall__')):
                         files.append(p)
 
+    # Derived rebuildable L3 index & manifest (must be archived on Policy-A rebuild so refresh_l3 can regenerate cleanly)
+    for derived_name in ('file_index.json', '.file_index_manifest.json'):
+        p = folder / derived_name
+        if p.is_file() and not p.is_symlink():
+            files.append(p)
+
     # Legacy root state/audit files for single-track
     if ip is None:
         for exact_name in (_auto_state_filename(None), _audit_filename(None)):
@@ -406,7 +445,9 @@ def _collect_track_artifact_files(folder: Path, library: str, business_ip=None) 
         _latest_effective_pointer(ip),
         f'latest_check__{ip}.json' if ip else 'latest_check.json',
         f'latest_check__{ip}.xlsx' if ip else 'latest_check.xlsx',
+        f'latest_check__{ip}.html' if ip else 'latest_check.html',
         f'latest_overall__{ip}.xlsx' if ip else 'latest_overall.xlsx',
+        f'latest_overall__{ip}.html' if ip else 'latest_overall.html',
     )
     for name in ptr_names:
         p = folder / name
@@ -502,6 +543,8 @@ def apply_sequence_plan(
     order: list[str] | None = None,
     excluded: list[str] | None = None,
     rebuild_tracks: list[str] | None = None,
+    ip_list: list[str] | None = None,
+    allow_whole_package_multi_ip: bool = False,
     refresh: bool = True,
     actor: str = 'web',
 ) -> dict:
@@ -512,7 +555,23 @@ def apply_sequence_plan(
         raise ValueError(f'库目录不存在: {vendor}/{library}')
 
     ip_cfg = library_ip_config(root, vendor, library)
-    is_multi = bool(ip_cfg['is_multi_track'])
+    clean_requested_ips: list[str] | None = None
+    if ip_list is not None:
+        if not isinstance(ip_list, list):
+            raise ValueError('ip_list 必须为字符串数组')
+        clean_requested_ips = []
+        seen_req_ip: set[str] = set()
+        for raw_ip in ip_list:
+            s_ip = str(raw_ip or '').strip()
+            if not s_ip:
+                continue
+            if not SAFE.fullmatch(s_ip) or '__' in s_ip:
+                raise ValueError(f'业务 IP 名称无效: {s_ip}')
+            if s_ip not in seen_req_ip:
+                seen_req_ip.add(s_ip)
+                clean_requested_ips.append(s_ip)
+    effective_ip_list = clean_requested_ips if clean_requested_ips is not None else list(ip_cfg['ip_list'])
+    is_multi = bool(effective_ip_list)
     rebuild_req = set(rebuild_tracks or [])
 
     archived_results: list[dict] = []
@@ -531,7 +590,7 @@ def apply_sequence_plan(
         if is_multi:
             if not isinstance(tracks, dict):
                 raise ValueError('多业务 IP 模式需要提供 tracks 映射')
-            ip_list = list(ip_cfg['ip_list'])
+            ip_list_eff = list(effective_ip_list)
             existing_part = load_partition(root, vendor, library)
             old_tracks = (existing_part.get('tracks') or {}) if existing_part else {}
             old_selections = deepcopy((existing_part.get('selections') or {}) if existing_part else {})
@@ -539,7 +598,7 @@ def apply_sequence_plan(
             old_multi = deepcopy((existing_part.get('multi_track_files') or {}) if existing_part else {})
             old_ignored = deepcopy((existing_part.get('ignored_files') or {}) if existing_part else {})
 
-            clean_tracks: dict[str, list[str]] = {ip: [] for ip in ip_list}
+            clean_tracks: dict[str, list[str]] = {ip: [] for ip in ip_list_eff}
             seen_assigned: set[str] = set()
             ver_tracks_seen: dict[str, list[str]] = {}
             for ip, vers in tracks.items():
@@ -576,11 +635,48 @@ def apply_sequence_plan(
                     if len(removed_ips) == 1 and len(added_ips) == 1:
                         old_selections.setdefault(added_ips[0], {})[v] = list(old_selections[removed_ips[0]][v])
 
-            # Allow a version in multiple tracks only when explicit file-level selections exist for every participating track.
+            # Multi-IP whole-package assignment or file-level selections:
             for v, v_ips in ver_tracks_seen.items():
                 if len(v_ips) > 1:
-                    if any(not isinstance(old_selections.get(t_ip, {}).get(v), list) for t_ip in v_ips):
-                        raise ValueError(f'版本 {v} 不能重复出现在多个轨道中')
+                    if allow_whole_package_multi_ip:
+                        for t_ip in v_ips:
+                            cur_sel = old_selections.get(t_ip, {}).get(v)
+                            if not (isinstance(cur_sel, list) or cur_sel == 'ALL'):
+                                old_selections.setdefault(t_ip, {})[v] = 'ALL'
+                    else:
+                        if any(
+                            not (isinstance(old_selections.get(t_ip, {}).get(v), list) or old_selections.get(t_ip, {}).get(v) == 'ALL')
+                            for t_ip in v_ips
+                        ):
+                            raise ValueError(f'版本 {v} 不能重复出现在多个轨道中')
+
+            # Optional unified timeline order in multi-track mode: validate & compute registration_times
+            new_reg_times_multi: dict[str, str] | None = None
+            if isinstance(order, list) and order:
+                clean_order_multi: list[str] = []
+                seen_om: set[str] = set()
+                for raw_v in order:
+                    v = str(raw_v).strip()
+                    if not v or v in excluded_set:
+                        continue
+                    if v not in all_versions:
+                        raise ValueError(f'排序列表包含不存在的版本: {v}')
+                    if v in seen_om:
+                        raise ValueError(f'排序列表包含重复版本: {v}')
+                    seen_om.add(v)
+                    clean_order_multi.append(v)
+                if clean_order_multi:
+                    existing_rt = registration_times(root, vendor, library)
+                    new_reg_times_multi = compute_single_track_registration_times(
+                        deliveries, clean_order_multi, existing_times=existing_rt,
+                    )
+                    # Keep each track's sequence aligned with the unified timeline order
+                    ord_rank = {v: i for i, v in enumerate(clean_order_multi)}
+                    for ip_k in clean_tracks:
+                        clean_tracks[ip_k] = sorted(
+                            clean_tracks[ip_k],
+                            key=lambda v: (ord_rank.get(v, 10**9), v),
+                        )
 
             # Prune selections/shared/multi_track entries for versions removed from tracks
             new_selections: dict[str, dict[str, str | list[str]]] = {}
@@ -613,6 +709,16 @@ def apply_sequence_plan(
                             break
                 if changed_history:
                     touched_evolved_tracks.append(ip)
+
+            # Protect accepted IP tracks from accidental removal via ip_list editing
+            if clean_requested_ips is not None:
+                removed_cfg_ips = [x for x in ip_cfg['ip_list'] if x not in set(clean_requested_ips)]
+                for old_ip in removed_cfg_ips:
+                    old_st = _track_runtime_status(root, folder, vendor, library, business_ip=old_ip)
+                    if old_st['is_accepted']:
+                        raise ValueError(
+                            f'业务 IP {old_ip} 已有人工采纳版本 {old_st["accepted_revision"]}，受保护禁止移除'
+                        )
 
             # Policy A validation BEFORE mutating config/partition!
             for ip in sorted(rebuild_req):
@@ -652,12 +758,16 @@ def apply_sequence_plan(
                         }
 
             with locked(root):
-                # 1. Update excluded_versions in path_sources.json
+                # 1. Update excluded_versions (+ optional ip_list & unified registration_times) in path_sources.json
                 from .path_config import save_path_config
                 from .ip_partition import save_partition_payload
                 cfg = deepcopy(load_path_config(root))
                 lib_item = cfg.setdefault('libraries', {}).setdefault(vendor, {}).setdefault(library, {})
                 lib_item['excluded_versions'] = new_excluded
+                if clean_requested_ips is not None:
+                    lib_item['ip_list'] = list(clean_requested_ips)
+                if new_reg_times_multi is not None:
+                    lib_item['version_registration_times'] = new_reg_times_multi
                 save_path_config(root, cfg, already_locked=True)
 
                 # 2. Write updated libraries/<vendor>/<library>/ip_partition.json
@@ -667,7 +777,7 @@ def apply_sequence_plan(
                     'vendor': vendor,
                     'library': library,
                     'ip_type': ip_cfg.get('ip_type'),
-                    'ip_list': ip_list,
+                    'ip_list': ip_list_eff,
                     'tracks': clean_tracks,
                     'needs_review': {
                         'conflicts': new_conflicts,
@@ -733,12 +843,22 @@ def apply_sequence_plan(
                     '请先在「采纳与维护」回退采纳'
                 )
 
+            if clean_requested_ips is not None and ip_cfg['ip_list']:
+                for old_ip in ip_cfg['ip_list']:
+                    old_st = _track_runtime_status(root, folder, vendor, library, business_ip=old_ip)
+                    if old_st['is_accepted']:
+                        raise ValueError(
+                            f'业务 IP {old_ip} 已有人工采纳版本 {old_st["accepted_revision"]}，受保护禁止退出多轨模式'
+                        )
+
             with locked(root):
                 from .path_config import save_path_config
                 cfg = deepcopy(load_path_config(root))
                 lib_item = cfg.setdefault('libraries', {}).setdefault(vendor, {}).setdefault(library, {})
                 lib_item['excluded_versions'] = new_excluded
                 lib_item['version_registration_times'] = new_reg_times
+                if clean_requested_ips is not None:
+                    lib_item.pop('ip_list', None)
                 save_path_config(root, cfg, already_locked=True)
 
             if want_single_rebuild:
@@ -752,6 +872,9 @@ def apply_sequence_plan(
         from .path_refresh import refresh_l2, refresh_l3
         l2_res = refresh_l2(root, vendor=vendor, library=library, actor=actor)
         l3_res = refresh_l3(root, vendor=vendor, library=library, actor=actor)
+    else:
+        from ._projection_events import notify_library_changed
+        notify_library_changed(root, vendor, library)
 
     return {
         'status': 'OK',

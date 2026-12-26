@@ -2,14 +2,26 @@
 <section class="card org-organizer-card" aria-label="交付顺序与分组面板">
   <div class="card-head">
     <div>
-      <h2>{% if organizer_state.mode == 'multi_track' %}业务 IP 归属与交付顺序管理{% else %}供应商交付顺序管理{% endif %}</h2>
-      <p>
-        {% if organizer_state.mode == 'multi_track' %}
-          支持拖拽手柄 ⋮⋮、下拉切换业务 IP、批量勾选或右键交付行调整归属与演进顺序；修改先暂存草稿，确认后保存并更新有效版本与文件索引。
-        {% else %}
-          目录日期优先：支持同日交付排序、无日期交付拖拽/↑↓ 定位及排除交付包；修改先暂存草稿后统一更新有效版本与文件索引。
-        {% endif %}
-      </p>
+      <h2>交付顺序与多业务 IP 归属管理</h2>
+      <p>目录日期优先拖拽/↑↓ 排序，每行可整包多选业务 IP（自动保留已拆分文件明细），草稿确认后统一更新有效版与索引。</p>
+    </div>
+  </div>
+
+  <!-- 业务 IP 列表维护与视图切换条（单轨/多轨均可用） -->
+  <div class="org-ip-manager" id="org-ip-manager" role="region" aria-label="业务 IP 列表维护">
+    <div class="org-ip-manager-left">
+      <span class="org-ip-manager-label">业务 IP</span>
+      <div class="org-ip-chip-list" id="org-ip-chip-list"></div>
+      <div class="org-ip-add-wrap">
+        <input type="text" id="org-new-ip-input" class="ctrl-sm mono" aria-label="新增业务 IP 名称" placeholder="新增业务 IP（如 PCIE_PHY）" autocomplete="off" spellcheck="false">
+        <button type="button" id="org-add-ip-btn" class="secondary btn-xs">+ 添加 IP</button>
+      </div>
+    </div>
+    <div class="org-ip-manager-right" id="org-view-mode-wrap" hidden>
+      <div class="seg" id="org-view-mode-seg" role="group" aria-label="组织视图切换">
+        <button type="button" data-org-view="timeline" class="active" aria-pressed="true">总时间轴（每行多选 IP）</button>
+        <button type="button" data-org-view="tracks" aria-pressed="false">按 IP 轨道分组</button>
+      </div>
     </div>
   </div>
 

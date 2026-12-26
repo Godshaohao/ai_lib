@@ -87,7 +87,7 @@ class HtmlCheckReportsTests(unittest.TestCase):
             self.assertIn('跨版本检查结果矩阵', ov_view_html)
             self.assertIn('rev_0001', ov_view_html)
             self.assertIn('rev_0002', ov_view_html)
-            self.assertIn('LEF_LIBERTY_PIN_MATCH: 通过', ov_view_html)
+            self.assertIn('title="LEF_LIBERTY_PIN_MATCH">LEF / Liberty 信号 Pin 一致性: 通过', ov_view_html)
             self.assertIn('已签核', ov_view_html)
 
             # 4) Multi-version Overall offline HTML export is self-contained
@@ -120,7 +120,7 @@ class HtmlCheckReportsTests(unittest.TestCase):
             self.assertIn('查最新版 rev_0002', lib_html)
             self.assertIn('id="inline-overall-dashboard"', lib_html)
             self.assertIn('id="timeline-matrix-table"', lib_html)
-            self.assertIn('本库有效版本演进时间线', lib_html)
+            self.assertIn('本库合成有效版本演进时间线', lib_html)
 
     def test_multi_track_library_exposes_all_ips_overview_matrix_and_batch_check(self):
         from ai_lib_qor.application.minimal_checks import run_library
@@ -156,7 +156,7 @@ class HtmlCheckReportsTests(unittest.TestCase):
             html = app.test_client().get('/path/library?vendor=V1&library=MULTI&ip=IP_A').get_data(as_text=True)
             self.assertIn('id="inline-overall-dashboard"', html)
             self.assertIn('id="inline-all-ips-dashboard"', html)
-            self.assertIn('本库全部业务 IP 有效版本检查总览', html)
+            self.assertIn('本库全部业务 IP 合成有效版本检查总览', html)
             self.assertIn('批量检查待检 IP', html)
             self.assertIn('IP_A', html)
             self.assertIn('IP_B', html)

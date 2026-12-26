@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}文件解析明细 · {{ library }}{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <div class="muted" style="font-size:12px;margin-bottom:3px"><a href="/path/library?vendor={{ vendor }}&library={{ library }}">{{ vendor }} / {{ library }}</a> / 文件对象明细</div>
+    <h1 class="page-title">{{ fact.view }} 对象明细（{{ fact.object_count }} 个）</h1>
+    <div class="page-sub">引用：<code>{{ fact.fact_ref }}</code>{% if fact.raw_sha256 %} · SHA-256：<code>{{ fact.raw_sha256[:16] }}</code>{% endif %}</div>
+  </div>
+  <div class="actions">
+    <a class="btn btn-sm" href="/path/library?vendor={{ vendor }}&library={{ library }}">返回库决策页</a>
+  </div>
+</div>
+
+<div class="card" data-qor-panel>
+  <div class="card-head">
+    <h2>已解析对象清单（{{ fact.objects|length }} 个）</h2>
+    <span class="qt-count" data-qt-count></span>
+  </div>
+  <div class="card-body">
+    {% if fact.objects %}
+    <div class="filter-bar">
+      <div class="filter-group">
+        <input class="input" style="min-width:260px" data-qt-search placeholder="搜索 Macro / Cell / Module 名称或尺寸…">
+        <button type="button" class="btn btn-xs" data-qt-reset hidden>重置</button>
+      </div>
+    </div>
+    <div class="table-frame">
+      <table>
+        <thead><tr><th data-sort="text">对象名（Macro / Cell / Module）</th><th data-sort="num">信号引脚数</th><th data-sort="num">电源地引脚数</th><th data-sort="text">尺寸 / 类别</th></tr></thead>
+        <tbody>
+          {% for o in fact.objects %}
+          <tr>
+            <td class="mono"><strong>{{ o.name }}</strong></td>
+            <td class="mono">{{ o.pins_count }}</td>
+            <td class="mono">{{ o.pg_pins_count }}</td>
+            <td class="mono muted">{{ o.size or o.class or '—' }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="empty">该文件无结构化对象记录。</div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

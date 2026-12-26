@@ -128,6 +128,7 @@ def resolve_ip_corner_groups(
     vendor: str | None,
     library: str | None,
     business_ip: str | None,
+    ip_type: str | None = None,
 ) -> tuple[list[str], list[str]]:
     """Return `(matched_group_names, matched_rule_notes)` for the given Business IP (or single-track library).
 
@@ -135,6 +136,8 @@ def resolve_ip_corner_groups(
       1. Exact Business IP / library name match (no wildcard)
       2. Wildcard Business IP / library pattern match (e.g. `sram22_256x16*`)
       3. `*` catch-all fallback (only if explicitly written in `ip_groups`)
+    Then evaluates `ip_rules` (supporting `match_vendor`, `match_library`, `match_ip`, `match_ip_type`),
+    and finally falls back to `default_groups` when no explicit rule matched.
     """
     groups_out: list[str] = []
     notes: list[str] = []
@@ -176,7 +179,7 @@ def resolve_ip_corner_groups(
     for rule in table.get('ip_rules') or []:
         has_constraint = any(
             rule.get(k) is not None and str(rule.get(k)).strip()
-            for k in ('match_vendor', 'match_library', 'match_ip')
+            for k in ('match_vendor', 'match_library', 'match_ip', 'match_ip_type')
         )
         if not has_constraint:
             continue
@@ -186,6 +189,9 @@ def resolve_ip_corner_groups(
             continue
         if rule.get('match_ip') is not None and str(rule.get('match_ip')).strip():
             if not _pattern_match(target_ip, rule.get('match_ip')):
+                continue
+        if rule.get('match_ip_type') is not None and str(rule.get('match_ip_type')).strip():
+            if not _pattern_match(ip_type, rule.get('match_ip_type')):
                 continue
         for g in rule.get('groups') or []:
             if g not in groups_out:
@@ -229,15 +235,33 @@ def run_liberty_corner_coverage(ctx: dict) -> dict:
     if not lib_paths and not explicit:
         return {'checks': []}
 
+    delta_info = ctx.get('delta_info') if isinstance(ctx.get('delta_info'), dict) else {}
+    changed_views = set(delta_info.get('changed_views') or ())
+    if delta_info.get('is_incremental') and not explicit and 'LIBERTY' not in changed_views:
+        return {
+            'checks': [{
+                'check_id': 'LIBERTY_CORNER_COVERAGE',
+                'scope_file_keys': lib_paths[:20],
+                'result': 'PASS',
+                'severity': 'INFO',
+                'coverage': 'MANIFEST',
+                'facts_refs': [],
+                'detail': f'本批为增量交付（变动视图：{", ".join(sorted(changed_views)) or "无"}），未涉及 .lib 视图（沿用上版），无需重复 Corner 验收',
+                'findings': [],
+            }],
+        }
+
     vendor = ctx.get('vendor')
     library = ctx.get('library')
     business_ip = ctx.get('business_ip')
+    ip_type = ctx.get('ip_type')
 
     matched_groups, _ = resolve_ip_corner_groups(
         table,
         vendor=vendor,
         library=library,
         business_ip=business_ip,
+        ip_type=ip_type,
     )
     if not matched_groups:
         fail_unmapped = bool(params.get('fail_on_unmapped_ip', False))
@@ -250,7 +274,10 @@ def run_liberty_corner_coverage(ctx: dict) -> dict:
                 'severity': 'ERROR' if fail_unmapped else 'WARNING',
                 'coverage': 'UNKNOWN',
                 'facts_refs': [],
-                'detail': f'业务 IP {scope_tag} 未在验收表 {source_label} 的 ip_groups 中配置对应分组，未执行 Corner 验收',
+                'detail': (
+                    f'业务 IP {scope_tag} 未在全局验收表 {source_label} 的 ip_groups / ip_rules 中命中对应分组'
+                    f'（且未设置 default_groups 全局兜底），未执行 Corner 验收；请在「工作区设置 → Corner 验收表」补充映射或配置默认兜底分组'
+                ),
             }],
         }
 
@@ -349,6 +376,7 @@ def preview_corner_acceptance(
     business_ip: str | None,
     lib_paths: list[str],
     *,
+    ip_type: str | None = None,
     params: dict | None = None,
 ) -> dict:
     """Read-only preview of LIBERTY_CORNER_COVERAGE against already-saved effective .lib member paths."""
@@ -389,6 +417,7 @@ def preview_corner_acceptance(
         vendor=vendor,
         library=library,
         business_ip=business_ip,
+        ip_type=ip_type,
     )
     if not matched_groups:
         return {
@@ -447,3 +476,65 @@ def preview_corner_acceptance(
         'lib_count': len(lib_list),
         'status': status,
     }
+
+
+def _preflight_corner_coverage(work, vendor, library, business_ip, members, *, ip_type=None, params=None) -> dict:
+    lib_member_paths = [m['relative_path'] for m in (members or ()) if m.get('view') == 'LIBERTY']
+    return preview_corner_acceptance(
+        work,
+        vendor,
+        library,
+        business_ip,
+        lib_member_paths,
+        ip_type=ip_type,
+        params=params,
+    )
+
+
+PLUGIN_SPEC = {
+    'name': 'LIBERTY_CORNER_COVERAGE',
+    'handler': run_liberty_corner_coverage,
+    'version': '1.0',
+    'title': 'Liberty Corner 完备性验收',
+    'description': 'Liberty Corner 完备性验收（按 IP → Group → Corner 关键词表核验）',
+    'required_views': ('LIBERTY',),
+    'requires_baseline': False,
+    'needs_facts': False,
+    'category': 'MANIFEST',
+    'param_schema': [
+        {
+            'key': 'table_file',
+            'label': '验收表路径（相对工作目录）',
+            'type': 'string',
+            'default': 'corner_acceptance.json',
+            'placeholder': 'corner_acceptance.json',
+            'help': '默认读取工作目录下的 corner_acceptance.json，可直接在「全局检查策略」中可视化维护。',
+        },
+        {
+            'key': 'fail_on_unmapped_ip',
+            'label': '未在验收表中映射的 IP 判失败',
+            'type': 'bool',
+            'default': False,
+            'help': '默认未映射 IP 判无法判定；开启后直接判失败。',
+        },
+    ],
+    'timeline_featured': True,
+    'timeline_priority': 10,
+    'timeline_key': 'corner_status',
+    'excel_diff_mode': 'findings',
+    'preflight_hook': _preflight_corner_coverage,
+    'preflight_slot': 'corner_preview',
+    'ui_hints': {
+        'inconclusive_action': {
+            'label': '前往全局 Corner 验收表配置（支持按 IP / IP 类型映射或设置 default_groups 全库兜底）→',
+            'url': '/?view=config&cfg_tab=policy#corner-editor',
+        },
+    },
+    'diff_types': {
+        'MISSING_CORNER': {'label_zh': '缺失 Corner', 'tone': 'fail', 'is_blocker': True, 'nature': 'defect'},
+    },
+    'execution_mode': 'deterministic',
+    'side_artifact_slots': (),
+    'applicability': {},
+    'output_kind': 'gate',
+}
