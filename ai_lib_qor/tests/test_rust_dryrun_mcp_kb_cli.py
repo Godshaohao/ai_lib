@@ -329,6 +329,60 @@ class TestRustDryRunMcpKbCli(unittest.TestCase):
             j = json.loads(r.stdout)
             self.assertTrue(j.get("ok"), f"{sub} not ok: {j}")
 
+    def test_06_csrf_endpoints_and_isolated_dry_run_report_page(self) -> None:
+        # 1) Verify standalone Dry-Run report page is strictly separated from /path/check/view
+        st_rep, html_rep = self._get("/path/dry-run/report?vendor=IHP&library=sg13g2_stdcell")
+        self.assertEqual(st_rep, 200)
+        self.assertIn("DRY-RUN 独立试检报告", html_rep)
+        self.assertIn("与正式库 CheckResult / 签核完全隔离", html_rep)
+
+        # 2) Verify /api/v1/libraries/.../dry-run/files points view_url to /path/dry-run/report (NOT /path/check/view)
+        st_f, body_f = self._get("/api/v1/libraries/IHP/sg13g2_stdcell/dry-run/files?page=1&page_size=20")
+        self.assertEqual(st_f, 200)
+        df = json.loads(body_f)
+        if df.get("existing_report"):
+            self.assertTrue(df["existing_report"]["view_url"].startswith("/path/dry-run/report"))
+
+        # 3) Verify /path/library official page renders compact isolated Dry-Run link + top toast host + compact fab icon
+        st_lib, html_lib = self._get("/path/library?vendor=IHP&library=sg13g2_stdcell")
+        self.assertEqual(st_lib, 200)
+        self.assertIn("qor-toast-host", html_lib)
+        self.assertIn("pd-agent-fab-mini-btn", html_lib)
+        self.assertIn("DRY-RUN 独立隔离", html_lib)
+
+        # 4) Verify page POST APIs succeed with X-CSRF-Token AND JSON-body csrf fallback, and reject missing token
+        import urllib.error
+
+        # Missing CSRF -> 403 CSRF_FORBIDDEN
+        bad_req = urllib.request.Request(
+            f"{self.base}/api/v1/pvt-rc/test",
+            data=json.dumps({"filenames": "a_ss_1p08v_125c.lib", "rules": []}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(bad_req, timeout=10)
+        self.assertEqual(ctx.exception.code, 403)
+
+        # JSON body `csrf` fallback -> 200
+        json_csrf_req = urllib.request.Request(
+            f"{self.base}/api/v1/pvt-rc/test",
+            data=json.dumps({"filenames": "a_ss_1p08v_125c.lib", "rules": [], "csrf": self.csrf}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(json_csrf_req, timeout=10) as resp:
+            self.assertEqual(resp.status, 200)
+
+        # Other critical page APIs with X-CSRF-Token -> 200
+        for ep, payload in [
+            ("/api/v1/portal/sync", {"ensure_reports": False, "force": False}),
+            ("/api/v1/agent/offline-pack", {"vendor": "IHP", "library": "sg13g2_stdcell"}),
+            ("/api/v1/catalog/rebuild", {}),
+        ]:
+            st_ep, _ = self._post_json(ep, payload)
+            self.assertEqual(st_ep, 200, f"POST {ep} failed")
+
 
 if __name__ == "__main__":
     unittest.main()

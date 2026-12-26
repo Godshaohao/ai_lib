@@ -156,6 +156,7 @@ pub async fn security_middleware(
         let header_token = req
             .headers()
             .get("x-csrf-token")
+            .or_else(|| req.headers().get("x-csrf"))
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
         if security.verify_csrf(header_token) {
@@ -170,21 +171,32 @@ pub async fn security_middleware(
         let ct_low = ct_raw.to_ascii_lowercase();
         let is_urlencoded = ct_low.starts_with("application/x-www-form-urlencoded");
         let is_multipart = ct_low.starts_with("multipart/form-data");
-        if is_urlencoded || is_multipart {
+        let is_json = ct_low.starts_with("application/json");
+        if is_urlencoded || is_multipart || is_json {
             let (parts, body) = req.into_parts();
             if let Ok(bytes) = axum::body::to_bytes(body, 2 * 1024 * 1024).await {
                 let form_csrf: String = if is_multipart {
                     parse_multipart_form_fields(&ct_raw, &bytes)
                         .into_iter()
-                        .find(|(k, _)| k == "csrf")
+                        .find(|(k, _)| k == "csrf" || k == "csrf_token")
                         .map(|(_, v)| v.trim().to_string())
+                        .unwrap_or_default()
+                } else if is_json {
+                    serde_json::from_slice::<serde_json::Value>(&bytes)
+                        .ok()
+                        .and_then(|v| {
+                            v.get("csrf")
+                                .or_else(|| v.get("csrf_token"))
+                                .and_then(serde_json::Value::as_str)
+                                .map(|s| s.trim().to_string())
+                        })
                         .unwrap_or_default()
                 } else {
                     let form_str = String::from_utf8_lossy(&bytes);
                     form_str
                         .split('&')
                         .filter_map(|pair| pair.split_once('='))
-                        .find(|(k, _)| *k == "csrf")
+                        .find(|(k, _)| *k == "csrf" || *k == "csrf_token")
                         .map(|(_, v)| v.trim().to_string())
                         .unwrap_or_default()
                 };

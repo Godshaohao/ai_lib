@@ -471,6 +471,7 @@ pub fn build_router(cfg: &WorkbenchConfig) -> Result<(Router, Arc<AppState>)> {
             post(routes_api::post_proposal_preview),
         )
         .route("/path/dry-run", get(routes_compat::dry_run_workbench_page))
+        .route("/path/dry-run/report", get(routes_compat::dry_run_report_page))
         .route("/path/knowledge", get(routes_api::knowledge_base_page))
         .route(
             "/api/v1/libraries/{vendor}/{library}/dry-run/infer",

@@ -207,24 +207,35 @@ ai-lib-qor-rs mcp --work &lt;WORK&gt;</pre>
     if (tab === 'skills') kbLoadMcpConfig();
   };
 
+  function liveCsrf() {
+    return document.querySelector('meta[name="csrf-token"]')?.content || CSRF;
+  }
   window.kbRebuildStructured = async function(btn) {
     const orig = btn.textContent; btn.disabled = true; btn.textContent = '重建 projection.sqlite 中…';
     try {
-      const r = await fetch('/api/v1/catalog/rebuild', { method: 'POST', headers: { 'X-CSRF-Token': CSRF }, credentials: 'same-origin' });
-      if (!r.ok) throw new Error('HTTP ' + r.status);
-      location.reload();
-    } catch (e) { alert('重建失败：' + e.message); btn.disabled = false; btn.textContent = orig; }
+      const r = await fetch('/api/v1/catalog/rebuild', { method: 'POST', headers: { 'X-CSRF-Token': liveCsrf() }, credentials: 'same-origin' });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+      if (window.qorNotify) window.qorNotify('结构化库 projection.sqlite 已重建完成！', 'ok');
+      setTimeout(() => location.reload(), 600);
+    } catch (e) {
+      if (window.qorNotify) window.qorNotify('重建失败：' + e.message, 'err');
+      btn.disabled = false; btn.textContent = orig;
+    }
   };
 
   window.kbRebuildDocs = async function(btn) {
     const orig = btn.textContent; btn.disabled = true; btn.textContent = '扫描重建 ip_rag.db 中…';
     try {
-      const r = await fetch('/api/v1/knowledge/index', { method: 'POST', headers: { 'X-CSRF-Token': CSRF }, credentials: 'same-origin' });
-      const d = await r.json();
+      const r = await fetch('/api/v1/knowledge/index', { method: 'POST', headers: { 'X-CSRF-Token': liveCsrf() }, credentials: 'same-origin' });
+      const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
-      alert(`文档知识库已更新：索引 ${d.documents_indexed} 份文档，共 ${d.chunks_indexed} 个检索片段。`);
-      location.reload();
-    } catch (e) { alert('索引失败：' + e.message); btn.disabled = false; btn.textContent = orig; }
+      if (window.qorNotify) window.qorNotify(`文档知识库已更新：索引 ${d.documents_indexed} 份文档，共 ${d.chunks_indexed} 个检索片段。`, 'ok');
+      setTimeout(() => location.reload(), 800);
+    } catch (e) {
+      if (window.qorNotify) window.qorNotify('索引失败：' + e.message, 'err');
+      btn.disabled = false; btn.textContent = orig;
+    }
   };
 
   window.kbAskPreset = function(q) {
@@ -348,15 +359,15 @@ ai-lib-qor-rs mcp --work &lt;WORK&gt;</pre>
     try {
       const r = await fetch('/api/v1/knowledge/ingest', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF },
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': liveCsrf() },
         credentials: 'same-origin',
         body: JSON.stringify(body)
       });
-      const d = await r.json();
+      const d = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
-      alert(`已导入 ${d.file} 并完成 ip_rag.db 重建（共 ${d.index?.documents_indexed ?? 0} 份文档）！`);
-      location.reload();
-    } catch (e) { alert('导入失败：' + e.message); }
+      if (window.qorNotify) window.qorNotify(`已导入 ${d.file} 并完成 ip_rag.db 重建（共 ${d.index?.documents_indexed ?? 0} 份文档）！`, 'ok');
+      setTimeout(() => location.reload(), 800);
+    } catch (e) { if (window.qorNotify) window.qorNotify('导入失败：' + e.message, 'err'); }
   };
 
   window.kbLoadMcpConfig = async function() {

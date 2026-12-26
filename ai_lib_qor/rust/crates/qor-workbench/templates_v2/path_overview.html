@@ -129,6 +129,7 @@
           }).catch(function(err){
             b.textContent = '同步失败';
             b.title = String(err && err.message || err);
+            if (window.qorNotify) window.qorNotify('静态门户同步失败：' + (err && err.message || err), 'err');
             setTimeout(function(){ b.textContent = orig; b.disabled = false; }, 3500);
           });
         };
@@ -288,6 +289,7 @@
           }).catch(function(err){
             b.textContent = '同步失败';
             b.title = String(err && err.message || err);
+            if (window.qorNotify) window.qorNotify('静态门户同步失败：' + (err && err.message || err), 'err');
             setTimeout(function(){ b.textContent = orig; b.disabled = false; }, 3500);
           });
         };
@@ -347,6 +349,7 @@
           }).catch(function(err){
             b.textContent = '同步失败';
             b.title = String(err && err.message || err);
+            if (window.qorNotify) window.qorNotify('静态门户同步失败：' + (err && err.message || err), 'err');
             setTimeout(function(){ b.textContent = orig; b.disabled = false; }, 3500);
           });
         };

@@ -1961,7 +1961,7 @@ pub async fn api_dry_run_files_get(
                     "business_ip": rep.get("business_ip").cloned().unwrap_or(Value::Null),
                     "selected_count": rep.get("selected_files").and_then(Value::as_array).map(Vec::len).unwrap_or(0),
                     "summary": rep.get("summary").cloned().unwrap_or(Value::Null),
-                    "view_url": format!("/path/check/view?vendor={vendor}&library={library}&name={}", qor_application::DRY_RUN_REPORT_JSON),
+                    "view_url": format!("/path/dry-run/report?vendor={vendor}&library={library}"),
                     "download_html_url": format!("/api/v1/libraries/{vendor}/{library}/dry-run/report.html?download=1"),
                     "download_json_url": format!("/api/v1/libraries/{vendor}/{library}/dry-run/report?download=1"),
                 })
@@ -2122,10 +2122,7 @@ pub async fn api_dry_run_check_post(
                     let _ = fs::write(&html_path, html);
                 }
             }
-            let view_url = format!(
-                "/path/check/view?vendor={vendor}&library={library}&name={}",
-                qor_application::DRY_RUN_REPORT_JSON
-            );
+            let view_url = format!("/path/dry-run/report?vendor={vendor}&library={library}");
             let dl_html = format!("/api/v1/libraries/{vendor}/{library}/dry-run/report.html?download=1");
             let dl_json = format!("/api/v1/libraries/{vendor}/{library}/dry-run/report?download=1");
             if let Some(obj) = res.as_object_mut() {
@@ -2222,4 +2219,68 @@ pub async fn api_dry_run_report_html_get(
         }
     }
     Ok(resp)
+}
+
+/// Dedicated standalone Dry-Run Report viewer (`/path/dry-run/report?vendor=...&library=...`),
+/// completely separated from official `/path/check/view` reports.
+pub async fn dry_run_report_page(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<BTreeMap<String, String>>,
+) -> Result<Html<String>> {
+    let vendor = params.get("vendor").cloned().unwrap_or_default();
+    let library = params.get("library").cloned().unwrap_or_default();
+    if vendor.trim().is_empty() || library.trim().is_empty() {
+        return Err(WorkbenchError::BadRequest(
+            "缺少 vendor 或 library 参数".to_string(),
+        ));
+    }
+    let work = state.work_root.clone();
+    let v_c = vendor.clone();
+    let l_c = library.clone();
+    let raw_html = tokio::task::spawn_blocking(move || -> Result<String> {
+        let folder = library_folder(&work, &v_c, &l_c)?;
+        let html_p = folder.join("log").join(qor_application::DRY_RUN_REPORT_HTML);
+        if html_p.is_file() && !is_symlink(&html_p) {
+            return Ok(fs::read_to_string(&html_p)?);
+        }
+        let json_p = folder.join("log").join(qor_application::DRY_RUN_REPORT_JSON);
+        if !json_p.is_file() || is_symlink(&json_p) {
+            return Err(WorkbenchError::NotFound(
+                "尚未生成 Dry-Run 固定报告，请先在独立 Dry-Run 工作台执行一次试检".to_string(),
+            ));
+        }
+        let rep = read_json_readonly(&json_p, None)?;
+        let vm = qor_reporting::build_report_viewmodel(&rep, None);
+        let rendered = qor_reporting::render_offline_html(&vm)?;
+        let _ = fs::write(&html_p, &rendered);
+        Ok(rendered)
+    })
+    .await
+    .map_err(|e| WorkbenchError::Internal(e.to_string()))??;
+
+    let banner = format!(
+        r#"<div style="position:sticky;top:0;z-index:999;background:#0f172a;color:#f8fafc;padding:10px 18px;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;border-bottom:2px solid #f59e0b;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-size:13px">
+  <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+    <span style="background:#f59e0b;color:#0f172a;font-weight:800;padding:2px 8px;border-radius:999px;font-size:11px">DRY-RUN 独立试检报告</span>
+    <strong>{vendor} / {library}</strong>
+    <span style="color:#94a3b8;font-size:12px">固定覆盖路径 · 与正式库 CheckResult / 签核完全隔离</span>
+  </div>
+  <div style="display:flex;align-items:center;gap:8px">
+    <a href="/path/dry-run?vendor={vendor}&library={library}" style="color:#5eead4;text-decoration:none;border:1px solid rgba(94,234,212,.4);padding:4px 10px;border-radius:6px;font-weight:600">← 返回 Dry-Run 工作台</a>
+    <a href="/api/v1/libraries/{vendor}/{library}/dry-run/report.html?download=1" style="color:#fff;background:#0f766e;text-decoration:none;padding:4px 10px;border-radius:6px;font-weight:600">下载离线 HTML</a>
+    <a href="/api/v1/libraries/{vendor}/{library}/dry-run/report?download=1" style="color:#e2e8f0;text-decoration:none;border:1px solid rgba(255,255,255,.25);padding:4px 10px;border-radius:6px">下载 JSON</a>
+  </div>
+</div>"#
+    );
+    let injected = if let Some(pos) = raw_html.find("<body") {
+        if let Some(gt) = raw_html[pos..].find('>') {
+            let split = pos + gt + 1;
+            format!("{}{banner}{}", &raw_html[..split], &raw_html[split..])
+        } else {
+            format!("{banner}{raw_html}")
+        }
+    } else {
+        format!("{banner}{raw_html}")
+    };
+    Ok(Html(injected))
 }
