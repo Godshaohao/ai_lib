@@ -818,6 +818,320 @@ pub fn auto_evolve_effective(
     }))
 }
 
+/// Pure read-only preview of what a candidate `CompositionPlan` will produce vs the current latest effective revision.
+/// Never writes any files or mutates history.
+pub fn preview_composition_plan(
+    work: &Path,
+    vendor: &str,
+    library: &str,
+    business_ip: Option<&str>,
+    plan: &crate::effective_composition::CompositionPlan,
+) -> Result<Value> {
+    let ip = norm_business_ip(business_ip)?;
+    let folder = library_folder(work, vendor, library)?;
+    let deliveries_map = load_deliveries(&folder, vendor, library)?;
+    if deliveries_map.is_empty() {
+        return Err(AppError::Invalid("没有来源交付".into()));
+    }
+    let times = read_registration_times(work, vendor, library)?;
+    let mut ordered = order_deliveries(
+        &deliveries_map.values().cloned().collect::<Vec<_>>(),
+        &times,
+    )?;
+
+    let organizer_path = folder.join("config/delivery_organizer.json");
+    let organizer = if organizer_path.is_file() && !is_symlink(&organizer_path) {
+        read_json_readonly(&organizer_path, None).ok()
+    } else {
+        None
+    };
+    let custom_order: Vec<String> = organizer
+        .as_ref()
+        .and_then(|o| o.get("custom_order"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(ToString::to_string)
+        .collect();
+    let excluded_versions: BTreeSet<String> = organizer
+        .as_ref()
+        .and_then(|o| o.get("excluded_versions"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(ToString::to_string)
+        .collect();
+    if !custom_order.is_empty() {
+        let mut by_version: HashMap<String, Value> = ordered
+            .drain(..)
+            .map(|d| (d["version"].as_str().unwrap().to_string(), d))
+            .collect();
+        for version in &custom_order {
+            if let Some(d) = by_version.remove(version) {
+                ordered.push(d);
+            }
+        }
+        let remaining = order_deliveries(&by_version.into_values().collect::<Vec<_>>(), &times)?;
+        ordered.extend(remaining);
+    }
+
+    let mut track_file_filter: HashMap<String, BTreeSet<(String, String)>> = HashMap::new();
+    if let Some(ip_str) = ip.as_deref() {
+        let part_path = folder.join("ip_partition.json");
+        if part_path.is_file() && !is_symlink(&part_path) {
+            if let Ok(part_doc) = read_json_readonly(&part_path, None) {
+                if let Some(track) = part_doc
+                    .get("tracks")
+                    .and_then(Value::as_object)
+                    .and_then(|t| t.get(ip_str))
+                {
+                    let track_vers: BTreeSet<String> = track
+                        .get("versions")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .map(ToString::to_string)
+                        .collect();
+                    if !track_vers.is_empty() {
+                        ordered.retain(|d| {
+                            d.get("version")
+                                .and_then(Value::as_str)
+                                .is_some_and(|v| track_vers.contains(v))
+                        });
+                    }
+                    if let Some(fa_obj) = track.get("file_assignments").and_then(Value::as_object) {
+                        for (ver, arr) in fa_obj {
+                            if let Some(list) = arr.as_array() {
+                                let mut set = BTreeSet::new();
+                                for item in list {
+                                    if let Some(s) = item.as_str()
+                                        && let Some((vw, p)) = s.split_once(':')
+                                    {
+                                        set.insert((vw.to_string(), p.to_string()));
+                                    }
+                                }
+                                if !set.is_empty() {
+                                    track_file_filter.insert(ver.clone(), set);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let raw_scope = effective_scope_policy(work, vendor, library)?;
+    let scope = if raw_scope == "formal_manifest" {
+        "all_files".to_string()
+    } else {
+        raw_scope
+    };
+    let exclude_pats = effective_exclude_patterns(work, vendor, library)?;
+    let norm_policy = effective_path_normalization(work, vendor, library)?;
+
+    let history = load_effective_history(&folder, library, ip.as_deref())?;
+    let current_rev = history
+        .last()
+        .and_then(|(_, _, d)| d.get("revision").and_then(Value::as_str))
+        .map(ToString::to_string);
+    let current_flat = history
+        .last()
+        .map(|(_, _, d)| flatten_effective_views(d))
+        .unwrap_or_default();
+
+    let mut id_cache: HashMap<String, BTreeMap<(String, String), String>> = HashMap::new();
+    let get_ident = |ver: &str,
+                     cache: &mut HashMap<String, BTreeMap<(String, String), String>>|
+     -> BTreeMap<(String, String), String> {
+        if let Some(hit) = cache.get(ver) {
+            return hit.clone();
+        }
+        let map = deliveries_map
+            .get(ver)
+            .and_then(|d| d.get("views"))
+            .map(|v| {
+                let views = delivery_views_from_value(v);
+                analyze_delivery_identities(&views, &norm_policy).by_rel
+            })
+            .unwrap_or_default();
+        cache.insert(ver.to_string(), map.clone());
+        map
+    };
+
+    let mut proposed_flat: BTreeMap<(String, String), String> = BTreeMap::new();
+    let mut applied_chain: Vec<String> = Vec::new();
+    let mut base_full: Option<String> = None;
+    let mut chain_steps: Vec<Value> = Vec::new();
+
+    for delivery in &ordered {
+        let ver = delivery["version"].as_str().unwrap().to_string();
+        let views = delivery_views_from_value(&delivery["views"]);
+        let raw_count: usize = views.values().map(Vec::len).sum();
+        let rule = plan.rules.get(&ver);
+        let is_excl = excluded_versions.contains(&ver) || rule.is_some_and(|r| r.excluded);
+        let kind = rule
+            .map(|r| r.kind)
+            .unwrap_or(if proposed_flat.is_empty() && applied_chain.is_empty() {
+                PackageKind::Full
+            } else {
+                PackageKind::Patch
+            });
+        let kind_str = if kind == PackageKind::Full { "FULL" } else { "PATCH" };
+        if is_excl {
+            chain_steps.push(json!({
+                "version": ver,
+                "kind": kind_str,
+                "excluded": true,
+                "raw_count": raw_count,
+                "excluded_file_count": raw_count,
+                "included_count": 0,
+                "reset_chain": false,
+            }));
+            continue;
+        }
+        let reset = kind == PackageKind::Full;
+        if reset {
+            proposed_flat.clear();
+            applied_chain.clear();
+            base_full = Some(ver.clone());
+        }
+        applied_chain.push(ver.clone());
+        let excluded_files: BTreeSet<FileChoice> = rule
+            .map(|r| r.excluded_files.iter().cloned().collect())
+            .unwrap_or_default();
+        let allowed_ip_files = track_file_filter.get(&ver);
+        let d_ident = analyze_delivery_identities(&views, &norm_policy);
+        id_cache.insert(ver.clone(), d_ident.by_rel.clone());
+
+        let mut by_canon: HashMap<(String, String), (String, String)> = HashMap::new();
+        let mut by_basename: HashMap<(String, String), Vec<(String, String)>> = HashMap::new();
+        for ((v, rel), old_ver) in &proposed_flat {
+            let old_ident = get_ident(old_ver, &mut id_cache);
+            let canon = old_ident
+                .get(&(v.clone(), rel.clone()))
+                .cloned()
+                .unwrap_or_else(|| rel.clone());
+            by_canon.insert((v.clone(), canon), (rel.clone(), old_ver.clone()));
+            let bn = rel.rsplit('/').next().unwrap_or(rel).to_lowercase();
+            by_basename
+                .entry((v.clone(), bn))
+                .or_default()
+                .push((rel.clone(), old_ver.clone()));
+        }
+
+        let mut step_included = 0usize;
+        let mut step_excluded = 0usize;
+        for (view, paths) in &views {
+            for rel in paths {
+                if let Some(allowed) = allowed_ip_files
+                    && !allowed.contains(&(view.clone(), rel.clone()))
+                {
+                    step_excluded += 1;
+                    continue;
+                }
+                if excluded_files.contains(&FileChoice {
+                    view: view.clone(),
+                    path: rel.clone(),
+                }) {
+                    step_excluded += 1;
+                    continue;
+                }
+                let canon = d_ident
+                    .by_rel
+                    .get(&(view.clone(), rel.clone()))
+                    .cloned()
+                    .unwrap_or_else(|| rel.clone());
+                if proposed_flat.contains_key(&(view.clone(), rel.clone())) {
+                    proposed_flat.insert((view.clone(), rel.clone()), ver.clone());
+                    step_included += 1;
+                    continue;
+                }
+                if let Some((old_rel, _)) = by_canon.get(&(view.clone(), canon.clone())) {
+                    proposed_flat.remove(&(view.clone(), old_rel.clone()));
+                    proposed_flat.insert((view.clone(), rel.clone()), ver.clone());
+                    step_included += 1;
+                    continue;
+                }
+                let bn = rel.rsplit('/').next().unwrap_or(rel).to_lowercase();
+                if let Some(cands) = by_basename.get(&(view.clone(), bn))
+                    && cands.len() == 1
+                    && can_basename_relocate(&cands[0].0, rel)
+                {
+                    proposed_flat.remove(&(view.clone(), cands[0].0.clone()));
+                    proposed_flat.insert((view.clone(), rel.clone()), ver.clone());
+                    step_included += 1;
+                    continue;
+                }
+                if is_in_effective_scope(view, rel, Some(&canon), &scope, &exclude_pats) {
+                    proposed_flat.insert((view.clone(), rel.clone()), ver.clone());
+                    step_included += 1;
+                } else {
+                    step_excluded += 1;
+                }
+            }
+        }
+        chain_steps.push(json!({
+            "version": ver,
+            "kind": kind_str,
+            "excluded": false,
+            "raw_count": raw_count,
+            "excluded_file_count": step_excluded,
+            "included_count": step_included,
+            "cumulative_count": proposed_flat.len(),
+            "reset_chain": reset,
+        }));
+    }
+
+    for file in &plan.excluded_members {
+        proposed_flat.remove(&(file.view.clone(), file.path.clone()));
+    }
+
+    // Compute exact added / updated / removed / unchanged diff against current latest effective
+    let mut added = Vec::new();
+    let mut updated = Vec::new();
+    let mut removed = Vec::new();
+    let mut unchanged = 0usize;
+
+    for ((vw, rel), new_ver) in &proposed_flat {
+        match current_flat.get(&(vw.clone(), rel.clone())) {
+            None => added.push(json!({"view": vw, "path": rel, "after": new_ver})),
+            Some(old_ver) if old_ver != new_ver => {
+                updated.push(json!({"view": vw, "path": rel, "before": old_ver, "after": new_ver}))
+            }
+            Some(_) => unchanged += 1,
+        }
+    }
+    for ((vw, rel), old_ver) in &current_flat {
+        if !proposed_flat.contains_key(&(vw.clone(), rel.clone())) {
+            removed.push(json!({"view": vw, "path": rel, "before": old_ver}));
+        }
+    }
+
+    Ok(json!({
+        "ok": true,
+        "vendor": vendor,
+        "library": library,
+        "business_ip": ip,
+        "current_revision": current_rev,
+        "base_full": base_full,
+        "applied_deliveries": applied_chain,
+        "current_count": current_flat.len(),
+        "proposed_count": proposed_flat.len(),
+        "unchanged_count": unchanged,
+        "added_count": added.len(),
+        "updated_count": updated.len(),
+        "removed_count": removed.len(),
+        "added": added,
+        "updated": updated,
+        "removed": removed,
+        "chain": chain_steps,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

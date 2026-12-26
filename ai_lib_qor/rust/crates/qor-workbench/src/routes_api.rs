@@ -13,12 +13,13 @@ use qor_agent::{
     tool_library_status,
 };
 use qor_application::{
-    CheckRunOptions, accept_revision, acceptance_status, auto_evolve_effective,
-    CompositionPlan, load_composition_plan, load_deliveries, load_effective_history, rebuild_catalog_async,
-    refresh_index, run_effective_check, save_composition_plan,
+    CheckRunOptions, CompositionPlan, accept_revision, acceptance_status, auto_evolve_effective,
+    load_composition_plan, load_deliveries, load_effective_history, preview_composition_plan,
+    rebuild_catalog_async, refresh_index, run_effective_check, save_composition_plan,
 };
 use qor_reporting::{build_report_viewmodel, render_eda_script, render_offline_html};
 use qor_sources::layout::library_folder;
+use qor_versions::read_json_readonly;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::fs;
@@ -689,20 +690,117 @@ pub async fn get_composition_members(
     Ok(Json(rows))
 }
 
-pub async fn put_composition_plan(
+#[derive(Debug, Default, Deserialize)]
+pub struct CompositionActionQuery {
+    #[serde(default, alias = "ip")]
+    pub business_ip: Option<String>,
+    #[serde(default)]
+    pub recompute: Option<String>,
+    #[serde(default)]
+    pub run_check: Option<String>,
+}
+
+fn parse_bool_flag(raw: Option<&str>, default: bool) -> bool {
+    match raw.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("1" | "true" | "yes" | "on") => true,
+        Some("0" | "false" | "no" | "off") => false,
+        _ => default,
+    }
+}
+
+pub async fn post_composition_preview(
     State(state): State<Arc<AppState>>,
     AxumPath((vendor, library)): AxumPath<(String, String)>,
+    Query(query): Query<CompositionActionQuery>,
     Json(plan): Json<CompositionPlan>,
 ) -> Result<Json<Value>> {
     let work = state.work_root.clone();
-    tokio::task::spawn_blocking(move || save_composition_plan(&work, &vendor, &library, &plan))
-        .await
-        .map_err(|e| WorkbenchError::Internal(e.to_string()))?
-        .map_err(|e| match e {
-            qor_application::AppError::Invalid(message) => WorkbenchError::BadRequest(message),
-            other => WorkbenchError::Application(other),
-        })?;
-    Ok(Json(json!({"saved": true, "refresh_required": true})))
+    let ip = query
+        .business_ip
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let val = tokio::task::spawn_blocking(move || {
+        preview_composition_plan(&work, &vendor, &library, ip.as_deref(), &plan)
+    })
+    .await
+    .map_err(|e| WorkbenchError::Internal(e.to_string()))?
+    .map_err(|e| match e {
+        qor_application::AppError::Invalid(message) => WorkbenchError::BadRequest(message),
+        other => WorkbenchError::Application(other),
+    })?;
+    Ok(Json(val))
+}
+
+pub async fn put_composition_plan(
+    State(state): State<Arc<AppState>>,
+    AxumPath((vendor, library)): AxumPath<(String, String)>,
+    Query(query): Query<CompositionActionQuery>,
+    Json(plan): Json<CompositionPlan>,
+) -> Result<Json<Value>> {
+    let work = state.work_root.clone();
+    let do_recompute = parse_bool_flag(query.recompute.as_deref(), true);
+    let do_check = parse_bool_flag(query.run_check.as_deref(), false);
+    let active_ip = query
+        .business_ip
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let out = tokio::task::spawn_blocking(move || -> std::result::Result<Value, qor_application::AppError> {
+        save_composition_plan(&work, &vendor, &library, &plan)?;
+        if !do_recompute {
+            return Ok(json!({"saved": true, "recomputed": false, "refresh_required": true}));
+        }
+        let evolved_main = auto_evolve_effective(&work, &vendor, &library, None)?;
+        let mut tracks_evolved = serde_json::Map::new();
+        if let Ok(folder) = library_folder(&work, &vendor, &library) {
+            let ip_p = folder.join("ip_partition.json");
+            if ip_p.is_file() {
+                if let Ok(doc) = read_json_readonly(&ip_p, None) {
+                    if let Some(tmap) = doc.get("tracks").and_then(Value::as_object) {
+                        for track_ip in tmap.keys() {
+                            let ev = auto_evolve_effective(&work, &vendor, &library, Some(track_ip))
+                                .unwrap_or_else(|e| json!({"published": false, "error": e.to_string()}));
+                            tracks_evolved.insert(track_ip.clone(), ev);
+                        }
+                    }
+                }
+            }
+        }
+        let idx_res = refresh_index(&work, &vendor, &library, false).ok();
+        let check_res = if do_check {
+            run_effective_check(&CheckRunOptions {
+                work: work.clone(),
+                vendor: vendor.clone(),
+                library: library.clone(),
+                revision: None,
+                baseline: None,
+                business_ip: active_ip.clone(),
+                plugins: Vec::new(),
+                external_plugins: Vec::new(),
+                max_workers: 4,
+                allow_pg: true,
+            })
+            .ok()
+        } else {
+            None
+        };
+        Ok(json!({
+            "saved": true,
+            "recomputed": true,
+            "refresh_required": false,
+            "evolved": evolved_main,
+            "tracks_evolved": Value::Object(tracks_evolved),
+            "indexed": idx_res.is_some(),
+            "check": check_res,
+        }))
+    })
+    .await
+    .map_err(|e| WorkbenchError::Internal(e.to_string()))?
+    .map_err(|e| match e {
+        qor_application::AppError::Invalid(message) => WorkbenchError::BadRequest(message),
+        other => WorkbenchError::Application(other),
+    })?;
+    Ok(Json(out))
 }
 
 #[derive(Debug, Default, Deserialize)]

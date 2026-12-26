@@ -29,12 +29,14 @@ use qor_agent::{
 };
 use qor_application::{
     CheckRunOptions, accept_revision, acceptance_status, auto_evolve_effective, load_deliveries,
-    load_effective_history, query_libraries, refresh_index, run_effective_check,
+    load_effective_history, query_libraries, rebuild_catalog, refresh_index, rollback_acceptance,
+    run_effective_check,
 };
 use qor_reporting::{
     build_report_viewmodel, render_eda_script, render_offline_html, write_overview_excel_atomic,
 };
-use qor_sources::config_reader::load_work_config;
+use qor_sources::config_reader::{load_work_config, raw_root_values};
+use qor_sources::root_inventory::{InventoryOptions, inventory_sources};
 use qor_sources::layout::library_folder;
 use qor_versions::{read_json_readonly, write_json_atomic};
 use serde::Deserialize;
@@ -1355,12 +1357,86 @@ pub async fn api_config_post(
     Ok(Json(val))
 }
 
-pub async fn api_corner_table_get() -> Json<Value> {
-    Json(json!({
-        "ok": true,
-        "corners": [],
-        "rows": [],
-    }))
+pub async fn api_corner_table_get(State(state): State<Arc<AppState>>) -> Result<Json<Value>> {
+    let work = state.work_root.clone();
+    let val = tokio::task::spawn_blocking(move || -> Result<Value> {
+        let p = work.join("corner_acceptance.json");
+        if !p.is_file() || qor_versions::is_symlink(&p) {
+            return Ok(json!({
+                "ok": true,
+                "exists": false,
+                "path": "corner_acceptance.json",
+                "config": {},
+                "groups": {},
+                "ip_groups": {},
+                "corners": [],
+                "rows": [],
+            }));
+        }
+        let doc = read_json_readonly(&p, None)?;
+        let groups = doc.get("groups").cloned().unwrap_or_else(|| json!({}));
+        let ip_groups = doc.get("ip_groups").cloned().unwrap_or_else(|| json!({}));
+        let mut corners = Vec::new();
+        if let Some(gmap) = groups.as_object() {
+            for (gname, arr) in gmap {
+                for item in arr.as_array().into_iter().flatten() {
+                    let mut row = item.clone();
+                    if let Some(obj) = row.as_object_mut() {
+                        obj.entry("group".to_string()).or_insert_with(|| json!(gname));
+                    }
+                    corners.push(row);
+                }
+            }
+        }
+        Ok(json!({
+            "ok": true,
+            "exists": true,
+            "path": "corner_acceptance.json",
+            "config": *doc,
+            "groups": groups,
+            "ip_groups": ip_groups,
+            "corners": corners,
+            "rows": corners,
+        }))
+    })
+    .await
+    .map_err(|e| WorkbenchError::Internal(e.to_string()))??;
+    Ok(Json(val))
+}
+
+pub async fn api_corner_table_post(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<Value>,
+) -> Result<Json<Value>> {
+    let work = state.work_root.clone();
+    let val = tokio::task::spawn_blocking(move || -> Result<Value> {
+        let payload = body.get("config").cloned().unwrap_or(body);
+        if !payload.is_object() {
+            return Err(WorkbenchError::BadRequest(
+                "corner_acceptance payload must be a JSON object".to_string(),
+            ));
+        }
+        if payload.get("schema_version").is_some() {
+            qor_versions::validate_schema(&payload, "corner_acceptance")
+                .map_err(|e| WorkbenchError::BadRequest(format!("Corner 表 Schema 校验失败: {e}")))?;
+        }
+        let p = work.join("corner_acceptance.json");
+        if qor_versions::is_symlink(&p) {
+            return Err(WorkbenchError::BadRequest(
+                "corner_acceptance.json cannot be a symlink".to_string(),
+            ));
+        }
+        write_json_atomic(&p, &payload, false)?;
+        Ok(json!({
+            "ok": true,
+            "saved": true,
+            "path": "corner_acceptance.json",
+            "config": payload,
+        }))
+    })
+    .await
+    .map_err(|e| WorkbenchError::Internal(e.to_string()))??;
+    Ok(Json(val))
 }
 
 pub async fn api_organizer_get(
@@ -1822,28 +1898,220 @@ pub async fn artifact_download(
     Ok(resp)
 }
 
+fn discover_all_work_libraries(work: &std::path::Path) -> Vec<(String, String, std::path::PathBuf)> {
+    let mut out = Vec::new();
+    let root = work.join("libraries");
+    if !root.is_dir() {
+        return out;
+    }
+    let mut vendors: Vec<_> = fs::read_dir(&root).ok().into_iter().flatten().flatten().collect();
+    vendors.sort_by_key(|e| e.file_name());
+    for ve in vendors {
+        let vp = ve.path();
+        if !vp.is_dir() || qor_versions::is_symlink(&vp) {
+            continue;
+        }
+        let vname = ve.file_name().to_string_lossy().to_string();
+        let mut libs: Vec<_> = fs::read_dir(&vp).ok().into_iter().flatten().flatten().collect();
+        libs.sort_by_key(|e| e.file_name());
+        for le in libs {
+            let lp = le.path();
+            if !lp.is_dir() || qor_versions::is_symlink(&lp) {
+                continue;
+            }
+            out.push((vname.clone(), le.file_name().to_string_lossy().to_string(), lp));
+        }
+    }
+    out
+}
+
+/// Authoritative workspace or single-library refresh covering L1 (RAW/Formal scan),
+/// L2 (cumulative effective evolution for whole lib + all Business IP tracks),
+/// L3 (`file_index.json` + SQLite catalog). Used by both `/api/v1/jobs/refresh` & `/path/refresh`.
+fn execute_refresh_pipeline(
+    work: &std::path::Path,
+    vendor_opt: Option<&str>,
+    library_opt: Option<&str>,
+    business_ip: Option<&str>,
+    layer: &str,
+    tok: &qor_versions::CancelToken,
+    prog: Option<&crate::jobs::JobProgress>,
+) -> std::result::Result<Value, String> {
+    let norm_layer = layer.trim().to_ascii_lowercase();
+    let do_l1 = matches!(norm_layer.as_str(), "l1" | "all" | "sync" | "scan");
+    let do_l2 = matches!(norm_layer.as_str(), "l2" | "all" | "sync" | "effective");
+    let do_l3 = matches!(norm_layer.as_str(), "l3" | "all" | "sync" | "index" | "");
+
+    let mut l1_result = json!({"status": "SKIPPED"});
+    if do_l1 {
+        if let Some(p) = prog {
+            p.update("l1", Some(10), 0, 1, "正在扫描外部来源（L1 RAW / Formal）…");
+        }
+        if let Ok(cfg) = load_work_config(work, false) {
+            let raw_roots = raw_root_values(&cfg);
+            let nl_root = cfg
+                .get("formal_root")
+                .or_else(|| cfg.get("nl_root"))
+                .and_then(Value::as_str)
+                .filter(|s| !s.trim().is_empty())
+                .map(std::path::PathBuf::from);
+            let nl_version = cfg
+                .get("nl_version")
+                .or_else(|| cfg.get("formal_version"))
+                .and_then(Value::as_str)
+                .map(ToString::to_string);
+            if !raw_roots.is_empty() || nl_root.is_some() {
+                let inv_opts = InventoryOptions {
+                    raw_roots: raw_roots.clone(),
+                    nl_root: nl_root.clone(),
+                    output: work.to_path_buf(),
+                    nl_version,
+                    update_raw: !raw_roots.is_empty(),
+                    update_formal: nl_root.is_some(),
+                    vendor: vendor_opt.map(ToString::to_string),
+                    library: library_opt.map(ToString::to_string),
+                    verify_raw: true,
+                    ignore_patterns: None,
+                    extra_extensions: None,
+                };
+                match inventory_sources(&inv_opts, None, None) {
+                    Ok(v) => {
+                        l1_result = json!({"status": "OK", "detail": v});
+                    }
+                    Err(e) => {
+                        l1_result = json!({"status": "FAILED", "error": e.to_string()});
+                    }
+                }
+            } else {
+                l1_result = json!({"status": "NO_SOURCES_CONFIGURED"});
+            }
+        }
+    }
+
+    let targets: Vec<(String, String, std::path::PathBuf)> =
+        if let (Some(v), Some(l)) = (vendor_opt, library_opt) {
+            let folder = library_folder(work, v, l).map_err(|e| e.to_string())?;
+            vec![(v.to_string(), l.to_string(), folder)]
+        } else {
+            discover_all_work_libraries(work)
+        };
+
+    let total = targets.len().max(1);
+    let mut libraries_processed = 0usize;
+    let mut libraries_failed: Vec<Value> = Vec::new();
+    let mut effective_failures: Vec<Value> = Vec::new();
+    let mut per_lib_results: Vec<Value> = Vec::new();
+
+    for (idx, (v, l, folder)) in targets.iter().enumerate() {
+        if tok.is_cancelled() {
+            return Err("已安全终止刷新任务".to_string());
+        }
+        let pct = (15 + ((idx * 75) / total)).min(92) as u8;
+        if let Some(p) = prog {
+            p.update(
+                if do_l2 { "l2" } else { "l3" },
+                Some(pct),
+                idx,
+                total,
+                format!("正在处理 {v}/{l}（{}/{total}）…", idx + 1),
+            );
+        }
+
+        let mut l2_out = Value::Null;
+        let mut ip_tracks_updated = 0usize;
+        if do_l2 {
+            match auto_evolve_effective(work, v, l, business_ip) {
+                Ok(ev) => l2_out = ev,
+                Err(e) => {
+                    let msg = e.to_string();
+                    effective_failures.push(json!({"layer": "L2", "vendor": v, "library": l, "reason": msg}));
+                }
+            }
+            // Also evolve every configured Business IP track when refreshing whole library/workspace
+            if business_ip.is_none() {
+                let ip_p = folder.join("ip_partition.json");
+                if ip_p.is_file() {
+                    if let Ok(doc) = read_json_readonly(&ip_p, None) {
+                        if let Some(tmap) = doc.get("tracks").and_then(Value::as_object) {
+                            for track_ip in tmap.keys() {
+                                if auto_evolve_effective(work, v, l, Some(track_ip)).is_ok() {
+                                    ip_tracks_updated += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut l3_out = Value::Null;
+        if do_l3 {
+            match refresh_index(work, v, l, false) {
+                Ok(ix) => l3_out = ix,
+                Err(e) => {
+                    libraries_failed.push(json!({"layer": "L3", "vendor": v, "library": l, "reason": e.to_string()}));
+                }
+            }
+        }
+
+        libraries_processed += 1;
+        per_lib_results.push(json!({
+            "vendor": v,
+            "library": l,
+            "l2": l2_out,
+            "ip_tracks_updated": ip_tracks_updated,
+            "l3": l3_out,
+        }));
+    }
+
+    let mut catalog_rebuilt = false;
+    if do_l3 {
+        if let Some(p) = prog {
+            p.update("catalog", Some(95), total, total, "正在更新跨库检索目录（Catalog）…");
+        }
+        catalog_rebuilt = rebuild_catalog(work).is_ok();
+    }
+
+    Ok(json!({
+        "ok": libraries_failed.is_empty(),
+        "layer": norm_layer.to_uppercase(),
+        "l1": l1_result,
+        "l2": {"status": if do_l2 { "OK" } else { "SKIPPED" }},
+        "l3": {"status": if do_l3 { "OK" } else { "SKIPPED" }},
+        "libraries_processed": libraries_processed,
+        "libraries_failed": libraries_failed,
+        "effective_failures": effective_failures,
+        "catalog_rebuilt": catalog_rebuilt,
+        "results": per_lib_results,
+    }))
+}
+
 pub async fn action_refresh_form(
     State(state): State<Arc<AppState>>,
     Form(form): Form<BTreeMap<String, String>>,
 ) -> Result<Redirect> {
     let vendor = form.get("vendor").cloned().unwrap_or_default();
     let library = form.get("library").cloned().unwrap_or_default();
-    let layer = form.get("layer").cloned().unwrap_or_else(|| "l3".to_string());
+    let layer = form
+        .get("layer")
+        .filter(|s| !s.trim().is_empty())
+        .cloned()
+        .unwrap_or_else(|| if vendor.is_empty() { "all".to_string() } else { "l3".to_string() });
     let ip = form.get("ip").filter(|s| !s.is_empty()).cloned();
     let work = state.work_root.clone();
     let v_c = vendor.clone();
     let l_c = library.clone();
     let ip_c = ip.clone();
     let scope = format!("refresh:{vendor}/{library}:{layer}");
-    let _ = state.jobs.submit_blocking("refresh", &scope, move |_| {
-        if !v_c.is_empty() && !l_c.is_empty() {
-            if layer.eq_ignore_ascii_case("l2") {
-                return auto_evolve_effective(&work, &v_c, &l_c, ip_c.as_deref())
-                    .map_err(|e| e.to_string());
-            }
-            return refresh_index(&work, &v_c, &l_c, false).map_err(|e| e.to_string());
-        }
-        Ok(json!({"ok": true}))
+    let label = if vendor.is_empty() {
+        format!("全局工作区同步 ({layer})")
+    } else {
+        format!("单库数据刷新 ({layer}) · {vendor}/{library}")
+    };
+    let _ = state.jobs.submit_blocking_with_progress("refresh", &scope, &label, move |tok, prog| {
+        let v_opt = (!v_c.is_empty()).then_some(v_c.as_str());
+        let l_opt = (!l_c.is_empty()).then_some(l_c.as_str());
+        execute_refresh_pipeline(&work, v_opt, l_opt, ip_c.as_deref(), &layer, &tok, Some(&prog))
     })?;
     if !vendor.is_empty() && !library.is_empty() {
         let ip_q = ip.map(|x| format!("&ip={x}")).unwrap_or_default();
@@ -1868,12 +2136,28 @@ pub async fn api_pvt_inventory_compat(
 ) -> Result<Json<Value>> {
     let vendor = params.get("vendor").cloned().unwrap_or_default();
     let library = params.get("library").cloned().unwrap_or_default();
+    let ip = params
+        .get("ip")
+        .or_else(|| params.get("business_ip"))
+        .filter(|s| !s.trim().is_empty())
+        .cloned();
+    let rev_req = params
+        .get("revision")
+        .filter(|s| !s.trim().is_empty())
+        .cloned();
     let work = state.work_root.clone();
     let val = tokio::task::spawn_blocking(move || -> Result<Value> {
         let folder = library_folder(&work, &vendor, &library)?;
-        let history = load_effective_history(&folder, &library, None).unwrap_or_default();
+        let history = load_effective_history(&folder, &library, ip.as_deref()).unwrap_or_default();
+        let target_ev = match rev_req.as_deref() {
+            Some(r) => history
+                .iter()
+                .find(|(_, _, ev)| ev.get("revision").and_then(Value::as_str) == Some(r))
+                .map(|(_, _, ev)| ev),
+            None => history.last().map(|(_, _, ev)| ev),
+        };
         let mut files = Vec::new();
-        if let Some((_, _, ev)) = history.last() {
+        if let Some(ev) = target_ev {
             if let Some(views) = ev.get("views").and_then(Value::as_object) {
                 for (view, vmap) in views {
                     if let Some(obj) = vmap.as_object() {
@@ -1888,7 +2172,18 @@ pub async fn api_pvt_inventory_compat(
                 }
             }
         }
-        Ok(build_pvt_inventory_value(&files))
+        let mut out = build_pvt_inventory_value(&files);
+        if let Some(obj) = out.as_object_mut() {
+            obj.insert("business_ip".into(), json!(ip));
+            obj.insert(
+                "revision".into(),
+                target_ev
+                    .and_then(|e| e.get("revision"))
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            );
+        }
+        Ok(out)
     })
     .await
     .map_err(|e| WorkbenchError::Internal(e.to_string()))??;
@@ -1901,13 +2196,29 @@ pub async fn api_script_files_compat(
 ) -> Result<Json<Value>> {
     let vendor = params.get("vendor").cloned().unwrap_or_default();
     let library = params.get("library").cloned().unwrap_or_default();
+    let ip = params
+        .get("ip")
+        .or_else(|| params.get("business_ip"))
+        .filter(|s| !s.trim().is_empty())
+        .cloned();
+    let rev_req = params
+        .get("revision")
+        .filter(|s| !s.trim().is_empty())
+        .cloned();
     let work = state.work_root.clone();
     let val = tokio::task::spawn_blocking(move || -> Result<Value> {
         let folder = library_folder(&work, &vendor, &library)?;
         let deliveries = load_deliveries(&folder, &vendor, &library).unwrap_or_default();
-        let history = load_effective_history(&folder, &library, None).unwrap_or_default();
+        let history = load_effective_history(&folder, &library, ip.as_deref()).unwrap_or_default();
+        let target_ev = match rev_req.as_deref() {
+            Some(r) => history
+                .iter()
+                .find(|(_, _, ev)| ev.get("revision").and_then(Value::as_str) == Some(r))
+                .map(|(_, _, ev)| ev),
+            None => history.last().map(|(_, _, ev)| ev),
+        };
         let mut items = Vec::new();
-        if let Some((_, _, ev)) = history.last() {
+        if let Some(ev) = target_ev {
             if let Some(views) = ev.get("views").and_then(Value::as_object) {
                 for (view, vmap) in views {
                     if let Some(obj) = vmap.as_object() {
@@ -1932,7 +2243,12 @@ pub async fn api_script_files_compat(
                 }
             }
         }
-        Ok(json!({"count": items.len(), "files": items}))
+        Ok(json!({
+            "count": items.len(),
+            "business_ip": ip,
+            "revision": target_ev.and_then(|e| e.get("revision")).cloned().unwrap_or(Value::Null),
+            "files": items,
+        }))
     })
     .await
     .map_err(|e| WorkbenchError::Internal(e.to_string()))??;
@@ -1945,6 +2261,11 @@ pub async fn api_script_export_compat(
 ) -> Result<Response> {
     let vendor = params.get("vendor").cloned().unwrap_or_default();
     let library = params.get("library").cloned().unwrap_or_default();
+    let ip = params
+        .get("ip")
+        .or_else(|| params.get("business_ip"))
+        .filter(|s| !s.trim().is_empty())
+        .cloned();
     let template = params
         .get("template")
         .cloned()
@@ -1964,7 +2285,7 @@ pub async fn api_script_export_compat(
             revision.as_deref(),
             &template,
             &output_dir,
-            None,
+            ip.as_deref(),
         )
     })
     .await
@@ -2243,56 +2564,144 @@ pub async fn api_job_check_compat(
             }));
         }
 
-        if kind == "pending" && !vendor.is_empty() && !library.is_empty() {
-            let folder = library_folder(&work, &vendor, &library).map_err(|e| e.to_string())?;
-            let mut ips: Vec<Option<String>> = Vec::new();
-            let p = folder.join("ip_partition.json");
-            if p.is_file() {
-                if let Ok(doc) = read_json_readonly(&p, None) {
-                    if let Some(tmap) = doc.get("tracks").and_then(Value::as_object) {
-                        for k in tmap.keys() {
-                            ips.push(Some(k.clone()));
+        if kind == "pending" {
+            // Support BOTH single-library multi-IP pending check AND global workspace cross-library pending check
+            let mut targets: Vec<(String, String, Option<String>)> = Vec::new();
+            if !vendor.is_empty() && !library.is_empty() {
+                let folder = library_folder(&work, &vendor, &library).map_err(|e| e.to_string())?;
+                let p = folder.join("ip_partition.json");
+                let mut found_ips = false;
+                if p.is_file() {
+                    if let Ok(doc) = read_json_readonly(&p, None) {
+                        if let Some(tmap) = doc.get("tracks").and_then(Value::as_object) {
+                            for k in tmap.keys() {
+                                targets.push((vendor.clone(), library.clone(), Some(k.clone())));
+                                found_ips = true;
+                            }
                         }
                     }
                 }
+                if !found_ips {
+                    targets.push((vendor.clone(), library.clone(), business_ip.clone()));
+                }
+            } else {
+                for (v, l, folder) in discover_all_work_libraries(&work) {
+                    let p = folder.join("ip_partition.json");
+                    let mut found_ips = false;
+                    if p.is_file() {
+                        if let Ok(doc) = read_json_readonly(&p, None) {
+                            if let Some(tmap) = doc.get("tracks").and_then(Value::as_object) {
+                                for k in tmap.keys() {
+                                    if !load_effective_history(&folder, &l, Some(k))
+                                        .unwrap_or_default()
+                                        .is_empty()
+                                    {
+                                        targets.push((v.clone(), l.clone(), Some(k.clone())));
+                                        found_ips = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if !found_ips
+                        && !load_effective_history(&folder, &l, None)
+                            .unwrap_or_default()
+                            .is_empty()
+                    {
+                        targets.push((v, l, None));
+                    }
+                }
             }
-            if ips.is_empty() {
-                ips.push(business_ip.clone());
-            }
-            let total = ips.len().max(1);
+
+            let total = targets.len().max(1);
             let mut results = Vec::new();
-            for (idx, track_ip) in ips.into_iter().enumerate() {
+            let mut skipped = 0usize;
+            let mut libraries_failed: Vec<Value> = Vec::new();
+            for (idx, (tv, tl, track_ip)) in targets.iter().enumerate() {
                 if tok.is_cancelled() {
                     return Err("已取消批量检查".to_string());
                 }
                 let pct = ((idx * 90) / total).min(95) as u8;
-                let tlabel = track_ip.as_deref().unwrap_or("默认轨道");
+                let tlabel = match track_ip {
+                    Some(ip_s) => format!("{tv}/{tl} ({ip_s})"),
+                    None => format!("{tv}/{tl}"),
+                };
+                // Skip if latest revision already checked (unless rerun=true)
+                if !rerun
+                    && let Ok(folder) = library_folder(&work, tv, tl)
+                    && let Ok(hist) = load_effective_history(&folder, tl, track_ip.as_deref())
+                    && let Some((_, _, last_ev)) = hist.last()
+                    && let Some(last_rev) = last_ev.get("revision").and_then(Value::as_str)
+                {
+                    let already = fs::read_dir(folder.join("log"))
+                        .ok()
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .any(|e| {
+                            let p = e.path();
+                            let n = e.file_name().to_string_lossy().to_string();
+                            if !(n.starts_with("check_") && n.ends_with(".json")) {
+                                return false;
+                            }
+                            read_json_readonly(&p, None)
+                                .ok()
+                                .map(|d| {
+                                    d.get("revision").and_then(Value::as_str) == Some(last_rev)
+                                        && d.get("business_ip")
+                                            .and_then(Value::as_str)
+                                            .map(str::trim)
+                                            .filter(|s| !s.is_empty())
+                                            == track_ip.as_deref()
+                                })
+                                .unwrap_or(false)
+                        });
+                    if already {
+                        skipped += 1;
+                        prog.push_event(format!("跳过已检查：{tlabel} ({last_rev})"));
+                        continue;
+                    }
+                }
                 prog.update(
                     "check",
                     Some(pct),
                     idx,
                     total,
-                    format!("正在检查业务 IP「{tlabel}」（{}/{total}）…", idx + 1),
+                    format!("正在批量检查 {tlabel}（{}/{total}）…", idx + 1),
                 );
-                let r = run_effective_check(&CheckRunOptions {
+                match run_effective_check(&CheckRunOptions {
                     work: work.clone(),
-                    vendor: vendor.clone(),
-                    library: library.clone(),
+                    vendor: tv.clone(),
+                    library: tl.clone(),
                     revision: None,
                     baseline: baseline.clone(),
-                    business_ip: track_ip,
+                    business_ip: track_ip.clone(),
                     plugins: Vec::new(),
                     external_plugins: Vec::new(),
                     max_workers: 4,
                     allow_pg: true,
-                })
-                .map_err(|e| e.to_string())?;
-                results.push(r);
+                }) {
+                    Ok(r) => results.push(r),
+                    Err(e) => libraries_failed.push(json!({
+                        "vendor": tv,
+                        "library": tl,
+                        "business_ip": track_ip,
+                        "reason": e.to_string(),
+                    })),
+                }
             }
+            let report_url = if !vendor.is_empty() && !library.is_empty() {
+                format!("/path/library?vendor={vendor}&library={library}#checks")
+            } else {
+                "/".to_string()
+            };
             return Ok(json!({
-                "ok": true,
+                "ok": libraries_failed.is_empty(),
                 "checked": results.len(),
-                "report_url": format!("/path/library?vendor={vendor}&library={library}#checks"),
+                "skipped": skipped,
+                "total_targets": targets.len(),
+                "libraries_failed": libraries_failed,
+                "report_url": report_url,
                 "results": results,
             }));
         }
@@ -2385,25 +2794,22 @@ pub async fn api_job_refresh_compat(
     let work = state.work_root.clone();
     let vendor = body.vendor.unwrap_or_default();
     let library = body.library.unwrap_or_default();
-    let layer = body.layer.unwrap_or_else(|| "l3".to_string());
+    let layer = body
+        .layer
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| if vendor.is_empty() { "all".to_string() } else { "l3".to_string() });
     let scope = format!("refresh:{vendor}/{library}:{layer}");
     let label = if vendor.is_empty() {
-        format!("工作区刷新 ({layer})")
+        format!("全局工作区同步 ({layer})")
     } else {
         format!("数据刷新 ({layer}) · {vendor}/{library}")
     };
     let rec = state
         .jobs
-        .submit_blocking_with_progress("refresh", &scope, &label, move |_tok, prog| {
-            prog.update(&layer, Some(30), 0, 1, format!("正在刷新 {vendor}/{library} ({layer})…"));
-            if !vendor.is_empty() && !library.is_empty() {
-                if layer.eq_ignore_ascii_case("l2") {
-                    return auto_evolve_effective(&work, &vendor, &library, None)
-                        .map_err(|e| e.to_string());
-                }
-                return refresh_index(&work, &vendor, &library, false).map_err(|e| e.to_string());
-            }
-            Ok(json!({"ok": true}))
+        .submit_blocking_with_progress("refresh", &scope, &label, move |tok, prog| {
+            let v_opt = (!vendor.is_empty()).then_some(vendor.as_str());
+            let l_opt = (!library.is_empty()).then_some(library.as_str());
+            execute_refresh_pipeline(&work, v_opt, l_opt, None, &layer, &tok, Some(&prog))
         })?;
     Ok(Json(serde_json::to_value(rec)?))
 }
@@ -2454,21 +2860,35 @@ pub async fn action_acceptance_form(
     let library = form.get("library").cloned().unwrap_or_default();
     let business_ip = form.get("ip").filter(|s| !s.is_empty()).cloned();
     let revision = form.get("revision").cloned().unwrap_or_default();
+    let action = form
+        .get("action")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_else(|| "accept".to_string());
     let reason = form
         .get("reason")
         .cloned()
-        .unwrap_or_else(|| "web acceptance".to_string());
+        .unwrap_or_else(|| {
+            if action == "rollback" {
+                "web rollback".to_string()
+            } else {
+                "web acceptance".to_string()
+            }
+        });
     let work = state.work_root.clone();
     let v_c = vendor.clone();
     let l_c = library.clone();
     let ip_c = business_ip.clone();
     tokio::task::spawn_blocking(move || {
-        accept_revision(&work, &v_c, &l_c, &revision, "web", &reason, ip_c.as_deref())
+        if action == "rollback" {
+            rollback_acceptance(&work, &v_c, &l_c, &revision, "web", &reason, ip_c.as_deref())
+        } else {
+            accept_revision(&work, &v_c, &l_c, &revision, "web", &reason, ip_c.as_deref())
+        }
     })
     .await
     .map_err(|e| WorkbenchError::Internal(e.to_string()))??;
     let ip_q = business_ip.map(|x| format!("&ip={x}")).unwrap_or_default();
     Ok(Redirect::to(&format!(
-        "/path/library?vendor={vendor}&library={library}{ip_q}"
+        "/path/library?vendor={vendor}&library={library}{ip_q}#ops"
     )))
 }

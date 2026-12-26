@@ -17,8 +17,7 @@ use axum::response::{Html, Redirect, Response};
 use chrono::Utc;
 use qor_application::{
     CheckRunOptions, FormalCheckOptions, acceptance_status, auto_evolve_effective, load_deliveries,
-    load_effective_history, query_libraries, rebuild_catalog, refresh_index, run_effective_check,
-    run_formal_check,
+    load_effective_history, rebuild_catalog, refresh_index, run_effective_check, run_formal_check,
 };
 use qor_checks::parse_pvt_from_path;
 use qor_sources::config_reader::load_work_config;
@@ -475,6 +474,57 @@ pub async fn action_unadopted_ignore(
     )))
 }
 
+fn draft_filename(business_ip: Option<&str>) -> String {
+    if let Some(ip) = business_ip.filter(|s| !s.trim().is_empty()) {
+        let safe: String = ip
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+            .collect();
+        format!("effective_draft_{safe}.json")
+    } else {
+        "effective_draft.json".to_string()
+    }
+}
+
+fn flatten_effective_views(ev: &Value) -> BTreeMap<(String, String), String> {
+    let mut out = BTreeMap::new();
+    if let Some(vs) = ev.get("views").and_then(Value::as_object) {
+        for (vw, by_ver) in vs {
+            if let Some(m) = by_ver.as_object() {
+                for (ver, arr) in m {
+                    for p in arr.as_array().into_iter().flatten().filter_map(Value::as_str) {
+                        out.insert((vw.clone(), p.to_string()), ver.clone());
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn nest_effective_views(members: &BTreeMap<(String, String), String>) -> Value {
+    let mut by_view: BTreeMap<String, BTreeMap<String, Vec<String>>> = BTreeMap::new();
+    for ((vw, p), ver) in members {
+        by_view
+            .entry(vw.clone())
+            .or_default()
+            .entry(ver.clone())
+            .or_default()
+            .push(p.clone());
+    }
+    let mut root = Map::new();
+    for (vw, by_ver) in by_view {
+        let mut vm = Map::new();
+        for (ver, mut paths) in by_ver {
+            paths.sort();
+            paths.dedup();
+            vm.insert(ver, json!(paths));
+        }
+        root.insert(vw, Value::Object(vm));
+    }
+    Value::Object(root)
+}
+
 pub async fn action_effective_compat_redirect(
     Query(params): Query<BTreeMap<String, String>>,
 ) -> Redirect {
@@ -487,6 +537,331 @@ pub async fn action_effective_compat_redirect(
     } else {
         Redirect::to("/")
     }
+}
+
+/// Real `POST /path/effective/preview`: computes proposed effective member changes
+/// (`remove`, `set`, `restore`, `batch`), persists a reviewable draft, and renders
+/// `path_effective_preview.html`.
+pub async fn action_effective_preview(
+    State(state): State<Arc<AppState>>,
+    Form(form): Form<BTreeMap<String, String>>,
+) -> Result<Html<String>> {
+    let vendor = form.get("vendor").cloned().unwrap_or_default();
+    let library = form.get("library").cloned().unwrap_or_default();
+    let business_ip = form.get("ip").filter(|s| !s.trim().is_empty()).cloned();
+    let action = form.get("action").cloned().unwrap_or_default();
+    if vendor.is_empty() || library.is_empty() {
+        return Err(WorkbenchError::BadRequest(
+            "vendor and library are required".to_string(),
+        ));
+    }
+    let work = state.work_root.clone();
+    let csrf = state.security.csrf_token.clone();
+    let templates = Arc::clone(&state.templates);
+    let html = tokio::task::spawn_blocking(move || -> Result<String> {
+        let folder = library_folder(&work, &vendor, &library)?;
+        let history = load_effective_history(&folder, &library, business_ip.as_deref())?;
+        let (_, _, parent_ev) = history.last().ok_or_else(|| {
+            WorkbenchError::BadRequest(format!(
+                "no effective revision exists yet for {vendor}/{library}"
+            ))
+        })?;
+        let parent_rev = parent_ev
+            .get("revision")
+            .and_then(Value::as_str)
+            .unwrap_or("rev_0001")
+            .to_string();
+        let current_members = flatten_effective_views(parent_ev);
+        let mut proposed = current_members.clone();
+        let mut issues: Vec<String> = Vec::new();
+        let mut target_restore_rev: Option<String> = None;
+
+        match action.as_str() {
+            "remove" => {
+                let vw = form.get("view").cloned().unwrap_or_default();
+                let p = form.get("path").cloned().unwrap_or_default();
+                if vw.is_empty() || p.is_empty() {
+                    issues.push("缺少待移除成员的 view 或 path 参数".to_string());
+                } else if proposed.remove(&(vw.clone(), p.clone())).is_none() {
+                    issues.push(format!("成员 {vw}:{p} 不存在于当前父版本 {parent_rev}"));
+                }
+            }
+            "set" => {
+                let vw = form.get("view").cloned().unwrap_or_default();
+                let p = form.get("path").cloned().unwrap_or_default();
+                let ver = form.get("version").cloned().unwrap_or_default();
+                if vw.is_empty() || p.is_empty() || ver.is_empty() {
+                    issues.push("缺少待选用成员的 view、path 或 version 参数".to_string());
+                } else {
+                    proposed.insert((vw, p), ver);
+                }
+            }
+            "restore" => {
+                let target_rev = form.get("revision").cloned().unwrap_or_default();
+                target_restore_rev = Some(target_rev.clone());
+                if let Some((_, _, target_ev)) = history
+                    .iter()
+                    .find(|(_, _, ev)| ev.get("revision").and_then(Value::as_str) == Some(target_rev.as_str()))
+                {
+                    proposed = flatten_effective_views(target_ev);
+                } else {
+                    issues.push(format!("未找到历史有效版本 {target_rev}"));
+                }
+            }
+            "batch" => {
+                let mut count = 0usize;
+                for (k, v) in &form {
+                    if !k.starts_with("selection_") || v.trim().is_empty() {
+                        continue;
+                    }
+                    count += 1;
+                    if count > 50 {
+                        issues.push("单次批量调整最多支持 50 项".to_string());
+                        break;
+                    }
+                    if let Ok(sel) = serde_json::from_str::<Value>(v) {
+                        let act = sel.get("action").and_then(Value::as_str).unwrap_or("");
+                        let vw = sel.get("view").and_then(Value::as_str).unwrap_or("");
+                        let p = sel.get("path").and_then(Value::as_str).unwrap_or("");
+                        if act == "remove" && !vw.is_empty() && !p.is_empty() {
+                            proposed.remove(&(vw.to_string(), p.to_string()));
+                        } else if act == "set" && !vw.is_empty() && !p.is_empty() {
+                            if let Some(ver) = sel.get("version").and_then(Value::as_str)
+                                && !ver.is_empty()
+                            {
+                                proposed.insert((vw.to_string(), p.to_string()), ver.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+            other => {
+                issues.push(format!("未知的有效版预览动作: {other}"));
+            }
+        }
+
+        let all_keys: BTreeSet<(String, String)> = current_members
+            .keys()
+            .chain(proposed.keys())
+            .cloned()
+            .collect();
+        let mut changes = Vec::new();
+        for key in all_keys {
+            let before = current_members.get(&key).cloned();
+            let after = proposed.get(&key).cloned();
+            if before != after {
+                changes.push(json!({
+                    "view": key.0,
+                    "path": key.1,
+                    "before": before,
+                    "after": after,
+                }));
+            }
+        }
+
+        let ip_type = parent_ev.get("ip_type").cloned().unwrap_or(Value::Null);
+        let draft = json!({
+            "vendor": vendor,
+            "library": library,
+            "business_ip": business_ip,
+            "ip_type": ip_type,
+            "parent": parent_rev,
+            "action": action,
+            "revision": target_restore_rev,
+            "proposed_views": nest_effective_views(&proposed),
+            "changes": changes,
+            "issues": issues,
+            "created_at": Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        });
+        let draft_path = folder.join(draft_filename(business_ip.as_deref()));
+        write_json_atomic(&draft_path, &draft, false)?;
+
+        let mut ctx = common_context(&work, &csrf, &vendor, &library)?;
+        ctx.insert("vendor".into(), json!(vendor));
+        ctx.insert("library".into(), json!(library));
+        ctx.insert("business_ip".into(), json!(business_ip));
+        ctx.insert("draft".into(), draft);
+        ctx.insert("changes".into(), Value::Array(changes));
+        ctx.insert("issues".into(), json!(issues));
+
+        templates.render(
+            "path_effective_preview.html",
+            RequestContext {
+                endpoint: "effective_preview".to_string(),
+                args: BTreeMap::new(),
+            },
+            ctx,
+        )
+    })
+    .await
+    .map_err(|e| WorkbenchError::Internal(e.to_string()))??;
+    Ok(Html(html))
+}
+
+/// Real `POST /path/effective/apply`: publishes the previously previewed effective
+/// draft as a brand-new immutable revision (`rev_000N+1`) without modifying any history,
+/// appends an audit row, refreshes `file_index.json`, and redirects back to the library.
+pub async fn action_effective_apply(
+    State(state): State<Arc<AppState>>,
+    Form(form): Form<BTreeMap<String, String>>,
+) -> Result<Redirect> {
+    let vendor = form.get("vendor").cloned().unwrap_or_default();
+    let library = form.get("library").cloned().unwrap_or_default();
+    let business_ip = form.get("ip").filter(|s| !s.trim().is_empty()).cloned();
+    if vendor.is_empty() || library.is_empty() {
+        return Err(WorkbenchError::BadRequest(
+            "vendor and library are required".to_string(),
+        ));
+    }
+    let work = state.work_root.clone();
+    let v_c = vendor.clone();
+    let l_c = library.clone();
+    let ip_c = business_ip.clone();
+    let new_rev = tokio::task::spawn_blocking(move || -> Result<Option<String>> {
+        let folder = library_folder(&work, &v_c, &l_c)?;
+        let draft_path = folder.join(draft_filename(ip_c.as_deref()));
+        if !draft_path.is_file() {
+            return Err(WorkbenchError::BadRequest(
+                "未找到待确认的有效版预览草稿，请重新预览后再发布".to_string(),
+            ));
+        }
+        let draft = (*read_json_readonly(&draft_path, None)?).clone();
+        let changes = draft
+            .get("changes")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        if changes.is_empty() {
+            let _ = fs::remove_file(&draft_path);
+            return Ok(None);
+        }
+
+        let history = load_effective_history(&folder, &l_c, ip_c.as_deref())?;
+        let (last_num, _, parent_ev) = history.last().ok_or_else(|| {
+            WorkbenchError::BadRequest("当前库缺少父有效版本，无法发布变更".to_string())
+        })?;
+        let current_latest = parent_ev
+            .get("revision")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let draft_parent = draft.get("parent").and_then(Value::as_str).unwrap_or("");
+        if !draft_parent.is_empty() && current_latest != draft_parent {
+            return Err(WorkbenchError::Conflict {
+                message: format!(
+                    "父有效版本已从 {draft_parent} 变更为 {current_latest}，请重新预览"
+                ),
+                active_job: None,
+            });
+        }
+
+        let next_num = last_num + 1;
+        let rev_id = format!("rev_{next_num:04}");
+        let now = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        let eff_dir = if let Some(ref ip) = ip_c {
+            folder.join("tracks").join(ip).join("effective")
+        } else {
+            folder.join("effective")
+        };
+        fs::create_dir_all(&eff_dir)?;
+        let fname = format!("effective_{l_c}_{next_num:03}.json");
+        let eff_path = eff_dir.join(&fname);
+
+        let proposed_views = draft
+            .get("proposed_views")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        let ev_changes: Vec<Value> = changes
+            .iter()
+            .map(|c| {
+                let kind = if c["before"].is_null() {
+                    "ADDED"
+                } else if c["after"].is_null() {
+                    "REMOVED"
+                } else {
+                    "UPDATED"
+                };
+                json!({
+                    "kind": kind,
+                    "view": c["view"],
+                    "path": c["path"],
+                    "before": c["before"],
+                    "after": c["after"],
+                })
+            })
+            .collect();
+        let mut doc = json!({
+            "schema_version": "1.0",
+            "vendor": v_c,
+            "library": l_c,
+            "revision": rev_id,
+            "parent_revision": current_latest,
+            "created_at": now,
+            "trigger": format!("manual_{}", draft.get("action").and_then(Value::as_str).unwrap_or("edit")),
+            "views": proposed_views,
+            "changes": ev_changes,
+        });
+        if let Some(ref ip) = ip_c
+            && let Some(obj) = doc.as_object_mut()
+        {
+            obj.insert("business_ip".into(), json!(ip));
+        }
+        write_json_atomic(&eff_path, &doc, false)?;
+
+        let ptr_path = if let Some(ref ip) = ip_c {
+            folder.join("tracks").join(ip).join("latest_effective.json")
+        } else {
+            folder.join("latest_effective.json")
+        };
+        let ptr_rel = eff_path
+            .strip_prefix(&folder)
+            .unwrap_or(&eff_path)
+            .to_string_lossy()
+            .to_string();
+        write_json_atomic(
+            &ptr_path,
+            &json!({
+                "revision": rev_id,
+                "file": ptr_rel,
+                "updated_at": now,
+            }),
+            false,
+        )?;
+
+        let log_dir = folder.join("log");
+        fs::create_dir_all(&log_dir)?;
+        let audit_path = log_dir.join("effective_operations.tsv");
+        let header_needed = !audit_path.is_file();
+        let mut line = String::new();
+        if header_needed {
+            line.push_str("timestamp\trevision\tparent\taction\tchanges\n");
+        }
+        line.push_str(&format!(
+            "{now}\t{rev_id}\t{current_latest}\tmanual_{}\t{}\n",
+            draft.get("action").and_then(Value::as_str).unwrap_or("edit"),
+            changes.len()
+        ));
+        use std::io::Write;
+        let mut f = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&audit_path)?;
+        f.write_all(line.as_bytes())?;
+
+        let _ = fs::remove_file(&draft_path);
+        let _ = refresh_index(&work, &v_c, &l_c, false);
+        Ok(Some(rev_id))
+    })
+    .await
+    .map_err(|e| WorkbenchError::Internal(e.to_string()))??;
+
+    let mut q = format!("/path/library?vendor={vendor}&library={library}");
+    if let Some(ip) = business_ip {
+        q.push_str(&format!("&ip={ip}"));
+    }
+    if let Some(rev) = new_rev {
+        q.push_str(&format!("&revision={rev}"));
+    }
+    Ok(Redirect::to(&q))
 }
 
 // =========================================================================
@@ -650,7 +1025,10 @@ pub async fn api_library_members_get(
     let library = params.get("library").cloned().unwrap_or_default();
     let ip = params.get("ip").filter(|s| !s.is_empty()).cloned();
     let rev_req = params.get("revision").filter(|s| !s.is_empty()).cloned();
+    let bl_req = params.get("baseline").filter(|s| !s.is_empty()).cloned();
     let view_f = params.get("view").cloned().unwrap_or_default().to_uppercase();
+    let diff_f = params.get("diff").cloned().unwrap_or_default().to_lowercase();
+    let content_f = params.get("content").cloned().unwrap_or_default().to_uppercase();
     let q = params.get("q").cloned().unwrap_or_default().to_lowercase();
     let page: usize = params
         .get("page")
@@ -666,72 +1044,62 @@ pub async fn api_library_members_get(
     let work = state.work_root.clone();
 
     let val = tokio::task::spawn_blocking(move || -> Result<Value> {
-        let folder = library_folder(&work, &vendor, &library)?;
-        let deliveries = load_deliveries(&folder, &vendor, &library).unwrap_or_default();
-        let history = load_effective_history(&folder, &library, ip.as_deref()).unwrap_or_default();
-        let target_ev = match rev_req.as_deref() {
-            Some(r) => history
-                .iter()
-                .find(|(_, _, ev)| ev.get("revision").and_then(Value::as_str) == Some(r))
-                .map(|(_, _, ev)| ev),
-            None => history.last().map(|(_, _, ev)| ev),
-        };
-        let mut all_rows = Vec::new();
-        let mut view_counts: BTreeMap<String, usize> = BTreeMap::new();
-        if let Some(ev) = target_ev
-            && let Some(vs) = ev.get("views").and_then(Value::as_object)
-        {
-            for (vw, vmap) in vs {
-                if let Some(obj) = vmap.as_object() {
-                    for (ver, arr) in obj {
-                        let d_root = deliveries
-                            .get(ver)
-                            .and_then(|d| d.get("root"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("");
-                        for rel in arr.as_array().into_iter().flatten().filter_map(Value::as_str) {
-                            *view_counts.entry(vw.clone()).or_insert(0) += 1;
-                            if !view_f.is_empty() && vw.to_uppercase() != view_f {
-                                continue;
-                            }
-                            if !q.is_empty()
-                                && !rel.to_lowercase().contains(&q)
-                                && !ver.to_lowercase().contains(&q)
-                                && !vw.to_lowercase().contains(&q)
-                            {
-                                continue;
-                            }
-                            all_rows.push(json!({
-                                "view": vw,
-                                "relative_path": rel,
-                                "path": if d_root.is_empty() { rel.to_string() } else { format!("{d_root}/{rel}") },
-                                "version": ver,
-                                "diff_status": "INHERITED",
-                                "content_status": "NOT_COMPARED",
-                                "parse_status": "NOT_CHECKED",
-                            }));
-                        }
-                    }
-                }
+        let rm = crate::ssr_views::build_library_members_readmodel(
+            &work,
+            &vendor,
+            &library,
+            ip.as_deref(),
+            rev_req.as_deref(),
+            bl_req.as_deref(),
+        )?;
+        let all_unfiltered = rm["rows"].as_array().cloned().unwrap_or_default();
+        let total_all = all_unfiltered.len();
+        let mut filtered: Vec<Value> = Vec::new();
+        for row in all_unfiltered {
+            let vw = row["view"].as_str().unwrap_or("");
+            let rel = row["relative_path"].as_str().unwrap_or("");
+            let ver = row["version"].as_str().unwrap_or("");
+            let ds = row["diff_status"].as_str().unwrap_or("");
+            let cc = row["content_code"].as_str().unwrap_or("");
+            if !view_f.is_empty() && vw.to_uppercase() != view_f {
+                continue;
             }
+            if !diff_f.is_empty() && diff_f != "all" && ds.to_lowercase() != diff_f {
+                continue;
+            }
+            if !content_f.is_empty() && cc.to_uppercase() != content_f {
+                continue;
+            }
+            if !q.is_empty()
+                && !rel.to_lowercase().contains(&q)
+                && !ver.to_lowercase().contains(&q)
+                && !vw.to_lowercase().contains(&q)
+            {
+                continue;
+            }
+            filtered.push(row);
         }
-        let total = all_rows.len();
-        let total_pages = (total + page_size - 1).max(1) / page_size;
-        let start = (page - 1).saturating_mul(page_size).min(total);
-        let end = (start + page_size).min(total);
-        let slice = all_rows[start..end].to_vec();
+        let matched = filtered.len();
+        let total_pages = (matched + page_size - 1).max(1) / page_size;
+        let start = (page - 1).saturating_mul(page_size).min(matched);
+        let end = (start + page_size).min(matched);
+        let slice = filtered[start..end].to_vec();
         Ok(json!({
             "ok": true,
-            "revision": target_ev.and_then(|e| e.get("revision")).cloned().unwrap_or(Value::Null),
-            "total": total,
-            "matched": total,
+            "revision": rm["revision"],
+            "total": matched,
+            "total_all": total_all,
+            "matched": matched,
             "page": page,
             "pages": total_pages,
             "total_pages": total_pages,
             "page_size": page_size,
             "has_prev": page > 1,
             "has_next": page < total_pages,
-            "view_counts": view_counts,
+            "view_counts": rm["view_counts"],
+            "diff_counts": rm["diff_counts"],
+            "content_counts": rm["content_counts"],
+            "has_content_variety": rm["has_content_variety"],
             "rows": slice,
             "items": slice,
         }))
@@ -826,63 +1194,211 @@ pub async fn api_pvt_rc_test_post(Json(body): Json<PvtRcTestBody>) -> Json<Value
 // 4. Ops, Portal, Formal & Legacy Read-Only Compatibility APIs
 // =========================================================================
 
+fn html_esc(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
 pub async fn api_portal_sync_post(State(state): State<Arc<AppState>>) -> Result<Json<Value>> {
     let work = state.work_root.clone();
     let val = tokio::task::spawn_blocking(move || -> Result<Value> {
-        let mut libs = query_libraries(&work, None, None).unwrap_or_default();
-        if libs.is_empty() {
-            for (v, l, folder) in discover_libraries(&work) {
-                let hist = load_effective_history(&folder, &l, None).unwrap_or_default();
-                let latest_rev = hist
-                    .last()
-                    .and_then(|(_, _, ev)| ev.get("revision").and_then(Value::as_str))
-                    .unwrap_or("—")
-                    .to_string();
-                let acc = acceptance_status(&work, &v, &l, 1, None)
-                    .ok()
-                    .and_then(|a| {
-                        a.get("accepted_revision")
-                            .and_then(Value::as_str)
-                            .map(ToString::to_string)
-                    })
-                    .unwrap_or_else(|| "待签核".to_string());
-                libs.push(json!({
-                    "vendor": v,
-                    "library": l,
-                    "latest_revision": latest_rev,
-                    "accepted_revision": acc,
-                    "latest_verdict": "—",
-                }));
-            }
-        }
+        let started = std::time::Instant::now();
+        let discovered = discover_libraries(&work);
         let portal_dir = work.join("portal");
         fs::create_dir_all(&portal_dir)?;
         let now = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
-        let mut rows = String::new();
-        for l in &libs {
-            rows.push_str(&format!(
-                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
-                l["vendor"].as_str().unwrap_or(""),
-                l["library"].as_str().unwrap_or(""),
-                l["latest_revision"].as_str().unwrap_or("—"),
-                l["accepted_revision"].as_str().unwrap_or("待签核"),
-                l["latest_verdict"].as_str().unwrap_or("—"),
+
+        let mut index_rows = String::new();
+        let mut details_rendered = 0usize;
+        let mut reports_materialized = 0usize;
+        let mut manifest_libs: Vec<Value> = Vec::new();
+
+        for (v, l, folder) in &discovered {
+            let deliveries = load_deliveries(folder, v, l).unwrap_or_default();
+            let hist = load_effective_history(folder, l, None).unwrap_or_default();
+            let latest_rev = hist
+                .last()
+                .and_then(|(_, _, ev)| ev.get("revision").and_then(Value::as_str))
+                .unwrap_or("—")
+                .to_string();
+            let acc_rev = acceptance_status(&work, v, l, 1, None)
+                .ok()
+                .and_then(|a| {
+                    a.get("accepted_revision")
+                        .and_then(Value::as_str)
+                        .map(ToString::to_string)
+                })
+                .unwrap_or_else(|| "待签核".to_string());
+
+            // Collect & materialize offline HTML check reports for this library
+            let mut check_entries: Vec<(String, String, String, String, String)> = Vec::new();
+            let log_dir = folder.join("log");
+            let mut check_files: Vec<PathBuf> = Vec::new();
+            if log_dir.is_dir() {
+                for ent in fs::read_dir(&log_dir).into_iter().flatten().flatten() {
+                    let p = ent.path();
+                    let fname = p
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("")
+                        .to_string();
+                    if fname.starts_with("check_") && fname.ends_with(".json") && !is_symlink(&p) {
+                        check_files.push(p);
+                    }
+                }
+            }
+            check_files.sort();
+            let rep_dir = portal_dir.join("reports").join(v).join(l);
+            for cp in check_files.iter().rev() {
+                if let Ok(doc) = read_json_readonly(cp, None) {
+                    let stem = cp
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("check")
+                        .to_string();
+                    let rev = doc
+                        .get("revision")
+                        .and_then(Value::as_str)
+                        .unwrap_or("—")
+                        .to_string();
+                    let run_at = doc
+                        .get("run_at")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let bl = doc.get("baseline").and_then(Value::as_str);
+                    let vm = qor_reporting::build_report_viewmodel(&doc, bl);
+                    let verdict = vm.verdict.clone();
+                    let rel_rep = format!("reports/{v}/{l}/{stem}.html");
+                    if let Ok(rep_html) = qor_reporting::render_offline_html(&vm) {
+                        fs::create_dir_all(&rep_dir)?;
+                        fs::write(rep_dir.join(format!("{stem}.html")), rep_html)?;
+                        reports_materialized += 1;
+                    }
+                    check_entries.push((stem, rev, verdict, run_at, rel_rep));
+                }
+            }
+
+            let latest_verdict = check_entries
+                .first()
+                .map(|x| x.2.clone())
+                .unwrap_or_else(|| "—".to_string());
+            let latest_rep_link = check_entries
+                .first()
+                .map(|x| format!("<a href=\"{}\">离线报告</a>", html_esc(&x.4)))
+                .unwrap_or_else(|| "<span style=\"color:#64748b\">—</span>".to_string());
+
+            // Render per-library offline detail HTML
+            let lib_dir = portal_dir.join("libraries").join(v);
+            fs::create_dir_all(&lib_dir)?;
+            let mut rev_rows = String::new();
+            for (_, _, ev) in hist.iter().rev() {
+                let r = ev.get("revision").and_then(Value::as_str).unwrap_or("—");
+                let src = infer_effective_source_version(ev).unwrap_or_else(|| "—".to_string());
+                let at = ev.get("created_at").and_then(Value::as_str).unwrap_or("—");
+                let mcnt = flatten_effective_views(ev).len();
+                rev_rows.push_str(&format!(
+                    "<tr><td><code>{}</code></td><td><code>{}</code></td><td>{}</td><td>{}</td></tr>",
+                    html_esc(r),
+                    html_esc(&src),
+                    mcnt,
+                    html_esc(at),
+                ));
+            }
+            let mut rep_rows = String::new();
+            for (stem, rev, verdict, run_at, rel_rep) in &check_entries {
+                rep_rows.push_str(&format!(
+                    "<tr><td><code>{}</code></td><td>{}</td><td>{}</td><td><a href=\"../../{}\">打开离线报告</a></td></tr>",
+                    html_esc(rev),
+                    html_esc(verdict),
+                    html_esc(run_at),
+                    html_esc(rel_rep),
+                ));
+                let _ = stem;
+            }
+            let lib_html = format!(
+                "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>{v_e} / {l_e} · 离线库详情</title><style>body{{font-family:system-ui,sans-serif;max-width:1100px;margin:24px auto;padding:0 16px;color:#0f172a}}table{{width:100%;border-collapse:collapse;margin:12px 0 24px}}th,td{{border:1px solid #cbd5e1;padding:8px 10px;text-align:left;font-size:13px}}th{{background:#f8fafc}}.kpi{{display:flex;gap:16px;flex-wrap:wrap;margin:12px 0}}.kpi div{{border:1px solid #cbd5e1;border-radius:8px;padding:10px 14px;background:#f8fafc}}a{{color:#0f766e}}</style></head><body><p><a href=\"../../index.html\">← 返回离线门户总览</a> · <a href=\"/path/library?vendor={v_e}&library={l_e}\">打开在线工作台</a></p><h1>{v_e} / {l_e}</h1><div class=\"kpi\"><div><strong>RAW 交付</strong><br>{del_n} 批</div><div><strong>最新有效版</strong><br><code>{lrev_e}</code></div><div><strong>已人工签核</strong><br><code>{acc_e}</code></div><div><strong>最新质检</strong><br>{verd_e}</div></div><h2>有效版本历史（{rev_n} 版）</h2><table><thead><tr><th>有效版</th><th>来源交付</th><th>成员数</th><th>生成时间</th></tr></thead><tbody>{rev_rows}</tbody></table><h2>离线质量检查报告（{rep_n} 份）</h2><table><thead><tr><th>有效版</th><th>结论</th><th>执行时间</th><th>离线报告</th></tr></thead><tbody>{rep_rows}</tbody></table></body></html>",
+                v_e = html_esc(v),
+                l_e = html_esc(l),
+                del_n = deliveries.len(),
+                lrev_e = html_esc(&latest_rev),
+                acc_e = html_esc(&acc_rev),
+                verd_e = html_esc(&latest_verdict),
+                rev_n = hist.len(),
+                rep_n = check_entries.len(),
+                rev_rows = if rev_rows.is_empty() {
+                    "<tr><td colspan=\"4\">尚未生成有效版本</td></tr>".to_string()
+                } else {
+                    rev_rows
+                },
+                rep_rows = if rep_rows.is_empty() {
+                    "<tr><td colspan=\"4\">暂无质量检查报告</td></tr>".to_string()
+                } else {
+                    rep_rows
+                },
+            );
+            fs::write(lib_dir.join(format!("{l}.html")), lib_html)?;
+            details_rendered += 1;
+
+            let detail_rel = format!("libraries/{v}/{l}.html");
+            index_rows.push_str(&format!(
+                "<tr><td>{}</td><td><a href=\"{}\"><strong>{}</strong></a></td><td>{}</td><td><code>{}</code></td><td><code>{}</code></td><td>{}</td><td>{}</td></tr>",
+                html_esc(v),
+                html_esc(&detail_rel),
+                html_esc(l),
+                deliveries.len(),
+                html_esc(&latest_rev),
+                html_esc(&acc_rev),
+                html_esc(&latest_verdict),
+                latest_rep_link,
             ));
+            manifest_libs.push(json!({
+                "vendor": v,
+                "library": l,
+                "deliveries": deliveries.len(),
+                "revisions": hist.len(),
+                "latest_revision": latest_rev,
+                "accepted_revision": acc_rev,
+                "latest_verdict": latest_verdict,
+                "detail_html": detail_rel,
+                "reports_count": check_entries.len(),
+            }));
         }
-        let html = format!(
-            "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>AI LIB 静态总览门户</title><style>body{{font-family:system-ui,sans-serif;max-width:1100px;margin:24px auto;padding:0 16px;color:#0f172a}}table{{width:100%;border-collapse:collapse;margin-top:16px}}th,td{{border:1px solid #cbd5e1;padding:8px 10px;text-align:left;font-size:13px}}th{{background:#f8fafc}}</style></head><body><h1>AI LIB 离线静态总览门户</h1><p>生成时间：{now} · 共 {} 个库 · <a href=\"/\">返回在线工作台</a></p><table><thead><tr><th>Vendor</th><th>Library</th><th>最新有效版</th><th>已签核版</th><th>质检结论</th></tr></thead><tbody>{rows}</tbody></table></body></html>",
-            libs.len()
+
+        let index_path = portal_dir.join("index.html");
+        let index_html = format!(
+            "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>AI LIB 静态总览门户</title><style>body{{font-family:system-ui,sans-serif;max-width:1180px;margin:24px auto;padding:0 16px;color:#0f172a}}table{{width:100%;border-collapse:collapse;margin-top:16px}}th,td{{border:1px solid #cbd5e1;padding:8px 10px;text-align:left;font-size:13px}}th{{background:#f8fafc}}a{{color:#0f766e}}</style></head><body><h1>AI LIB 离线静态总览门户</h1><p>生成时间：{now} · 共 {} 个库 · 离线详情 {} 份 · 离线报告 {} 份 · <a href=\"/\">返回在线工作台</a></p><table><thead><tr><th>Vendor</th><th>Library（离线详情）</th><th>交付数</th><th>最新有效版</th><th>已签核版</th><th>质检结论</th><th>最新离线报告</th></tr></thead><tbody>{index_rows}</tbody></table></body></html>",
+            discovered.len(),
+            details_rendered,
+            reports_materialized,
         );
-        fs::write(portal_dir.join("index.html"), html)?;
+        fs::write(&index_path, index_html)?;
+        let elapsed_ms = started.elapsed().as_millis() as u64;
         write_json_atomic(
             &portal_dir.join("manifest.json"),
-            &json!({"generated_at": now, "libraries": libs.len(), "engine": "rust"}),
+            &json!({
+                "generated_at": now,
+                "engine": "rust",
+                "libraries": discovered.len(),
+                "details_rendered": details_rendered,
+                "details_skipped": 0,
+                "reports_materialized": reports_materialized,
+                "elapsed_ms": elapsed_ms,
+                "items": manifest_libs,
+            }),
             false,
         )?;
         Ok(json!({
             "ok": true,
             "generated_at": now,
-            "libraries": libs.len(),
+            "elapsed_ms": elapsed_ms,
+            "index_html": index_path.to_string_lossy(),
+            "libraries": discovered.len(),
+            "details_rendered": details_rendered,
+            "details_skipped": 0,
+            "reports_materialized": reports_materialized,
             "portal_url": "/portal/index.html",
         }))
     })
@@ -1379,6 +1895,17 @@ pub async fn api_dry_run_files_get(
     let ver_filter = params.get("version").cloned().unwrap_or_default();
     let view_filter = params.get("view").cloned().unwrap_or_default().to_uppercase();
     let q = params.get("q").cloned().unwrap_or_default().to_lowercase();
+    let page: usize = params
+        .get("page")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(1)
+        .max(1);
+    let page_size: usize = params
+        .get("page_size")
+        .or_else(|| params.get("limit"))
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(200)
+        .clamp(1, 1000);
     let work = state.work_root.clone();
 
     let val = tokio::task::spawn_blocking(move || -> Result<Value> {
@@ -1417,6 +1944,13 @@ pub async fn api_dry_run_files_get(
             }
         }
 
+        let total = files.len();
+        let total_pages = (total + page_size - 1).max(1) / page_size;
+        let clamped_page = page.min(total_pages);
+        let start = (clamped_page - 1).saturating_mul(page_size).min(total);
+        let end = (start + page_size).min(total);
+        let page_slice = files[start..end].to_vec();
+
         // Report metadata if fixed dry-run report already exists
         let fixed_json = folder.join("log").join(qor_application::DRY_RUN_REPORT_JSON);
         let existing_report = if fixed_json.is_file() && !is_symlink(&fixed_json) {
@@ -1424,6 +1958,7 @@ pub async fn api_dry_run_files_get(
                 json!({
                     "exists": true,
                     "run_at": rep.get("run_at").cloned().unwrap_or(Value::Null),
+                    "business_ip": rep.get("business_ip").cloned().unwrap_or(Value::Null),
                     "selected_count": rep.get("selected_files").and_then(Value::as_array).map(Vec::len).unwrap_or(0),
                     "summary": rep.get("summary").cloned().unwrap_or(Value::Null),
                     "view_url": format!("/path/check/view?vendor={vendor}&library={library}&name={}", qor_application::DRY_RUN_REPORT_JSON),
@@ -1441,8 +1976,13 @@ pub async fn api_dry_run_files_get(
             "library": library,
             "versions": versions,
             "views": views_set.into_iter().collect::<Vec<_>>(),
-            "total": files.len(),
-            "files": files,
+            "total": total,
+            "page": clamped_page,
+            "page_size": page_size,
+            "total_pages": total_pages,
+            "has_prev": clamped_page > 1,
+            "has_next": clamped_page < total_pages,
+            "files": page_slice,
             "existing_report": existing_report,
         }))
     })

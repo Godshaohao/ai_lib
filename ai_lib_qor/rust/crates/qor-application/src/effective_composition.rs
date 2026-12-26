@@ -24,10 +24,18 @@ pub struct FileChoice {
     pub path: String,
 }
 
+fn deserialize_kind_or_default<'de, D>(deserializer: D) -> std::result::Result<PackageKind, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let opt = Option::<PackageKind>::deserialize(deserializer)?;
+    Ok(opt.unwrap_or_default())
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeliveryRule {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_kind_or_default")]
     pub kind: PackageKind,
     #[serde(default)]
     pub excluded_files: Vec<FileChoice>,
@@ -40,7 +48,7 @@ pub struct DeliveryRule {
 pub struct CompositionPlan {
     #[serde(default)]
     pub rules: BTreeMap<String, DeliveryRule>,
-    #[serde(default)]
+    #[serde(default, alias = "final_excluded_files")]
     pub excluded_members: Vec<FileChoice>,
 }
 

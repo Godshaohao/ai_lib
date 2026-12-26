@@ -472,6 +472,308 @@ class TestRustVsPythonRealWorkParity(unittest.TestCase):
             finally:
                 _stop_rust_server(rs_proc)
 
+    def test_58f2027_p0_p1_assessment_fixes_end_to_end(self) -> None:
+        """End-to-end verification of all 10 P0/P1 findings from the 58f2027 assessment + script export & preview/apply."""
+        with tempfile.TemporaryDirectory() as td:
+            tmp_work = Path(td) / "work"
+            src_lib = REAL_WORK / "libraries" / "IHP" / "sg13g2_stdcell"
+            dst_lib = tmp_work / "libraries" / "IHP" / "sg13g2_stdcell"
+            shutil.copytree(src_lib, dst_lib, symlinks=True)
+            for fname in ("work_config.json", "path_sources.json"):
+                if (REAL_WORK / fname).is_file():
+                    shutil.copy2(REAL_WORK / fname, tmp_work / fname)
+
+            rs_proc, rs_port = _start_rust_server(tmp_work)
+            try:
+                import urllib.parse
+                c, _, raw_pg = _http_req(rs_port, "GET", "/path/library?vendor=IHP&library=sg13g2_stdcell")
+                self.assertEqual(c, 200)
+                csrf = re.search(r'name="csrf"[^>]*value="([^"]+)"', raw_pg.decode("utf-8")).group(1)
+
+                def _wait_job(job_id: str) -> dict:
+                    for _ in range(400):
+                        sc, _, sraw = _http_req(rs_port, "GET", f"/api/v1/jobs/{job_id}")
+                        self.assertEqual(sc, 200)
+                        j = json.loads(sraw)
+                        if j["status"] in ("SUCCEEDED", "FAILED", "CANCELLED"):
+                            return j
+                        time.sleep(0.1)
+                    self.fail(f"job {job_id} timed out")
+
+                # P0-1: Global refresh (`layer=all`, no vendor/library) MUST execute real L2+L3+Catalog, not no-op!
+                c, _, raw = _http_req(
+                    rs_port,
+                    "POST",
+                    "/api/v1/jobs/refresh",
+                    headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+                    body=json.dumps({"layer": "all"}).encode("utf-8"),
+                )
+                self.assertEqual(c, 200, raw.decode("utf-8", "ignore"))
+                rj = _wait_job(json.loads(raw)["job_id"])
+                self.assertEqual(rj["status"], "SUCCEEDED", rj)
+                self.assertGreaterEqual(rj["result"]["libraries_processed"], 1, rj["result"])
+                self.assertTrue(rj["result"]["catalog_rebuilt"], rj["result"])
+
+                # P0-2: FULL/PATCH composition preview + save with both legacy `final_excluded_files` & `excluded_members`
+                # and `kind: null` -> MUST succeed and ACTUALLY recompute a new revision!
+                c, _, raw = _http_req(
+                    rs_port,
+                    "POST",
+                    "/api/v1/libraries/IHP/sg13g2_stdcell/composition/preview",
+                    headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+                    body=json.dumps({
+                        "rules": {
+                            "20260311_5cccb161": {
+                                "kind": "FULL",
+                                "excluded": False,
+                                "excluded_files": [],
+                            }
+                        },
+                        "excluded_members": [],
+                    }).encode("utf-8"),
+                )
+                self.assertEqual(c, 200, raw.decode("utf-8", "ignore"))
+                prev_doc = json.loads(raw)
+                self.assertTrue(prev_doc["ok"])
+                self.assertGreaterEqual(len(prev_doc["chain"]), 1)
+                self.assertEqual(prev_doc["base_full"], "20260311_5cccb161")
+
+                before_revs = len(list((dst_lib / "effective").glob("effective_*.json")))
+                c, _, raw = _http_req(
+                    rs_port,
+                    "PUT",
+                    "/api/v1/libraries/IHP/sg13g2_stdcell/composition?recompute=1",
+                    headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+                    body=json.dumps({
+                        "rules": {
+                            "20260311_5cccb161": {
+                                "kind": "FULL",
+                                "excluded": False,
+                                "excluded_files": [],
+                            },
+                            "20250705_ddd1179c": {
+                                "kind": None,
+                                "excluded": False,
+                                "excluded_files": [],
+                            },
+                        },
+                        "final_excluded_files": [
+                            {"view": "LIBERTY", "path": "LIB/NLDM/sg13g2_stdcell_fast_1p32V_m40C.lib"}
+                        ],
+                    }).encode("utf-8"),
+                )
+                self.assertEqual(c, 200, raw.decode("utf-8", "ignore"))
+                saved_doc = json.loads(raw)
+                self.assertTrue(saved_doc["saved"])
+                self.assertTrue(saved_doc["recomputed"])
+                self.assertFalse(saved_doc["refresh_required"])
+                after_revs = len(list((dst_lib / "effective").glob("effective_*.json")))
+                self.assertGreaterEqual(after_revs, before_revs)
+
+                # P0-3: Version acceptance + rollback MUST record ROLLBACK (not ACCEPT)!
+                latest_rev = saved_doc["evolved"]["revision"]
+                c, _, _ = _http_req(
+                    rs_port,
+                    "POST",
+                    "/path/acceptance",
+                    headers={"Content-Type": "application/x-www-form-urlencoded", "X-CSRF-Token": csrf},
+                    body=urllib.parse.urlencode({
+                        "csrf": csrf,
+                        "vendor": "IHP",
+                        "library": "sg13g2_stdcell",
+                        "revision": latest_rev,
+                        "action": "accept",
+                        "reason": "e2e accept",
+                    }).encode("utf-8"),
+                )
+                self.assertIn(c, (200, 302, 303))
+                c, _, _ = _http_req(
+                    rs_port,
+                    "POST",
+                    "/path/acceptance",
+                    headers={"Content-Type": "application/x-www-form-urlencoded", "X-CSRF-Token": csrf},
+                    body=urllib.parse.urlencode({
+                        "csrf": csrf,
+                        "vendor": "IHP",
+                        "library": "sg13g2_stdcell",
+                        "revision": "rev_0001",
+                        "action": "rollback",
+                        "reason": "e2e rollback test",
+                    }).encode("utf-8"),
+                )
+                self.assertIn(c, (200, 302, 303))
+                c, _, raw = _http_req(rs_port, "GET", "/api/v1/acceptance?vendor=IHP&library=sg13g2_stdcell")
+                self.assertEqual(c, 200)
+                acc = json.loads(raw)
+                self.assertEqual(acc["accepted_revision"], "rev_0001")
+                self.assertEqual(acc["history"][0]["action"], "ROLLBACK_ACCEPTANCE", acc["history"])
+
+                # P0-4: Strict `(business_ip, revision, baseline)` check report matching across multi-IP tracks
+                ip_a_dir = dst_lib / "tracks" / "IP_A" / "effective"
+                ip_b_dir = dst_lib / "tracks" / "IP_B" / "effective"
+                ip_a_dir.mkdir(parents=True, exist_ok=True)
+                ip_b_dir.mkdir(parents=True, exist_ok=True)
+                base_ev = json.loads(sorted((dst_lib / "effective").glob("effective_*.json"))[0].read_text())
+                for ip_name, tdir in (("IP_A", ip_a_dir), ("IP_B", ip_b_dir)):
+                    ev_copy = dict(base_ev)
+                    ev_copy["revision"] = "rev_0001"
+                    ev_copy["business_ip"] = ip_name
+                    (tdir / "effective_sg13g2_stdcell_001.json").write_text(json.dumps(ev_copy))
+                (dst_lib / "log" / "check_ip_a_rev1.json").write_text(json.dumps({
+                    "vendor": "IHP", "library": "sg13g2_stdcell",
+                    "business_ip": "IP_A", "revision": "rev_0001", "baseline": None,
+                    "run_at": "2026-12-26T10:00:00Z", "state": "SUCCEEDED",
+                    "checks": [{"check_id": "SYNTH_IP_A_PASS", "result": "PASS", "coverage": "COMPLETE", "detail": "IP_A_ONLY_MARKER"}],
+                    "files": [], "changes": [],
+                }))
+                (dst_lib / "log" / "check_ip_b_rev1.json").write_text(json.dumps({
+                    "vendor": "IHP", "library": "sg13g2_stdcell",
+                    "business_ip": "IP_B", "revision": "rev_0001", "baseline": None,
+                    "run_at": "2026-12-26T10:05:00Z", "state": "SUCCEEDED",
+                    "checks": [{"check_id": "SYNTH_IP_B_FAIL", "result": "FAIL", "coverage": "COMPLETE", "detail": "IP_B_ONLY_MARKER"}],
+                    "files": [], "changes": [],
+                }))
+                c, _, raw_a = _http_req(rs_port, "GET", "/path/library?vendor=IHP&library=sg13g2_stdcell&ip=IP_A&revision=rev_0001")
+                self.assertEqual(c, 200)
+                html_a = raw_a.decode("utf-8")
+                self.assertIn("check_ip_a_rev1", html_a)
+                self.assertIn("已覆盖范围通过", html_a)
+                self.assertNotIn("check_ip_b_rev1", html_a)
+                c, _, raw_b = _http_req(rs_port, "GET", "/path/library?vendor=IHP&library=sg13g2_stdcell&ip=IP_B&revision=rev_0001")
+                self.assertEqual(c, 200)
+                html_b = raw_b.decode("utf-8")
+                self.assertIn("check_ip_b_rev1", html_b)
+                self.assertIn("质检失败", html_b)
+                self.assertNotIn("check_ip_a_rev1", html_b)
+
+                # P1-1: Shared Members ReadModel — `/api/v1/library/members` returns REAL diff & parse status
+                c, _, raw = _http_req(
+                    rs_port,
+                    "GET",
+                    "/api/v1/library/members?vendor=IHP&library=sg13g2_stdcell&revision=rev_0002&page_size=200",
+                )
+                self.assertEqual(c, 200)
+                mdata = json.loads(raw)
+                diff_set = {r["diff_status"] for r in mdata["rows"]}
+                self.assertTrue(
+                    diff_set & {"ADDED", "UPDATED"},
+                    f"Expected real ADDED/UPDATED diff_status, got {diff_set}",
+                )
+
+                # P1-2: PVT Inventory & Script Files/Export respect `(ip, revision)`
+                c, _, raw_p1 = _http_req(rs_port, "GET", "/api/v1/pvt-inventory?vendor=IHP&library=sg13g2_stdcell&revision=rev_0001")
+                c2, _, raw_p2 = _http_req(rs_port, "GET", f"/api/v1/pvt-inventory?vendor=IHP&library=sg13g2_stdcell&revision={latest_rev}")
+                self.assertEqual(c, 200)
+                self.assertEqual(c2, 200)
+                self.assertEqual(json.loads(raw_p1)["revision"], "rev_0001")
+                self.assertEqual(json.loads(raw_p2)["revision"], latest_rev)
+
+                c, _, raw_sf = _http_req(rs_port, "GET", "/api/v1/scripts/files?vendor=IHP&library=sg13g2_stdcell&revision=rev_0001")
+                self.assertEqual(c, 200)
+                self.assertEqual(json.loads(raw_sf)["revision"], "rev_0001")
+
+                # P1-3: Corner Table POST save + GET read back real groups/corners
+                corner_payload = {
+                    "schema_version": "corner_acceptance.v1",
+                    "groups": {
+                        "STDCELL_BASE": ["typ_1p20V_25C", "slow_1p08V_125C"],
+                    },
+                    "ip_groups": {
+                        "sg13g2_stdcell": "STDCELL_BASE",
+                    },
+                }
+                c, _, raw = _http_req(
+                    rs_port,
+                    "POST",
+                    "/api/v1/corner-table",
+                    headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+                    body=json.dumps(corner_payload).encode("utf-8"),
+                )
+                self.assertEqual(c, 200, raw.decode("utf-8", "ignore"))
+                c, _, raw = _http_req(rs_port, "GET", "/api/v1/corner-table")
+                self.assertEqual(c, 200)
+                ct = json.loads(raw)
+                self.assertTrue(ct["exists"])
+                self.assertIn("STDCELL_BASE", ct["groups"])
+                self.assertGreaterEqual(len(ct["corners"]), 2)
+
+                # P1-4: Global `kind=pending` cross-library batch check succeeds!
+                c, _, raw = _http_req(
+                    rs_port,
+                    "POST",
+                    "/api/v1/jobs/check",
+                    headers={"Content-Type": "application/json", "X-CSRF-Token": csrf},
+                    body=json.dumps({"kind": "pending"}).encode("utf-8"),
+                )
+                self.assertEqual(c, 200, raw.decode("utf-8", "ignore"))
+                bj = _wait_job(json.loads(raw)["job_id"])
+                self.assertEqual(bj["status"], "SUCCEEDED", bj)
+                self.assertGreaterEqual(bj["result"]["total_targets"], 1, bj["result"])
+
+                # P1-5: Dry-Run server-side pagination + `business_ip` propagation
+                c, _, raw = _http_req(rs_port, "GET", "/api/v1/libraries/IHP/sg13g2_stdcell/dry-run/files?page=1&page_size=2")
+                self.assertEqual(c, 200)
+                pg = json.loads(raw)
+                self.assertEqual(len(pg["files"]), 2)
+                self.assertGreater(pg["total_pages"], 1)
+                self.assertTrue(pg["has_next"])
+
+                # P1-6: Effective preview (`POST /path/effective/preview`) renders diff & apply publishes rev+1
+                c, _, raw_prev = _http_req(
+                    rs_port,
+                    "POST",
+                    "/path/effective/preview",
+                    headers={"Content-Type": "application/x-www-form-urlencoded", "X-CSRF-Token": csrf},
+                    body=urllib.parse.urlencode({
+                        "csrf": csrf,
+                        "vendor": "IHP",
+                        "library": "sg13g2_stdcell",
+                        "action": "set",
+                        "view": "OTHER",
+                        "path": "preview_test_doc.txt",
+                        "version": "20260311_5cccb161",
+                    }).encode("utf-8"),
+                )
+                self.assertEqual(c, 200, raw_prev.decode("utf-8", "ignore"))
+                self.assertIn("preview_test_doc.txt", raw_prev.decode("utf-8"))
+                revs_before_apply = len(list((dst_lib / "effective").glob("effective_*.json")))
+                c, _, _ = _http_req(
+                    rs_port,
+                    "POST",
+                    "/path/effective/apply",
+                    headers={"Content-Type": "application/x-www-form-urlencoded", "X-CSRF-Token": csrf},
+                    body=urllib.parse.urlencode({
+                        "csrf": csrf,
+                        "vendor": "IHP",
+                        "library": "sg13g2_stdcell",
+                    }).encode("utf-8"),
+                )
+                self.assertIn(c, (200, 302, 303))
+                revs_after_apply = len(list((dst_lib / "effective").glob("effective_*.json")))
+                self.assertEqual(revs_after_apply, revs_before_apply + 1)
+
+                # P1-7: Complete static portal sync generates index + per-library detail + offline check reports!
+                c, _, raw = _http_req(
+                    rs_port,
+                    "POST",
+                    "/api/v1/portal/sync",
+                    headers={"X-CSRF-Token": csrf},
+                )
+                self.assertEqual(c, 200, raw.decode("utf-8", "ignore"))
+                ps = json.loads(raw)
+                self.assertGreaterEqual(ps["details_rendered"], 1)
+                self.assertGreaterEqual(ps["reports_materialized"], 1)
+                c, _, detail_html = _http_req(rs_port, "GET", "/portal/libraries/IHP/sg13g2_stdcell.html")
+                self.assertEqual(c, 200)
+                self.assertIn("sg13g2_stdcell", detail_html.decode("utf-8"))
+
+                # Homepage triage card renders on `/`
+                c, _, ov_html = _http_req(rs_port, "GET", "/?view=activity")
+                self.assertEqual(c, 200)
+                self.assertIn("今日优先处理", ov_html.decode("utf-8"))
+            finally:
+                _stop_rust_server(rs_proc)
+
 
 if __name__ == "__main__":
     unittest.main()

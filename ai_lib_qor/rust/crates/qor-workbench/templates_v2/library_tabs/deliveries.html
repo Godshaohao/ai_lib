@@ -30,30 +30,58 @@
         {% if delivery_rows|length > (rev_meta|length) %}
         <button type="button" class="secondary btn-xs" id="comp-rebuild-all" onclick="compRebuildCumulative()" title="将旧单版备份后，按全部 {{ delivery_rows|length }} 批交付逐版累积生成 rev_0001..rev_{{ '%04d'|format(delivery_rows|length) }}（保留 RAW）">按全部 {{ delivery_rows|length }} 批逐版重建有效版</button>
         {% endif %}
+        <label class="text-xs muted" style="display:inline-flex;align-items:center;gap:4px;cursor:pointer" title="保存并生成新有效版后立即运行适用质量检查">
+          <input type="checkbox" id="comp-auto-check"> 重算后自动体检
+        </label>
         <button type="button" class="secondary btn-xs" onclick="compLoad()">刷新属性表</button>
+        <button type="button" class="secondary btn-xs" id="comp-preview-btn" onclick="compPreview()">预览影响</button>
         <button type="button" class="btn-sm" id="comp-save" onclick="compSave()">保存属性并重算有效版</button>
       </div>
     </div>
     <div style="padding:12px 16px">
       <div class="text-xs muted mb-sm">
-        按交付顺序逐版累积替换生成对应有效版（<span class="mono">rev_0001 .. rev_000N</span>）；设为 <strong>FULL</strong> 将从此版重置继承链，设为 <strong>PATCH</strong> 将累积覆盖上一版成员。保存后重算生成新修订，保留 RAW 与旧有效版，不自动变更人工采纳指针。
+        按交付顺序逐版累积替换生成对应有效版（<span class="mono">rev_0001 .. rev_000N</span>）；设为 <strong>FULL</strong> 将从此版重置继承链，设为 <strong>PATCH</strong> 将累积覆盖上一版成员。建议先点击「预览影响」核对 <strong>FULL 基线 → PATCH 叠加链</strong>与新增/替换/移除明细；确认保存后仅追加新修订，保留 RAW 与旧有效版，不自动变更人工采纳指针。
       </div>
       <div id="comp-deliveries" class="muted text-xs">正在加载版本属性表…</div>
+      <div id="comp-preview-box" class="mt-sm" style="display:none"></div>
       <div id="comp-files" class="mt-sm" style="display:none"></div>
     </div>
   </section>
   <script>
   (function initAdr0007Composition() {
-    const V = {{ vendor|tojson }}, L = {{ library|tojson }}, CSRF = {{ csrf|tojson }};
+    const V = {{ vendor|tojson }}, L = {{ library|tojson }}, IP = {{ (business_ip or '')|tojson }}, CSRF = {{ csrf|tojson }};
     const COMP_DELIVERIES = {{ delivery_rows|tojson }};
     const ORG_ORDER = {{ (organizer_state.order if organizer_state and organizer_state.order else [])|tojson }};
     const COMP_URL = `/api/v1/libraries/${encodeURIComponent(V)}/${encodeURIComponent(L)}/composition`;
     let compData = null;
 
+    function escH(s) {
+      return String(s == null ? '' : s)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+
     const ipMapByVer = {};
     (ORG_ORDER || []).forEach(it => {
       if (it && it.version) ipMapByVer[it.version] = it.assigned_ips || [];
     });
+
+    function buildPlanPayload() {
+      const rules = {};
+      document.querySelectorAll('#comp-deliveries tr[data-ver]').forEach(tr => {
+        const ver = tr.dataset.ver;
+        const kind = tr.querySelector('.comp-kind')?.value || '';
+        const inc = tr.querySelector('.comp-inc')?.checked ?? true;
+        const prev = (compData && compData.rules || {})[ver] || {};
+        const exclFiles = prev.excluded_files || [];
+        if (kind || !inc || exclFiles.length) {
+          const rObj = { excluded: !inc, excluded_files: exclFiles };
+          if (kind) rObj.kind = kind;
+          rules[ver] = rObj;
+        }
+      });
+      const excludedMembers = (compData && (compData.excluded_members || compData.final_excluded_files)) || [];
+      return { rules, excluded_members: excludedMembers };
+    }
 
     window.compLoad = async function() {
       const box = document.getElementById('comp-deliveries');
@@ -72,18 +100,18 @@
           const exf = (rule.excluded_files || []).length;
           const ips = ipMapByVer[d.version] || [];
           const ipHtml = ips.length
-            ? ips.map(ip => `<span class="chip mono" style="margin-right:4px">${ip}</span>`).join('')
+            ? ips.map(ip => `<span class="chip mono" style="margin-right:4px">${escH(ip)}</span>`).join('')
             : '<span class="muted text-xs">全库默认</span>';
           const effectiveKindTag = k === 'FULL'
             ? '<span class="tag tag-new tag-sm">FULL 全量重置</span>'
             : (k === 'PATCH' ? '<span class="tag tag-inherited tag-sm">PATCH 累积替换</span>' : (idx === 0 ? '<span class="tag tag-new tag-sm">默认 FULL</span>' : '<span class="tag tag-inherited tag-sm">默认 PATCH</span>'));
-          return `<tr data-ver="${d.version}">
+          return `<tr data-ver="${escH(d.version)}">
             <td class="num mono muted">#${idx + 1}</td>
-            <td class="mono"><strong>${d.version}</strong></td>
+            <td class="mono"><strong>${escH(d.version)}</strong></td>
             <td>${ipHtml}</td>
             <td>
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                <select class="ctrl-sm comp-kind" data-ver="${d.version}">
+                <select class="ctrl-sm comp-kind" data-ver="${escH(d.version)}">
                   <option value="" ${!k?'selected':''}>默认(首包FULL/后续PATCH)</option>
                   <option value="FULL" ${k==='FULL'?'selected':''}>FULL（重置继承链）</option>
                   <option value="PATCH" ${k==='PATCH'?'selected':''}>PATCH（累积替换）</option>
@@ -92,18 +120,18 @@
               </div>
             </td>
             <td class="num mono">${d.file_count ?? 0}</td>
-            <td><label><input type="checkbox" class="comp-inc" data-ver="${d.version}" ${excl?'':'checked'}> 纳入</label></td>
-            <td><button type="button" class="secondary btn-xs" onclick="compOpenFiles('${d.version}')">逐文件选择${exf ? ' (已排除 ' + exf + ')' : ''}</button></td>
+            <td><label><input type="checkbox" class="comp-inc" data-ver="${escH(d.version)}" ${excl?'':'checked'}> 纳入</label></td>
+            <td><button type="button" class="secondary btn-xs" onclick="compOpenFiles('${escH(d.version)}')">逐文件选择${exf ? ' (已排除 ' + exf + ')' : ''}</button></td>
           </tr>`;
         }).join('');
         box.innerHTML = `<div class="table-wrap"><table class="table-dense"><thead><tr><th>序号</th><th>RAW 交付版本</th><th>所属业务 IP</th><th>版本属性 (FULL / PATCH)</th><th>RAW 文件数</th><th>纳入</th><th>逐文件范围</th></tr></thead><tbody>${rows}</tbody></table></div>`;
-      } catch (e) { box.innerHTML = '<div class="muted text-xs">读取失败：' + e.message + '</div>'; }
+      } catch (e) { box.innerHTML = '<div class="muted text-xs">读取失败：' + escH(e.message) + '</div>'; }
     };
 
     window.compOpenFiles = async function(ver) {
       const fbox = document.getElementById('comp-files');
       fbox.style.display = 'block';
-      fbox.innerHTML = `<div class="muted text-xs">正在加载 ${ver} 的文件清单…</div>`;
+      fbox.innerHTML = `<div class="muted text-xs">正在加载 ${escH(ver)} 的文件清单…</div>`;
       try {
         const r = await fetch(`${COMP_URL}/files?version=${encodeURIComponent(ver)}`);
         const d = await r.json();
@@ -112,10 +140,10 @@
         const rows = (d.files || []).map(f => {
           const key = `${f.view}:${f.path}`;
           const checked = !exclSet.has(key);
-          return `<tr><td class="mono">${f.view}</td><td class="mono">${f.path}</td><td><input type="checkbox" class="comp-fchk" data-ver="${ver}" data-view="${f.view}" data-path="${f.path}" ${checked?'checked':''} onchange="compSyncFileExcl('${ver}')"></td></tr>`;
+          return `<tr><td class="mono">${escH(f.view)}</td><td class="mono">${escH(f.path)}</td><td><input type="checkbox" class="comp-fchk" data-ver="${escH(ver)}" data-view="${escH(f.view)}" data-path="${escH(f.path)}" ${checked?'checked':''} onchange="compSyncFileExcl('${escH(ver)}')"></td></tr>`;
         }).join('');
-        fbox.innerHTML = `<div class="card"><div class="card-head"><strong>逐文件选择 · ${ver}</strong><button type="button" class="ghost btn-xs" onclick="document.getElementById('comp-files').style.display='none'">收起</button></div><div class="table-wrap" style="max-height:260px;overflow:auto"><table class="table-dense"><thead><tr><th>View</th><th>路径</th><th>纳入</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
-      } catch (e) { fbox.innerHTML = '<div class="muted text-xs">加载失败：' + e.message + '</div>'; }
+        fbox.innerHTML = `<div class="card"><div class="card-head"><strong>逐文件选择 · ${escH(ver)}</strong><button type="button" class="ghost btn-xs" onclick="document.getElementById('comp-files').style.display='none'">收起</button></div><div class="table-wrap" style="max-height:260px;overflow:auto"><table class="table-dense"><thead><tr><th>View</th><th>路径</th><th>纳入</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
+      } catch (e) { fbox.innerHTML = '<div class="muted text-xs">加载失败：' + escH(e.message) + '</div>'; }
     };
 
     window.compSyncFileExcl = function(ver) {
@@ -129,30 +157,70 @@
       rule.excluded_files = excl;
     };
 
-    window.compSave = async function() {
-      if (!compData) { await window.compLoad(); return; }
-      const rules = {};
-      document.querySelectorAll('#comp-deliveries tr[data-ver]').forEach(tr => {
-        const ver = tr.dataset.ver;
-        const kind = tr.querySelector('.comp-kind')?.value || '';
-        const inc = tr.querySelector('.comp-inc')?.checked ?? true;
-        const prev = (compData.rules || {})[ver] || {};
-        const exclFiles = prev.excluded_files || [];
-        if (kind || !inc || exclFiles.length) {
-          rules[ver] = { kind: kind || null, excluded: !inc, excluded_files: exclFiles };
-        }
-      });
+    window.compPreview = async function() {
+      if (!compData) { await window.compLoad(); }
+      const pbox = document.getElementById('comp-preview-box');
+      if (!pbox) return;
+      pbox.style.display = 'block';
+      pbox.innerHTML = '<div class="muted text-xs">正在推演 FULL → PATCH 有效版组建链与成员影响…</div>';
+      const qs = IP ? `?ip=${encodeURIComponent(IP)}` : '';
       try {
-        const r = await fetch(COMP_URL, {
-          method: 'PUT',
+        const r = await fetch(`${COMP_URL}/preview${qs}`, {
+          method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF },
-          body: JSON.stringify({ rules, final_excluded_files: compData.final_excluded_files || [] })
+          body: JSON.stringify(buildPlanPayload())
         });
         const d = await r.json();
         if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
-        alert('版本属性与有效版组建规则已保存并触发重算（保留 RAW 与旧有效版，不自动变更人工采纳指针）。');
+        const chain = (d.chain || []).map((step, i) => {
+          const arrow = i > 0 ? '<span class="muted" style="padding:0 4px">→</span>' : '';
+          if (step.excluded) {
+            return `${arrow}<span class="chip mono" style="opacity:.55;text-decoration:line-through" title="已整包排除">${escH(step.version)} (排除)</span>`;
+          }
+          const badge = step.kind === 'FULL'
+            ? '<span class="tag tag-new tag-sm">FULL 基线</span>'
+            : '<span class="tag tag-inherited tag-sm">PATCH</span>';
+          const exNote = step.excluded_file_count ? ` · 排除${step.excluded_file_count}` : '';
+          return `${arrow}<span class="chip" style="display:inline-flex;align-items:center;gap:4px">${badge}<span class="mono">${escH(step.version)}</span><span class="muted text-xs num">(${step.included_count}/${step.raw_count}${exNote} ⇒ 累计 ${step.cumulative_count})</span></span>`;
+        }).join('');
+        const added = d.added || [], updated = d.updated || [], removed = d.removed || [];
+        const diffRows = []
+          .concat(added.map(x => `<tr><td><span class="tag tag-new tag-sm">新增</span></td><td class="mono">${escH(x.view)}</td><td class="mono">${escH(x.path)}</td><td class="mono muted">—</td><td class="mono">${escH(x.after)}</td></tr>`))
+          .concat(updated.map(x => `<tr><td><span class="tag tag-updated tag-sm">替换</span></td><td class="mono">${escH(x.view)}</td><td class="mono">${escH(x.path)}</td><td class="mono muted">${escH(x.before)}</td><td class="mono">${escH(x.after)}</td></tr>`))
+          .concat(removed.map(x => `<tr><td><span class="tag tag-failed tag-sm">移除</span></td><td class="mono">${escH(x.view)}</td><td class="mono">${escH(x.path)}</td><td class="mono muted">${escH(x.before)}</td><td class="mono muted">移除</td></tr>`));
+        const diffSection = diffRows.length
+          ? `<details open class="mt-xs"><summary class="text-xs"><strong>受影响成员明细（共 ${diffRows.length} 项：新增 ${added.length} · 替换 ${updated.length} · 移除 ${removed.length}）</strong></summary><div class="table-wrap mt-xs" style="max-height:240px;overflow:auto"><table class="table-dense"><thead><tr><th>变化</th><th>View</th><th>路径</th><th>原来源</th><th>新来源</th></tr></thead><tbody>${diffRows.slice(0, 300).join('')}</tbody></table></div>${diffRows.length > 300 ? '<div class="text-xs muted mt-xs">仅展示前 300 项差异。</div>' : ''}</details>`
+          : '<div class="text-xs muted mt-xs">与当前有效版成员组合完全一致（0 项增删替换）。</div>';
+        pbox.innerHTML = `<div class="card" style="border-color:var(--accent,#0f766e)"><div class="card-head"><div><strong>有效版组建推演预览${IP ? ' · IP ' + escH(IP) : ''}</strong><div class="text-xs muted">当前有效版 <span class="mono">${escH(d.current_revision || '尚未生成')}</span>（${d.current_count ?? 0} 成员） ⇒ 推演新成员 <strong class="num">${d.proposed_count ?? 0}</strong>（新增 <strong class="num">+${added.length}</strong> / 替换 <strong class="num">~${updated.length}</strong> / 移除 <strong class="num">-${removed.length}</strong> / 未变 ${d.unchanged_count ?? 0}）</div></div><button type="button" class="ghost btn-xs" onclick="document.getElementById('comp-preview-box').style.display='none'">收起</button></div><div style="padding:10px 14px"><div class="text-xs muted mb-xs"><strong>FULL → PATCH 演进链：</strong></div><div style="display:flex;flex-wrap:wrap;align-items:center;gap:4px">${chain || '<span class="muted text-xs">无可用交付</span>'}</div>${diffSection}</div></div>`;
+      } catch (e) {
+        pbox.innerHTML = '<div class="notice bad text-xs">预览失败：' + escH(e.message) + '</div>';
+      }
+    };
+
+    window.compSave = async function() {
+      if (!compData) { await window.compLoad(); return; }
+      const btn = document.getElementById('comp-save');
+      const autoCheck = !!document.getElementById('comp-auto-check')?.checked;
+      const origTxt = btn ? btn.textContent : '';
+      if (btn) { btn.disabled = true; btn.textContent = autoCheck ? '保存、重算并体检中…' : '保存并重算中…'; }
+      const qs = new URLSearchParams({ recompute: '1', run_check: autoCheck ? '1' : '0' });
+      if (IP) qs.set('ip', IP);
+      try {
+        const r = await fetch(`${COMP_URL}?${qs.toString()}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF },
+          body: JSON.stringify(buildPlanPayload())
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+        const rev = (d.evolved && d.evolved.revision) || '最新修订';
+        const chkNote = d.check ? '，并已完成自动质量体检' : '';
+        alert(`版本属性与有效版组建规则已保存并重算生效（当前最新：${rev}${chkNote}；保留 RAW 与旧有效版，不自动变更人工采纳指针）。`);
         location.reload();
-      } catch (e) { alert('保存失败：' + e.message); }
+      } catch (e) {
+        alert('保存失败：' + e.message);
+        if (btn) { btn.disabled = false; btn.textContent = origTxt; }
+      }
     };
 
     window.compRebuildCumulative = async function() {

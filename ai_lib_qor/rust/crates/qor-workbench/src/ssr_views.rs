@@ -717,6 +717,124 @@ pub fn build_overview_context(
         "ip_types".into(),
         json!(ip_types_set.into_iter().collect::<Vec<_>>()),
     );
+    let mut triage_items: Vec<(u8, Value)> = Vec::new();
+    let mut triage_fail = 0usize;
+    let mut triage_compose = 0usize;
+    let mut triage_signoff = 0usize;
+    for lib in &libraries {
+        let v = lib["vendor"].as_str().unwrap_or("");
+        let l = lib["library"].as_str().unwrap_or("");
+        let del_cnt = lib["delivery_count"].as_u64().unwrap_or(0);
+        let latest_rev = lib["latest_revision"].as_str();
+        let accepted_rev = lib["accepted_revision"].as_str();
+        let nr_cnt = lib["needs_review_count"].as_u64().unwrap_or(0);
+        let verdict = lib
+            .get("latest_check")
+            .and_then(|c| c.get("verdict").or_else(|| c.get("overall")))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let fail_cnt = lib
+            .get("latest_check")
+            .and_then(|c| c.get("fail_count"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+
+        if verdict == "FAIL" || fail_cnt > 0 {
+            triage_fail += 1;
+            triage_items.push((
+                1,
+                json!({
+                    "priority": 1,
+                    "vendor": v,
+                    "library": l,
+                    "badge": "检查失败",
+                    "tag_cls": "tag-failed",
+                    "summary": format!("最新质量检查检出 {} 项阻断失败，需复核差异与规则证据", fail_cnt.max(1)),
+                    "tab": "checks",
+                    "action_label": "查看失败规则 →",
+                }),
+            ));
+        } else if del_cnt > 0 && latest_rev.is_none() {
+            triage_compose += 1;
+            triage_items.push((
+                2,
+                json!({
+                    "priority": 2,
+                    "vendor": v,
+                    "library": l,
+                    "badge": "待组建",
+                    "tag_cls": "tag-partial",
+                    "summary": format!("已归档 {} 批 RAW 交付，尚未合成有效版本", del_cnt),
+                    "tab": "deliveries",
+                    "action_label": "前往有效版组建 →",
+                }),
+            ));
+        } else if nr_cnt > 0 {
+            triage_compose += 1;
+            triage_items.push((
+                3,
+                json!({
+                    "priority": 3,
+                    "vendor": v,
+                    "library": l,
+                    "badge": "IP 待复核",
+                    "tag_cls": "tag-partial",
+                    "summary": format!("存在 {} 项业务 IP 归属冲突或未分配交付", nr_cnt),
+                    "tab": "deliveries",
+                    "action_label": "核对 IP 分轨 →",
+                }),
+            ));
+        } else if let Some(lrev) = latest_rev
+            && accepted_rev != Some(lrev)
+        {
+            triage_signoff += 1;
+            let detail = if let Some(arev) = accepted_rev {
+                format!("最新版本 {lrev} 尚未人工签核（当前已签核 {arev}）")
+            } else {
+                format!("最新有效版 {lrev} 尚未人工签核放行")
+            };
+            triage_items.push((
+                4,
+                json!({
+                    "priority": 4,
+                    "vendor": v,
+                    "library": l,
+                    "badge": "待签核",
+                    "tag_cls": "tag-updated",
+                    "summary": detail,
+                    "tab": "ops",
+                    "action_label": "前往版本签核 →",
+                }),
+            ));
+        }
+    }
+    triage_items.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| {
+                a.1["vendor"]
+                    .as_str()
+                    .unwrap_or("")
+                    .cmp(b.1["vendor"].as_str().unwrap_or(""))
+            })
+            .then_with(|| {
+                a.1["library"]
+                    .as_str()
+                    .unwrap_or("")
+                    .cmp(b.1["library"].as_str().unwrap_or(""))
+            })
+    });
+    let triage_list: Vec<Value> = triage_items.into_iter().map(|(_, v)| v).collect();
+
+    ctx.insert("triage_items".into(), Value::Array(triage_list.clone()));
+    ctx.insert(
+        "triage_counts".into(),
+        json!({
+            "total": triage_list.len(),
+            "fail": triage_fail,
+            "compose": triage_compose,
+            "signoff": triage_signoff,
+        }),
+    );
     ctx.insert("needs_review_libraries".into(), Value::Array(needs_review_libraries));
     Ok(ctx)
 }
@@ -1007,6 +1125,277 @@ pub fn build_check_view_value(
     }))
 }
 
+/// Shared ReadModel for effective version members + diff against previous revision +
+/// matched check report's `parse_status`, `content_status`, `fact_ref`, and `parse_note`.
+/// Consumed by BOTH SSR `build_library_context` AND paginated `/api/v1/library/members` so
+/// initial render, filtering, and pagination always show 100% consistent business statuses.
+pub fn build_library_members_readmodel(
+    work: &Path,
+    vendor: &str,
+    library: &str,
+    business_ip: Option<&str>,
+    req_rev: Option<&str>,
+    req_baseline: Option<&str>,
+) -> Result<Value> {
+    let folder = library_folder(work, vendor, library)?;
+    let deliveries = load_deliveries(&folder, vendor, library).unwrap_or_default();
+    let history = load_effective_history(&folder, library, business_ip).unwrap_or_default();
+    let rev_names: Vec<String> = history
+        .iter()
+        .filter_map(|(_, _, ev)| ev.get("revision").and_then(Value::as_str).map(ToString::to_string))
+        .collect();
+    let active_rev = req_rev
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|r| rev_names.iter().find(|x| x.as_str() == r).cloned())
+        .or_else(|| rev_names.last().cloned());
+    let rev_idx = active_rev
+        .as_deref()
+        .and_then(|r| rev_names.iter().position(|x| x == r));
+    let prev_rev = rev_idx.and_then(|i| if i > 0 { rev_names.get(i - 1).cloned() } else { None });
+    let active_ev = active_rev.as_deref().and_then(|r| {
+        history
+            .iter()
+            .find(|(_, _, d)| d.get("revision").and_then(Value::as_str) == Some(r))
+            .map(|(_, _, d)| d)
+    });
+    let prev_ev = prev_rev.as_deref().and_then(|pr| {
+        history
+            .iter()
+            .find(|(_, _, d)| d.get("revision").and_then(Value::as_str) == Some(pr))
+            .map(|(_, _, d)| d)
+    });
+
+    // Find strictly matched check report for (business_ip, active_rev, effective_baseline)
+    fn baseline_norm(v: Option<&str>) -> Option<&str> {
+        v.map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "__none__")
+    }
+    let eff_bl = match req_baseline.map(str::trim) {
+        Some("__none__") => None,
+        Some(b) if !b.is_empty() => Some(b.to_string()),
+        _ => prev_rev.clone(),
+    };
+    let target_bl = baseline_norm(eff_bl.as_deref());
+    let mut matched_report: Option<Value> = None;
+    let mut fallback_report: Option<Value> = None;
+    let log_dir = folder.join("log");
+    if log_dir.is_dir() && active_rev.is_some() {
+        let mut cfiles: Vec<_> = fs::read_dir(&log_dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_file()
+                    && !is_symlink(p)
+                    && p.file_name()
+                        .and_then(|n| n.to_str())
+                        .map(|n| n.starts_with("check_") && n.ends_with(".json"))
+                        .unwrap_or(false)
+            })
+            .collect();
+        cfiles.sort();
+        cfiles.reverse();
+        for cp in cfiles {
+            if let Ok(d) = read_json_readonly(&cp, None) {
+                let rep_ip = d
+                    .get("business_ip")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if rep_ip != business_ip {
+                    continue;
+                }
+                if d.get("revision").and_then(Value::as_str) != active_rev.as_deref() {
+                    continue;
+                }
+                if baseline_norm(d.get("baseline").and_then(Value::as_str)) == target_bl {
+                    matched_report = Some((*d).clone());
+                    break;
+                }
+                if fallback_report.is_none() {
+                    fallback_report = Some((*d).clone());
+                }
+            }
+        }
+    }
+    let check_doc = matched_report.or(fallback_report);
+
+    // Index check report file status + changed file set
+    let mut check_file_map: BTreeMap<(String, String), (String, String, Option<String>)> =
+        BTreeMap::new();
+    let mut changed_files: BTreeSet<(String, String)> = BTreeSet::new();
+    if let Some(ref rep) = check_doc {
+        let mut fact_by_vp: BTreeMap<(String, String), String> = BTreeMap::new();
+        if let Some(ev_map) = rep.get("facts_evidence").and_then(Value::as_object) {
+            for (fid, meta) in ev_map {
+                let vw = meta.get("view").and_then(Value::as_str).unwrap_or("");
+                let p = meta
+                    .get("path")
+                    .or_else(|| meta.get("relative_path"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if !vw.is_empty() && !p.is_empty() {
+                    fact_by_vp.insert((vw.to_string(), p.to_string()), fid.clone());
+                }
+            }
+        }
+        for chg in rep.get("changes").and_then(Value::as_array).into_iter().flatten() {
+            let vw = chg.get("view").and_then(Value::as_str).unwrap_or("");
+            let p = chg
+                .get("path")
+                .or_else(|| chg.get("relative_path"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if !vw.is_empty() && !p.is_empty() {
+                changed_files.insert((vw.to_string(), p.to_string()));
+            }
+        }
+        for f in rep.get("files").and_then(Value::as_array).into_iter().flatten() {
+            let vw = f.get("view").and_then(Value::as_str).unwrap_or("").to_string();
+            let p = f.get("path").and_then(Value::as_str).unwrap_or("").to_string();
+            let raw_ps = f
+                .get("parse_status")
+                .and_then(Value::as_str)
+                .unwrap_or("NOT_CHECKED");
+            let ps = match raw_ps {
+                "COMPLETE" | "PARTIAL" | "PARSED" => "PARSED",
+                other => other,
+            }
+            .to_string();
+            let note = f
+                .get("error")
+                .or_else(|| f.get("parse_note"))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let fref = f
+                .get("fact_ref")
+                .or_else(|| f.get("facts_ref"))
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
+                .or_else(|| fact_by_vp.get(&(vw.clone(), p.clone())).cloned());
+            check_file_map.insert((vw, p), (ps, note, fref));
+        }
+    }
+
+    let mut prev_map: BTreeMap<(String, String), String> = BTreeMap::new();
+    if let Some(pev) = prev_ev
+        && let Some(vs) = pev.get("views").and_then(Value::as_object)
+    {
+        for (vw, vmap) in vs {
+            if let Some(obj) = vmap.as_object() {
+                for (ver, arr) in obj {
+                    for rel in arr.as_array().into_iter().flatten().filter_map(Value::as_str) {
+                        prev_map.insert((vw.clone(), rel.to_string()), ver.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    let mut rows = Vec::new();
+    let mut view_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut cur_keys: BTreeSet<(String, String)> = BTreeSet::new();
+    let (mut added_c, mut updated_c) = (0usize, 0usize);
+    let (mut c_diff, mut c_match, mut c_parsed, mut c_unchecked) = (0usize, 0usize, 0usize, 0usize);
+
+    if let Some(ev) = active_ev
+        && let Some(views) = ev.get("views").and_then(Value::as_object)
+    {
+        for (view, vmap) in views {
+            let Some(obj) = vmap.as_object() else { continue };
+            for (ver, paths) in obj {
+                let Some(arr) = paths.as_array() else { continue };
+                let d_root = deliveries
+                    .get(ver)
+                    .and_then(|d| d.get("root"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                for rel in arr.iter().filter_map(Value::as_str) {
+                    *view_counts.entry(view.clone()).or_insert(0) += 1;
+                    cur_keys.insert((view.clone(), rel.to_string()));
+                    let diff_status = if prev_ev.is_some() {
+                        match prev_map.get(&(view.clone(), rel.to_string())) {
+                            None => {
+                                added_c += 1;
+                                "ADDED"
+                            }
+                            Some(old_v) if old_v != ver => {
+                                updated_c += 1;
+                                "UPDATED"
+                            }
+                            _ => "INHERITED",
+                        }
+                    } else {
+                        "INHERITED"
+                    };
+                    let (parse_status, parse_note, fact_ref) = check_file_map
+                        .get(&(view.clone(), rel.to_string()))
+                        .cloned()
+                        .unwrap_or_else(|| ("NOT_CHECKED".to_string(), String::new(), None));
+                    let (content_code, content_status) = if changed_files.contains(&(view.clone(), rel.to_string())) {
+                        c_diff += 1;
+                        ("DIFF", "CONFIRMED_DIFF")
+                    } else if parse_status == "PARSED" {
+                        if check_doc.as_ref().and_then(|r| r.get("baseline").and_then(Value::as_str)).is_some() {
+                            c_match += 1;
+                            ("MATCH", "MATCHED")
+                        } else {
+                            c_parsed += 1;
+                            ("PARSED", "PARSED_ONLY")
+                        }
+                    } else {
+                        c_unchecked += 1;
+                        ("UNCHECKED", "NOT_COMPARED")
+                    };
+                    let abs_path = if d_root.is_empty() {
+                        rel.to_string()
+                    } else {
+                        format!("{d_root}/{rel}")
+                    };
+                    rows.push(json!({
+                        "view": view,
+                        "relative_path": rel,
+                        "path": abs_path,
+                        "version": ver,
+                        "diff_status": diff_status,
+                        "content_code": content_code,
+                        "content_status": content_status,
+                        "parse_status": parse_status,
+                        "parse_note": parse_note,
+                        "is_removed": false,
+                        "fact_ref": fact_ref,
+                        "compare_old": Value::Null,
+                        "compare_new": Value::Null,
+                    }));
+                }
+            }
+        }
+    }
+
+    let mut removed = Vec::new();
+    if prev_ev.is_some() {
+        for ((vw, rel), old_v) in &prev_map {
+            if !cur_keys.contains(&(vw.clone(), rel.clone())) {
+                removed.push(json!({"view": vw, "relative_path": rel, "version": old_v}));
+            }
+        }
+    }
+
+    Ok(json!({
+        "revision": active_rev,
+        "rows": rows,
+        "view_counts": view_counts,
+        "diff_counts": {"added": added_c, "updated": updated_c, "removed": removed.len()},
+        "removed": removed,
+        "content_counts": {"DIFF": c_diff, "MATCH": c_match, "PARSED": c_parsed, "UNCHECKED": c_unchecked},
+        "has_content_variety": (c_diff + c_match + c_parsed) > 0,
+    }))
+}
+
 /// Build full context for original `path_library.html` (all 7 tabs).
 pub fn build_library_context(
     work: &Path,
@@ -1175,7 +1564,17 @@ pub fn build_library_context(
         })
         .collect();
 
-    // Collect check artifacts from `log/check_*.json`
+    let req_baseline = params
+        .get("baseline")
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let effective_baseline = match req_baseline.as_deref() {
+        Some("__none__") => None,
+        Some(b) => Some(b.to_string()),
+        None => prev_rev.clone(),
+    };
+
+    // Collect check artifacts from `log/check_*.json`, strictly scoped to current `business_ip`
     let mut artifacts = Vec::new();
     let log_dir = folder.join("log");
     if log_dir.is_dir() {
@@ -1198,6 +1597,14 @@ pub fn build_library_context(
         check_files.reverse();
         for cp in check_files {
             if let Ok(d) = read_json_readonly(&cp, None) {
+                let rep_ip = d
+                    .get("business_ip")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if rep_ip != business_ip.as_deref() {
+                    continue;
+                }
                 let cname = cp
                     .file_name()
                     .map(|n| n.to_string_lossy().to_string())
@@ -1233,6 +1640,7 @@ pub fn build_library_context(
                     "kind": "CHECK",
                     "name": format!("{stem}.xlsx"),
                     "check_name": cname,
+                    "business_ip": rep_ip,
                     "revision": d.get("revision").cloned().unwrap_or(Value::Null),
                     "baseline": d.get("baseline").cloned().unwrap_or(Value::Null),
                     "run_at": d.get("run_at").cloned().unwrap_or(Value::Null),
@@ -1252,9 +1660,23 @@ pub fn build_library_context(
         }
     }
 
+    // Strict check report matching: (business_ip, revision, baseline) exact first, then same (business_ip, revision)
+    fn baseline_norm(v: Option<&str>) -> Option<&str> {
+        v.map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "__none__")
+    }
+    let target_bl = baseline_norm(effective_baseline.as_deref());
     let matched_check = artifacts
         .iter()
-        .find(|a| a.get("revision").and_then(Value::as_str) == active_rev.as_deref())
+        .find(|a| {
+            a.get("revision").and_then(Value::as_str) == active_rev.as_deref()
+                && baseline_norm(a.get("baseline").and_then(Value::as_str)) == target_bl
+        })
+        .or_else(|| {
+            artifacts
+                .iter()
+                .find(|a| a.get("revision").and_then(Value::as_str) == active_rev.as_deref())
+        })
         .cloned();
     let active_check_view = matched_check
         .as_ref()
@@ -1291,16 +1713,6 @@ pub fn build_library_context(
     let lib_total_bytes = dir_size_bytes(&folder);
     let lib_facts_bytes = dir_size_bytes(&folder.join("facts"));
 
-    let req_baseline = params
-        .get("baseline")
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    let effective_baseline = match req_baseline.as_deref() {
-        Some("__none__") => None,
-        Some(b) => Some(b.to_string()),
-        None => prev_rev.clone(),
-    };
-
     ctx.insert("vendor".into(), json!(vendor));
     ctx.insert("library".into(), json!(library));
     ctx.insert("business_ip".into(), json!(business_ip));
@@ -1332,69 +1744,33 @@ pub fn build_library_context(
     let (liberty_preview, corner_preview) =
         crate::v2_viewmodels::build_v2_liberty_and_corner_preview(work, active_ev, &skip_views_vec);
 
-    // Compute real `diff_counts` & `removed` relative to `prev_rev`
-    let prev_ev = prev_rev.as_deref().and_then(|pr| {
-        history
-            .iter()
-            .find(|(_, _, d)| d.get("revision").and_then(Value::as_str) == Some(pr))
-            .map(|(_, _, d)| d)
-    });
-    let mut prev_map: BTreeMap<(String, String), String> = BTreeMap::new();
-    if let Some(pev) = prev_ev
-        && let Some(vs) = pev.get("views").and_then(Value::as_object)
-    {
-        for (vw, vmap) in vs {
-            if let Some(obj) = vmap.as_object() {
-                for (ver, arr) in obj {
-                    for rel in arr.as_array().into_iter().flatten().filter_map(Value::as_str) {
-                        prev_map.insert((vw.clone(), rel.to_string()), ver.clone());
-                    }
-                }
-            }
-        }
-    }
+    // Consume shared Members ReadModel so SSR initial render matches `/api/v1/library/members` 100%
+    let members_rm = build_library_members_readmodel(
+        work,
+        vendor,
+        library,
+        business_ip.as_deref(),
+        active_rev.as_deref(),
+        req_baseline.as_deref(),
+    )?;
+    let members = members_rm["rows"].as_array().cloned().unwrap_or_default();
+    let removed_rows = members_rm["removed"].as_array().cloned().unwrap_or_default();
+    let added_c = members_rm["diff_counts"]["added"].as_u64().unwrap_or(0) as usize;
+    let updated_c = members_rm["diff_counts"]["updated"].as_u64().unwrap_or(0) as usize;
     let mut cur_keys: BTreeSet<(String, String)> = BTreeSet::new();
-    let (mut added_c, mut updated_c) = (0usize, 0usize);
-    if prev_ev.is_some() {
-        for m in &mut members {
-            let vw = m["view"].as_str().unwrap_or("").to_string();
-            let rel = m["relative_path"].as_str().unwrap_or("").to_string();
-            let ver = m["version"].as_str().unwrap_or("").to_string();
-            cur_keys.insert((vw.clone(), rel.clone()));
-            match prev_map.get(&(vw, rel)) {
-                None => {
-                    added_c += 1;
-                    if let Some(obj) = m.as_object_mut() {
-                        obj.insert("diff_status".into(), json!("ADDED"));
-                    }
-                }
-                Some(old_v) if old_v != &ver => {
-                    updated_c += 1;
-                    if let Some(obj) = m.as_object_mut() {
-                        obj.insert("diff_status".into(), json!("UPDATED"));
-                    }
-                }
-                _ => {}
-            }
-        }
-    } else {
-        for m in &members {
-            let vw = m["view"].as_str().unwrap_or("").to_string();
-            let rel = m["relative_path"].as_str().unwrap_or("").to_string();
-            cur_keys.insert((vw, rel));
-        }
+    for m in &members {
+        cur_keys.insert((
+            m["view"].as_str().unwrap_or("").to_string(),
+            m["relative_path"].as_str().unwrap_or("").to_string(),
+        ));
     }
-    let mut removed_rows: Vec<Value> = Vec::new();
-    if prev_ev.is_some() {
-        for ((vw, rel), old_v) in &prev_map {
-            if !cur_keys.contains(&(vw.clone(), rel.clone())) {
-                removed_rows.push(json!({
-                    "view": vw,
-                    "relative_path": rel,
-                    "version": old_v,
-                }));
-            }
-        }
+    let mut members_page = members_page;
+    if let Some(obj) = members_page.as_object_mut() {
+        obj.insert("content_counts".into(), members_rm["content_counts"].clone());
+        obj.insert(
+            "has_content_variety".into(),
+            members_rm["has_content_variety"].clone(),
+        );
     }
 
     // Compute `unadopted_new_files` (files in latest delivery not present in active_ev and not ignored)

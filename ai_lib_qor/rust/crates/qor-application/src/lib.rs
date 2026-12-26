@@ -42,6 +42,7 @@ pub use ip_partition::{
 };
 pub use minimal_effective::{
     auto_evolve_effective, derive_processed_versions, load_deliveries, load_effective_history,
+    preview_composition_plan,
 };
 pub use minimal_file_index::{FILE_INDEX_MANIFEST_SCHEMA, build_index, refresh_index};
 pub use path_acceptance::{

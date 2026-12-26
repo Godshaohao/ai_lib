@@ -198,7 +198,10 @@ pub fn build_router(cfg: &WorkbenchConfig) -> Result<(Router, Arc<AppState>)> {
         )
         // Deep & Legacy JS compatibility APIs
         .route("/api/v1/config", get(routes_pages::api_config_get).post(routes_pages::api_config_post))
-        .route("/api/v1/corner-table", get(routes_pages::api_corner_table_get))
+        .route(
+            "/api/v1/corner-table",
+            get(routes_pages::api_corner_table_get).post(routes_pages::api_corner_table_post),
+        )
         .route("/api/v1/evolution", get(routes_pages::api_evolution))
         .route("/api/v1/organizer", get(routes_pages::api_organizer_get))
         .route(
@@ -294,11 +297,11 @@ pub fn build_router(cfg: &WorkbenchConfig) -> Result<(Router, Arc<AppState>)> {
         .route(
             "/path/effective/preview",
             get(routes_compat::action_effective_compat_redirect)
-                .post(routes_compat::action_effective_compat_redirect),
+                .post(routes_compat::action_effective_preview),
         )
         .route(
             "/path/effective/apply",
-            post(routes_compat::action_effective_compat_redirect),
+            post(routes_compat::action_effective_apply),
         )
         .route("/api/v1/check/files", get(routes_compat::api_check_files_get))
         .route(
@@ -407,6 +410,10 @@ pub fn build_router(cfg: &WorkbenchConfig) -> Result<(Router, Arc<AppState>)> {
         .route(
             "/api/v1/libraries/{vendor}/{library}/composition",
             get(routes_api::get_composition_plan).put(routes_api::put_composition_plan),
+        )
+        .route(
+            "/api/v1/libraries/{vendor}/{library}/composition/preview",
+            post(routes_api::post_composition_preview),
         )
         .route(
             "/api/v1/libraries/{vendor}/{library}/composition/files",

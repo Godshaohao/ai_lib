@@ -205,13 +205,51 @@
       <div class="sync-lib-pills">
         {% for nr_lib in needs_review_libraries %}
         <a class="chip" href="{{ url_for('library_page',vendor=nr_lib.vendor,library=nr_lib.library) }}#deliveries" translate="no">
-          {{ nr_lib.vendor }}/{{ nr_lib.library }} ({{ nr_lib.needs_review_count }})
+          {{ nr_lib.vendor }}/{{ nr_lib.library }} ({{ nr_lib.needs_review_count or (nr_lib.reasons|length if nr_lib.reasons else 1) }})
         </a>
         {% endfor %}
       </div>
     </div>
     <a class="btn secondary btn-xs" href="?view=libraries#libraries-section" onclick="event.preventDefault();jumpToIssueLibraries()">筛选待处理库</a>
   </div>
+  {% endif %}
+
+  {% if triage_items %}
+  <section id="overview-triage-card" class="card mt-sm" aria-label="今日优先处理队列">
+    <div class="card-head">
+      <div>
+        <h2>今日优先处理</h2>
+        <p class="text-xs muted">
+          按风险优先级自动聚合：阻断失败 <strong class="num">{{ triage_counts.fail }}</strong> · 待组建/待复核 <strong class="num">{{ triage_counts.compose }}</strong> · 待人工签核 <strong class="num">{{ triage_counts.signoff }}</strong>
+        </p>
+      </div>
+      <span class="chip num">共 {{ triage_items|length }} 项待办</span>
+    </div>
+    <div class="table-wrap">
+      <table class="table-dense">
+        <thead>
+          <tr>
+            <th scope="col" class="w-110">状态</th>
+            <th scope="col">IP 库</th>
+            <th scope="col">待处理原因</th>
+            <th scope="col" class="w-140 align-right">直达入口</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for item in triage_items[:12] %}
+          <tr>
+            <td><span class="tag {{ item.tag_cls }} tag-sm">{{ item.badge }}</span></td>
+            <td class="mono" translate="no"><strong>{{ item.vendor }}</strong> / {{ item.library }}</td>
+            <td class="text-xs muted">{{ item.summary }}</td>
+            <td class="align-right">
+              <a class="btn secondary btn-xs" href="{{ url_for('library_page', vendor=item.vendor, library=item.library) }}#{{ item.tab }}">{{ item.action_label }}</a>
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
   {% endif %}
 </div>
 

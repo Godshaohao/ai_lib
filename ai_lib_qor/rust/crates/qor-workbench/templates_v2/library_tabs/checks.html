@@ -42,18 +42,19 @@
       </summary>
       <div class="card-body" style="border-top:1px solid var(--border-subtle,#e2e8f0)">
         <div class="toolbar toolbar-surface mb-sm" style="flex-wrap:wrap;gap:8px">
-          <select id="dr-ver-filter" class="ctrl-sm" onchange="dryRunRenderTable()"><option value="">全部交付版本</option></select>
-          <select id="dr-view-filter" class="ctrl-sm" onchange="dryRunRenderTable()"><option value="">全部 View</option></select>
-          <input type="search" id="dr-search" class="ctrl-sm" placeholder="筛选路径 / 文件名…" oninput="dryRunRenderTable()" style="min-width:190px">
+          <select id="dr-ver-filter" class="ctrl-sm" onchange="dryRunLoadFiles(1)"><option value="">全部交付版本</option></select>
+          <select id="dr-view-filter" class="ctrl-sm" onchange="dryRunLoadFiles(1)"><option value="">全部 View</option></select>
+          <input type="search" id="dr-search" class="ctrl-sm" placeholder="筛选路径 / 文件名…" onkeydown="if(event.key==='Enter'){event.preventDefault();dryRunLoadFiles(1);}" oninput="dryRunDebounceLoad()" style="min-width:190px">
           <select id="dr-baseline" class="ctrl-sm" title="可选对比基线有效版">
             <option value="__none__">仅单次自检（不对比基线）</option>
             {% for rev in (index.revisions if index and index.revisions else [])|reverse %}
             <option value="{{ rev }}">对比基线 {{ rev }}</option>
             {% endfor %}
           </select>
-          <button type="button" class="secondary btn-xs" onclick="dryRunSelectVisible(true)">全选当前筛选</button>
+          <button type="button" class="secondary btn-xs" onclick="dryRunSelectVisible(true)">全选当前页</button>
           <button type="button" class="ghost btn-xs" onclick="dryRunSelectVisible(false)">清空已选</button>
           <span class="chip mono" id="dr-sel-count">已选 0 个文件</span>
+          {% if business_ip %}<span class="chip mono" title="当前 Dry-Run 绑定业务 IP 上下文">IP: {{ business_ip }}</span>{% endif %}
           <button type="button" class="btn-sm" id="dr-run-btn" onclick="dryRunSubmit()" style="margin-left:auto">执行 Dry-Run 试检（覆盖固定报告）</button>
         </div>
 
@@ -69,14 +70,24 @@
         <div id="dr-files-wrap" class="table-wrap" style="max-height:280px;overflow:auto">
           <div class="muted text-xs" style="padding:10px">点击上方标题展开后自动加载本库全部交付的可选文件清单…</div>
         </div>
+        <div id="dr-pager" class="toolbar mt-xs" style="display:none;justify-content:space-between;align-items:center;gap:8px">
+          <span id="dr-page-info" class="text-xs muted num"></span>
+          <div class="toolbar-group">
+            <button type="button" id="dr-prev-btn" class="secondary btn-xs" onclick="dryRunStepPage(-1)">上一页</button>
+            <button type="button" id="dr-next-btn" class="secondary btn-xs" onclick="dryRunStepPage(1)">下一页</button>
+          </div>
+        </div>
       </div>
     </details>
   </section>
   <script>
   (function initDryRunPanel() {
-    const V = {{ vendor|tojson }}, L = {{ library|tojson }}, CSRF = {{ csrf|tojson }};
+    const V = {{ vendor|tojson }}, L = {{ library|tojson }}, IP = {{ business_ip|tojson }}, CSRF = {{ csrf|tojson }};
     const BASE = `/api/v1/libraries/${encodeURIComponent(V)}/${encodeURIComponent(L)}/dry-run`;
-    let allFiles = [];
+    let pageFiles = [];
+    let curPage = 1, totalPages = 1, totalMatched = 0;
+    let filtersInitialized = false;
+    let debounceTimer = null;
     const selectedMap = new Map();
 
     function showReportBar(meta) {
@@ -86,7 +97,7 @@
       const s = meta.summary || {};
       const verdict = s.verdict || (s.failed_checks > 0 ? 'FAIL' : 'DONE');
       document.getElementById('dr-report-meta').innerHTML =
-        `<strong>固定 Dry-Run 报告已就绪</strong>（默认覆盖） · 结论 <span class="mono">${verdict}</span> · 文件 ${meta.selected_count || 0} 个 · 失败 ${s.failed_checks ?? 0} / 无法判定 ${s.inconclusive_checks ?? 0} / 通过 ${s.pass_checks ?? 0}` +
+        `<strong>固定 Dry-Run 试检报告（非正式 CheckResult，默认覆盖）</strong> · 结论 <span class="mono">${verdict}</span> · 文件 ${meta.selected_count || 0} 个 · 失败 ${s.failed_checks ?? 0} / 无法判定 ${s.inconclusive_checks ?? 0} / 通过 ${s.pass_checks ?? 0}` +
         (meta.run_at ? ` · ${meta.run_at.slice(0, 19).replace('T', ' ')}` : '');
       document.getElementById('dr-view-link').href = meta.view_url || meta.report_url || `/path/check/view?vendor=${encodeURIComponent(V)}&library=${encodeURIComponent(L)}&name=dry_run_check.json`;
       document.getElementById('dr-dl-html').href = meta.download_html_url || `${BASE}/report.html?download=1`;
@@ -98,21 +109,45 @@
       if (el) el.textContent = `已选 ${selectedMap.size} 个文件`;
     }
 
-    window.dryRunLoadFiles = async function() {
+    window.dryRunDebounceLoad = function() {
+      clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => window.dryRunLoadFiles(1), 220);
+    };
+
+    window.dryRunStepPage = function(delta) {
+      const target = Math.max(1, Math.min(totalPages, curPage + delta));
+      if (target !== curPage) window.dryRunLoadFiles(target);
+    };
+
+    window.dryRunLoadFiles = async function(page) {
       window.__dryRunLoaded = true;
+      curPage = page || 1;
       const wrap = document.getElementById('dr-files-wrap');
-      if (wrap) wrap.innerHTML = '<div class="muted text-xs" style="padding:10px">正在加载全部交付可选文件…</div>';
+      if (wrap) wrap.innerHTML = '<div class="muted text-xs" style="padding:10px">正在服务端分页加载可选文件…</div>';
       try {
-        const r = await fetch(`${BASE}/files`, { credentials: 'same-origin' });
+        const qs = new URLSearchParams({
+          page: String(curPage),
+          page_size: '100',
+          version: document.getElementById('dr-ver-filter')?.value || '',
+          view: document.getElementById('dr-view-filter')?.value || '',
+          q: (document.getElementById('dr-search')?.value || '').trim()
+        });
+        const r = await fetch(`${BASE}/files?${qs.toString()}`, { credentials: 'same-origin' });
         const d = await r.json();
-        allFiles = d.files || [];
-        const vsel = document.getElementById('dr-ver-filter');
-        const vwsel = document.getElementById('dr-view-filter');
-        if (vsel && d.versions) {
-          vsel.innerHTML = '<option value="">全部交付版本</option>' + d.versions.map(v => `<option value="${v}">${v}</option>`).join('');
-        }
-        if (vwsel && d.views) {
-          vwsel.innerHTML = '<option value="">全部 View</option>' + d.views.map(v => `<option value="${v}">${v}</option>`).join('');
+        pageFiles = d.files || [];
+        curPage = d.page || 1;
+        totalPages = d.total_pages || 1;
+        totalMatched = d.total || 0;
+        if (!filtersInitialized) {
+          filtersInitialized = true;
+          const vsel = document.getElementById('dr-ver-filter');
+          const vwsel = document.getElementById('dr-view-filter');
+          if (vsel && d.versions) {
+            vsel.innerHTML = '<option value="">全部交付版本</option>' + d.versions.map(v => `<option value="${v}">${v}</option>`).join('');
+          }
+          if (vwsel && d.views) {
+            vwsel.innerHTML = '<option value="">全部 View</option>' + d.views.map(v => `<option value="${v}">${v}</option>`).join('');
+          }
         }
         if (d.existing_report && d.existing_report.exists) showReportBar(d.existing_report);
         window.dryRunRenderTable();
@@ -121,22 +156,9 @@
       }
     };
 
-    function filteredFiles() {
-      const vf = document.getElementById('dr-ver-filter')?.value || '';
-      const vwf = document.getElementById('dr-view-filter')?.value || '';
-      const q = (document.getElementById('dr-search')?.value || '').trim().toLowerCase();
-      return allFiles.filter(f => {
-        if (vf && f.version !== vf) return false;
-        if (vwf && f.view !== vwf) return false;
-        if (q && !f.path.toLowerCase().includes(q) && !f.version.toLowerCase().includes(q) && !f.view.toLowerCase().includes(q)) return false;
-        return true;
-      });
-    }
-
     window.dryRunToggleOne = function(key, checked) {
-      const item = allFiles.find(f => f.key === key);
-      if (!item) return;
-      if (checked) selectedMap.set(key, { view: item.view, version: item.version, path: item.path });
+      const item = pageFiles.find(f => f.key === key);
+      if (checked && item) selectedMap.set(key, { view: item.view, version: item.version, path: item.path });
       else selectedMap.delete(key);
       updateCount();
     };
@@ -145,7 +167,7 @@
       if (!selectAll) {
         selectedMap.clear();
       } else {
-        filteredFiles().forEach(f => selectedMap.set(f.key, { view: f.view, version: f.version, path: f.path }));
+        pageFiles.forEach(f => selectedMap.set(f.key, { view: f.view, version: f.version, path: f.path }));
       }
       updateCount();
       window.dryRunRenderTable();
@@ -153,13 +175,14 @@
 
     window.dryRunRenderTable = function() {
       const wrap = document.getElementById('dr-files-wrap');
+      const pager = document.getElementById('dr-pager');
       if (!wrap) return;
-      const list = filteredFiles();
-      if (!list.length) {
+      if (!pageFiles.length) {
         wrap.innerHTML = '<div class="muted text-xs" style="padding:10px">当前筛选条件下无可选文件。</div>';
+        if (pager) pager.style.display = 'none';
         return;
       }
-      const rows = list.slice(0, 500).map(f => {
+      const rows = pageFiles.map(f => {
         const chk = selectedMap.has(f.key) ? 'checked' : '';
         return `<tr>
           <td style="width:36px"><input type="checkbox" ${chk} onchange="dryRunToggleOne(${JSON.stringify(f.key)}, this.checked)"></td>
@@ -168,7 +191,13 @@
           <td class="mono text-xs">${f.path}</td>
         </tr>`;
       }).join('');
-      wrap.innerHTML = `<table class="table-dense"><thead><tr><th>选</th><th>View</th><th>来源交付</th><th>相对路径（显示 ${Math.min(list.length, 500)}/${list.length}）</th></tr></thead><tbody>${rows}</tbody></table>`;
+      wrap.innerHTML = `<table class="table-dense"><thead><tr><th>选</th><th>View</th><th>来源交付</th><th>相对路径（共匹配 ${totalMatched} 个 · 第 ${curPage}/${totalPages} 页）</th></tr></thead><tbody>${rows}</tbody></table>`;
+      if (pager) {
+        pager.style.display = totalPages > 1 ? 'flex' : 'none';
+        document.getElementById('dr-page-info').textContent = `共 ${totalMatched} 个文件 · 第 ${curPage} / ${totalPages} 页`;
+        document.getElementById('dr-prev-btn').disabled = curPage <= 1;
+        document.getElementById('dr-next-btn').disabled = curPage >= totalPages;
+      }
     };
 
     window.dryRunSubmit = async function() {
@@ -181,7 +210,11 @@
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF },
           credentials: 'same-origin',
-          body: JSON.stringify({ files: Array.from(selectedMap.values()), baseline })
+          body: JSON.stringify({
+            files: Array.from(selectedMap.values()),
+            baseline,
+            business_ip: IP || null
+          })
         });
         const job = await r.json();
         if (!r.ok || !job.job_id) throw new Error(job.error || ('HTTP ' + r.status));
@@ -189,7 +222,6 @@
           window.activeJobId = job.job_id;
           showJobPanel(job);
         }
-        // Poll job completion and refresh fixed report bar immediately
         for (let i = 0; i < 300; i++) {
           await new Promise(res => setTimeout(res, 250));
           const sr = await fetch(`/api/v1/jobs/${encodeURIComponent(job.job_id)}`, { credentials: 'same-origin' });
