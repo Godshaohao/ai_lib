@@ -2438,7 +2438,7 @@ pub async fn api_job_check_compat(
     let baseline = body
         .baseline
         .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty() && s.as_str() != "__none__");
+        .filter(|s| !s.is_empty());
     let kind = body.kind.unwrap_or_default().trim().to_lowercase();
     let rerun = body
         .rerun
@@ -2824,7 +2824,7 @@ pub async fn action_check_form(
     let revision = form.get("revision").filter(|s| !s.is_empty()).cloned();
     let baseline = form
         .get("baseline")
-        .filter(|s| !s.is_empty() && s.as_str() != "__none__")
+        .filter(|s| !s.is_empty())
         .cloned();
     let work = state.work_root.clone();
     let v_clone = vendor.clone();

@@ -31,7 +31,7 @@ impl CancelToken {
             if let Some(parent) = p.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
-            let _ = std::fs::OpenOptions::new().create(true).write(true).open(p);
+            let _ = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(p);
         }
     }
 

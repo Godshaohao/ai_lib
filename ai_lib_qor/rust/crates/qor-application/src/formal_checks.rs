@@ -8,20 +8,20 @@ use std::sync::{Arc, Mutex};
 use chrono::Utc;
 use qor_checks::{
     CheckContext, FileKey, LoadedFact, TargetMember, plugin_versions, run_selected_plugins,
-    summarize_checks,
 };
 use qor_facts::{parse_file_payload, parser_signature, supported_views};
 use qor_sources::layout::{archive_files, library_folder, storage_dir};
 use qor_sources::timestamps::utc_text;
-use qor_versions::{is_symlink, lock_dir, read_json_readonly, update_pointer, write_json_atomic};
+use qor_versions::{is_symlink, lock_dir, read_json_readonly, update_pointer, validate_schema, write_json_atomic};
 use serde_json::{Map, Value, json};
 
 use crate::error::{AppError, Result};
+use crate::check_report_contract::{cli_summary_view, ensure_nonempty_results, v1_file_rows, v1_summary};
 use crate::facts_pool::{
     commit_staged_pool_blob, pool_rel_path, project_interface_summary, stage_pool_blob,
 };
 use crate::minimal_effective::load_deliveries;
-use crate::path_config::load_library_check_policy;
+use crate::path_config::{load_library_check_policy, load_view_pairing_rules};
 
 #[derive(Clone, Debug)]
 pub struct FormalCheckOptions {
@@ -40,7 +40,13 @@ fn resolve_formal_snapshot(
     nl_version: &str,
     snapshot_id: Option<&str>,
 ) -> Result<(String, Value)> {
+    if nl_version.is_empty() || !nl_version.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')) {
+        return Err(AppError::Invalid("Formal 版本名包含非法路径字符".into()));
+    }
     if let Some(sid) = snapshot_id {
+        if sid.contains('/') || sid.contains('\\') || sid == "." || sid == ".." {
+            return Err(AppError::Invalid("Formal 快照 ID 只能是文件名".into()));
+        }
         let p = folder.join("formal").join(sid);
         if is_symlink(&p) || !p.is_file() {
             return Err(AppError::Invalid(format!("未找到 Formal 快照: {sid}")));
@@ -81,8 +87,12 @@ pub fn run_formal_check(opts: &FormalCheckOptions) -> Result<Value> {
     let deliveries = load_deliveries(&folder, &opts.vendor, &opts.library)?;
     let (snapshot_id, snap) =
         resolve_formal_snapshot(&folder, &opts.nl_version, opts.snapshot_id.as_deref())?;
+    if snap["vendor"] != opts.vendor || snap["library"] != opts.library || snap["version"] != opts.nl_version {
+        return Err(AppError::Invalid("Formal 快照归属与请求不一致".into()));
+    }
 
     let policy = load_library_check_policy(&opts.work, &opts.vendor, &opts.library)?;
+    let (view_pairing_rules, view_pairing_digest) = load_view_pairing_rules(&folder, &opts.vendor, &opts.library, None)?;
     let skip_views: HashSet<String> = policy.skip_parse_views.iter().cloned().collect();
     let supported: HashSet<&str> = supported_views().iter().copied().collect();
 
@@ -302,7 +312,7 @@ pub fn run_formal_check(opts: &FormalCheckOptions) -> Result<Value> {
         facts: &facts_map,
         plugin_params: &policy.check_plugin_params,
         pvt_rc_custom_rules: policy.pvt_rc_custom_rules.as_ref(),
-        view_pairing_rules: &[],
+        view_pairing_rules: &view_pairing_rules,
         explicit_plugins: !opts.plugins.is_empty(),
         sampled_out_libs: 0,
         is_incremental: false,
@@ -324,30 +334,58 @@ pub fn run_formal_check(opts: &FormalCheckOptions) -> Result<Value> {
         }));
     }
 
-    let summary = summarize_checks(&plugin_out.checks);
+    ensure_nonempty_results(&plugin_out.checks)?;
+    let report_files = v1_file_rows(&file_rows, &target_members)?;
+    let summary = v1_summary(&plugin_out.checks, &report_files, &plugin_out.comparisons);
     let run_at = utc_text(None);
     let yyyymmdd = Utc::now().format("%Y%m%d").to_string();
 
     let report = json!({
         "schema_version": "formal_check_result.path.v1",
+        "target_kind": "FORMAL_SNAPSHOT",
+        "run_id": uuid::Uuid::new_v4().simple().to_string(),
         "vendor": opts.vendor,
         "library": opts.library,
         "nl_version": opts.nl_version,
         "snapshot_id": snapshot_id,
-        "observed_at": snap["observed_at"],
+        "snapshot_observed_at": snap["observed_at"],
+        "formal_root": snap["root"],
+        "baseline_snapshot_id": null,
         "run_at": run_at,
         "state": "SUCCEEDED",
-        "files": file_rows,
+        "files": report_files,
         "checks": plugin_out.checks,
+        "comparisons": plugin_out.comparisons,
+        "partial_comparisons": plugin_out.partial_comparisons,
+        "changes": plugin_out.changes,
         "facts_evidence": Value::Object(facts_evidence),
         "summary": summary,
+        "formal_health": {
+            "observation_status": "NO_OBSERVATION",
+            "unresolved_count": 0,
+            "nl_only_count": 0,
+            "snapshot_file_count": target_members.len(),
+            "link_conflict_count": link_conflicts.len(),
+            "note": "当前 Rust 检查只读取已登记快照，未加载 L1 Formal 观察健康状态；0 表示本次未记录，不代表现场无问题"
+        },
+        "note": "Formal 快照检查；L1 观察状态未核验",
         "tooling": {
-            "engine": "ai_lib_qor_rs",
-            "sha256_mode": "STRICT_SHA256",
-            "plugins": plugin_versions(&selected),
-            "workers": workers,
+            "plugins": selected,
+            "plugin_versions": plugin_versions(&selected),
+            "view_pairing_digest": view_pairing_digest,
         },
     });
+    let mut report = report;
+    if report["files"].as_array().into_iter().flatten().any(|row| {
+        row["status"] == "FAILED"
+            || row["note"]
+                .as_str()
+                .map(|n| n.contains("轻量部分解析") || n.contains("解析覆盖不完整"))
+                .unwrap_or(false)
+    }) || !link_conflicts.is_empty() {
+        report["state"] = json!("PARTIAL");
+    }
+    validate_schema(&report, "formal_check_result_path")?;
 
     let report_rel = {
         let _lock = lock_dir(&folder)?;
@@ -364,17 +402,95 @@ pub fn run_formal_check(opts: &FormalCheckOptions) -> Result<Value> {
         }
         write_json_atomic(&log_dir.join(&fname), &report, true)?;
         let rel = format!("log/{fname}");
-        update_pointer(&folder, &format!("latest_formal_check_{}.json", opts.nl_version), &rel)?;
+        let (current_snapshot_id, _) = resolve_formal_snapshot(&folder, &opts.nl_version, None)?;
+        if current_snapshot_id == snapshot_id {
+            update_pointer(&folder, &format!("latest_formal_check_{}.json", opts.nl_version), &rel)?;
+        }
         rel
     };
 
+    let cli_summary = cli_summary_view(&report["summary"], &plugin_out.checks);
     Ok(json!({
         "report_path": report_rel,
         "nl_version": opts.nl_version,
         "snapshot_id": snapshot_id,
-        "summary": report["summary"],
+        "verdict": cli_summary["verdict"],
+        "summary": cli_summary,
         "workers_used": workers,
         "parsed_files": facts_map.len(),
         "report": report,
     }))
+}
+
+#[cfg(test)]
+mod contract_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn formal_writer_publishes_schema_valid_v1_from_registered_snapshot() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("libraries/V/L");
+        fs::create_dir_all(folder.join("delivery")).unwrap();
+        fs::create_dir_all(folder.join("formal")).unwrap();
+        let delivery = json!({
+            "vendor": "V", "library": "L", "version": "20260101_full",
+            "version_date": "2026-01-01", "directory_mtime": "2026-01-01T00:00:00Z",
+            "root": "/synthetic/raw/not-read", "views": {"DB": ["memory.db"]}
+        });
+        fs::write(folder.join("delivery/delivery_20260101_full.json"), delivery.to_string()).unwrap();
+        let snap = json!({
+            "version": "NL1", "vendor": "V", "library": "L",
+            "root": "/synthetic/formal/not-read", "observed_at": "2026-01-01T00:00:00Z",
+            "views": {"DB": {"20260101_full": [{
+                "path": "memory.db", "target": "/synthetic/raw/not-read/memory.db",
+                "resolved": "/synthetic/raw/not-read/memory.db"
+            }]}}
+        });
+        fs::write(folder.join("formal/formal_NL1_001.json"), snap.to_string()).unwrap();
+        let result = run_formal_check(&FormalCheckOptions {
+            work: temp.path().to_path_buf(), vendor: "V".into(), library: "L".into(),
+            nl_version: "NL1".into(), snapshot_id: Some("formal_NL1_001.json".into()),
+            plugins: vec!["LIB_DB_PAIRING".into()], max_workers: 1, allow_pg: false,
+        }).unwrap();
+        assert_eq!(result["report"]["formal_health"]["observation_status"], "NO_OBSERVATION");
+        assert_eq!(result["report"]["files"][0]["status"], "NOT_CHECKED");
+        validate_schema(&result["report"], "formal_check_result_path").unwrap();
+    }
+
+    #[test]
+    fn older_formal_snapshot_does_not_replace_latest_formal_check_pointer() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("libraries/V/L");
+        fs::create_dir_all(folder.join("formal")).unwrap();
+        fs::create_dir_all(folder.join("delivery")).unwrap();
+        fs::write(folder.join("delivery/delivery_20260101_full.json"), json!({
+            "vendor":"V", "library":"L", "version":"20260101_full",
+            "version_date":"2026-01-01", "directory_mtime":"2026-01-01T00:00:00Z",
+            "root":"/synthetic/raw/not-read", "views":{"DB":["memory.db"]}
+        }).to_string()).unwrap();
+        for sid in ["formal_NL1_001.json", "formal_NL1_002.json"] {
+            fs::write(folder.join("formal").join(sid), json!({
+                "version":"NL1", "vendor":"V", "library":"L",
+                "root":"/synthetic/formal/not-read", "observed_at":"2026-01-01T00:00:00Z",
+                "views":{"DB":{"20260101_full":[{
+                    "path":"memory.db", "target":"/synthetic/raw/not-read/memory.db",
+                    "resolved":"/synthetic/raw/not-read/memory.db"
+                }]}}
+            }).to_string()).unwrap();
+        }
+        let mut opts = FormalCheckOptions {
+            work: temp.path().to_path_buf(), vendor: "V".into(), library: "L".into(),
+            nl_version: "NL1".into(), snapshot_id: None,
+            plugins: vec!["LIB_DB_PAIRING".into()], max_workers: 1, allow_pg: false,
+        };
+        run_formal_check(&opts).unwrap();
+        let ptr = folder.join("latest_formal_check_NL1.json");
+        let before = fs::read_link(&ptr).unwrap();
+        opts.snapshot_id = Some("formal_NL1_001.json".into());
+        run_formal_check(&opts).unwrap();
+        assert_eq!(fs::read_link(&ptr).unwrap(), before);
+        opts.snapshot_id = Some("../formal_NL1_002.json".into());
+        assert!(run_formal_check(&opts).is_err());
+    }
 }

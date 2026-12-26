@@ -996,7 +996,8 @@ pub fn build_check_view_value(
             let path = f.get("path").and_then(Value::as_str).unwrap_or("").to_string();
             let ver = f.get("version").and_then(Value::as_str).unwrap_or("").to_string();
             let raw_ps = f
-                .get("parse_status")
+                .get("status")
+                .or_else(|| f.get("parse_status"))
                 .and_then(Value::as_str)
                 .unwrap_or("NOT_CHECKED");
             let ps = match raw_ps {
@@ -1384,7 +1385,8 @@ pub fn build_library_members_readmodel(
             let vw = f.get("view").and_then(Value::as_str).unwrap_or("").to_string();
             let p = f.get("path").and_then(Value::as_str).unwrap_or("").to_string();
             let raw_ps = f
-                .get("parse_status")
+                .get("status")
+                .or_else(|| f.get("parse_status"))
                 .and_then(Value::as_str)
                 .unwrap_or("NOT_CHECKED");
             let ps = match raw_ps {
@@ -1393,13 +1395,15 @@ pub fn build_library_members_readmodel(
             }
             .to_string();
             let note = f
-                .get("error")
+                .get("note")
+                .or_else(|| f.get("error"))
                 .or_else(|| f.get("parse_note"))
                 .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
             let fref = f
-                .get("fact_ref")
+                .get("facts")
+                .or_else(|| f.get("fact_ref"))
                 .or_else(|| f.get("facts_ref"))
                 .and_then(Value::as_str)
                 .map(ToString::to_string)

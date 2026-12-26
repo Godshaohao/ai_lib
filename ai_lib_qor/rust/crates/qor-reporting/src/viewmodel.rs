@@ -111,13 +111,25 @@ pub fn build_report_viewmodel(
             let view = f.get("view").and_then(Value::as_str).unwrap_or("").to_string();
             let path = f.get("path").and_then(Value::as_str).unwrap_or("").to_string();
             let version = f.get("version").and_then(Value::as_str).unwrap_or("").to_string();
-            let st = f
-                .get("parse_status")
+            let note_str = f
+                .get("note")
+                .or_else(|| f.get("error"))
                 .and_then(Value::as_str)
-                .unwrap_or("NOT_CHECKED")
-                .to_string();
+                .unwrap_or("");
+            let raw_st = f
+                .get("status")
+                .or_else(|| f.get("parse_status"))
+                .and_then(Value::as_str)
+                .unwrap_or("NOT_CHECKED");
+            let st = if raw_st == "NOT_CHECKED"
+                && (note_str.contains("轻量部分解析") || note_str.contains("解析覆盖不完整"))
+            {
+                "PARTIAL".to_string()
+            } else {
+                raw_st.to_string()
+            };
             match st.as_str() {
-                "COMPLETE" => parsed_complete += 1,
+                "PARSED" | "COMPLETE" => parsed_complete += 1,
                 "PARTIAL" => parsed_partial += 1,
                 "FAILED" => parsed_failed += 1,
                 _ => not_checked += 1,

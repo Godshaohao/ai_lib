@@ -5,6 +5,8 @@
 > 参考基准：[58f2027](https://github.com/Godshaohao/ai_lib/commit/58f2027)  
 > 范围：ai_lib_qor/ Rust 工作区，兼容既有 Python、CLI、Web 和历史数据。本文是实施任务及验收契约，不是已完成代码或生产验收。示例接口、路径和参数是目标设计，非现有代码事实。
 
+> 本地实施与验收状态见 [docs/asset-quality-governance-status.md](docs/asset-quality-governance-status.md)。该状态表只记录已执行的测试；未覆盖的 T01–T65 不等同于通过。
+
 ## 0. Codex 执行指令
 
 不要另建质量平台。在既有文件权威、模块化单体、RAW-first 架构上，增量贯通「业务资产—规则—执行—质量事实—展示」。

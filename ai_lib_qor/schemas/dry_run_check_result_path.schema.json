@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Isolated Dry-Run Check Result",
+  "type": "object",
+  "required": ["schema_version", "dry_run", "run_id", "vendor", "library", "revision", "baseline", "run_at", "state", "selected_files", "inferred_rules", "files", "checks", "comparisons", "changes", "summary", "note", "tooling"],
+  "properties": {
+    "schema_version": {"const": "dry_run_check_result.path.v1"},
+    "dry_run": {"const": true},
+    "run_id": {"type": "string", "minLength": 1},
+    "vendor": {"type": "string", "minLength": 1},
+    "library": {"type": "string", "minLength": 1},
+    "business_ip": {"type": ["string", "null"]},
+    "revision": {"const": "dry_run"},
+    "baseline": {"type": ["string", "null"]},
+    "run_at": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"},
+    "state": {"enum": ["SUCCEEDED", "PARTIAL"]},
+    "selected_files": {"type": "array", "items": {"type": "object", "required": ["role", "view", "version", "path"], "properties": {"role": {"type": "string"}, "view": {"type": "string"}, "version": {"type": "string"}, "path": {"type": "string"}}, "additionalProperties": false}},
+    "inferred_rules": {"type": "object"},
+    "files": {"type": "array", "items": {"type": "object", "required": ["view", "path", "version", "absolute_path", "status", "facts", "note"], "properties": {
+      "view": {"type": "string"}, "path": {"type": "string"}, "version": {"type": "string"}, "absolute_path": {"type": "string"},
+      "status": {"enum": ["PARSED", "NOT_CHECKED", "FAILED"]}, "facts": {"type": ["string", "null"]}, "note": {"type": "string"},
+      "link_path": {"type": ["string", "null"]}, "not_checked_reason": {"enum": ["SKIPPED_VIEW", "LIBERTY_SAMPLED_OUT", "NON_PARSEABLE", null]}
+    }, "additionalProperties": false}},
+    "checks": {"type": "array", "minItems": 1, "items": {"type": "object", "required": ["check_id", "scope_file_keys", "result", "coverage", "facts_refs", "detail"], "properties": {
+      "check_id": {"type": "string"}, "scope_file_keys": {"type": "array", "items": {"type": "string"}}, "result": {"enum": ["PASS", "FAIL", "INCONCLUSIVE"]},
+      "coverage": {"type": "string"}, "facts_refs": {"type": "array", "items": {"type": "string"}}, "detail": {"type": "string"},
+      "severity": {"enum": ["ERROR", "WARNING", "INFO"]}, "findings": {"type": "array"}
+    }, "additionalProperties": false}},
+    "comparisons": {"type": "array"},
+    "partial_comparisons": {"type": "array"},
+    "changes": {"type": "array"},
+    "facts_evidence": {"type": "object"},
+    "summary": {"type": "object", "required": ["failed_checks", "inconclusive_checks", "failed_files", "files_with_new_source", "files_with_confirmed_content_change"], "properties": {
+      "failed_checks": {"type": "integer", "minimum": 0}, "inconclusive_checks": {"type": "integer", "minimum": 0},
+      "failed_files": {"type": "integer", "minimum": 0}, "files_with_new_source": {"type": "integer", "minimum": 0},
+      "files_with_confirmed_content_change": {"type": "integer", "minimum": 0}
+    }, "additionalProperties": false},
+    "note": {"type": "string"},
+    "tooling": {"type": "object", "required": ["plugins", "plugin_versions"], "properties": {
+      "plugins": {"type": "array", "items": {"type": "string"}}, "plugin_versions": {"type": "object", "additionalProperties": {"type": "string"}},
+      "view_pairing_digest": {"type": ["string", "null"]}
+    }, "additionalProperties": false}
+  },
+  "additionalProperties": false
+}

@@ -658,7 +658,9 @@ pub fn run_lef_liberty_pin_match(ctx: &CheckContext<'_>) -> PluginOutput {
         let lib_ctx = target_context_paths(ctx, lib_key);
 
         // Layer 1: Explicit view_pairing rule matching
-        let mut explicit_idxs: Option<Vec<usize>> = None;
+        let mut explicit_idxs = BTreeSet::new();
+        let mut matched_rules = 0usize;
+        let mut stale_rule_ids = Vec::new();
         for rule in ctx.view_pairing_rules {
             if rule.get("pair_type").and_then(Value::as_str) != Some("LEF_LIBERTY") {
                 continue;
@@ -666,19 +668,33 @@ pub fn run_lef_liberty_pin_match(ctx: &CheckContext<'_>) -> PluginOutput {
             if !match_view_selector(rule.get("liberty"), &lib_key.path, &lib_ctx, false) {
                 continue;
             }
+            matched_rules += 1;
             let matched: Vec<usize> = (0..lefs.len())
                 .filter(|&i| {
                     match_view_selector(rule.get("lef"), &lefs[i].0.path, &lef_ctx_paths[i], true)
                 })
                 .collect();
-            if !matched.is_empty() {
-                explicit_idxs = Some(matched);
-                break;
+            if matched.is_empty() {
+                stale_rule_ids.push(rule["pair_id"].as_str().unwrap_or("未命名规则").to_string());
+            } else {
+                explicit_idxs.extend(matched);
             }
         }
+        if matched_rules > 0 && (!stale_rule_ids.is_empty() || explicit_idxs.len() != 1) {
+            out.checks.push(json!({
+                "check_id": "LEF_LIBERTY_PIN_MATCH",
+                "scope_file_keys": [lib_key.path],
+                "result": "INCONCLUSIVE",
+                "severity": "WARNING",
+                "coverage": "UNKNOWN",
+                "facts_refs": [lib_fact.facts_id],
+                "detail": format!("人工配对规则无法唯一定位 LEF：{} 条规则，{} 个候选，缺失规则 {:?}；不回退自动配对", matched_rules, explicit_idxs.len(), stale_rule_ids),
+            }));
+            continue;
+        }
 
-        let cand_idxs: Vec<usize> = if let Some(ei) = explicit_idxs {
-            ei
+        let cand_idxs: Vec<usize> = if matched_rules > 0 {
+            explicit_idxs.into_iter().collect()
         } else {
             let overlapping: Vec<usize> = (0..lefs.len())
                 .filter(|&i| lef_macro_sets[i].iter().any(|m| lib_cells.contains(m)))
@@ -778,4 +794,42 @@ pub fn run_lef_liberty_pin_match(ctx: &CheckContext<'_>) -> PluginOutput {
     }
 
     out
+}
+
+#[cfg(test)]
+mod pairing_contract_tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use crate::types::TargetMember;
+
+    #[test]
+    fn stale_confirmed_pair_is_inconclusive_without_heuristic_fallback() {
+        let lef = FileKey::new("LEF", "actual.lef");
+        let lib = FileKey::new("LIBERTY", "cell.lib");
+        let members = BTreeMap::from([
+            (lef.clone(), TargetMember { version: "D1".into(), path: PathBuf::from("/synthetic/actual.lef"), rel_path: None, link_path: None }),
+            (lib.clone(), TargetMember { version: "D1".into(), path: PathBuf::from("/synthetic/cell.lib"), rel_path: None, link_path: None }),
+        ]);
+        let facts = BTreeMap::from([
+            (lef, LoadedFact { facts_id: "lef-facts".into(), fact: Arc::new(json!({"objects":{"macros":[{"name":"BUF_X1","pins":[]}]}})) }),
+            (lib, LoadedFact { facts_id: "lib-facts".into(), fact: Arc::new(json!({"objects":{"cells":[{"name":"BUF_X1","pins":[]}]}})) }),
+        ]);
+        let params = HashMap::new();
+        let rules = vec![json!({
+            "pair_id":"manual-1", "pair_type":"LEF_LIBERTY",
+            "liberty":{"match_by":"exact","value":"cell.lib"},
+            "lef":{"match_by":"exact","value":"missing.lef"}
+        })];
+        let ctx = CheckContext {
+            target: &members, baseline: &BTreeMap::new(), facts: &facts,
+            plugin_params: &params, pvt_rc_custom_rules: None, view_pairing_rules: &rules,
+            explicit_plugins: true, sampled_out_libs: 0, is_incremental: false,
+            changed_views: Vec::new(), obtain_baseline: None,
+        };
+        let output = run_lef_liberty_pin_match(&ctx);
+        assert_eq!(output.checks.len(), 1);
+        assert_eq!(output.checks[0]["result"], "INCONCLUSIVE");
+        assert!(output.checks[0]["detail"].as_str().unwrap().contains("不回退自动配对"));
+    }
 }

@@ -5,12 +5,13 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use qor_sources::config_reader::{load_work_config, read_registration_times};
-use qor_versions::{CanonicalMode, canonical_sha256_hex};
+use qor_versions::{CanonicalMode, canonical_sha256_hex, is_symlink, read_json_readonly};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use crate::error::Result;
+use crate::error::{AppError, Result};
 use crate::file_identity::PathNormPolicy;
+use crate::path_acceptance::view_pairing_digest;
 
 /// Bucket 1: Source Scope (external read-only directories, symlinks, exclusions, view extensions).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -206,6 +207,71 @@ pub fn load_library_check_policy(
         check_plugin_params,
         pvt_rc_custom_rules,
     })
+}
+
+/// Use the same validated decision slot as the Python check path.
+pub fn load_view_pairing_rules(
+    folder: &Path,
+    vendor: &str,
+    library: &str,
+    business_ip: Option<&str>,
+) -> Result<(Vec<Value>, Option<String>)> {
+    let path = folder.join("view_pairing.json");
+    if is_symlink(&path) {
+        return Err(AppError::Invalid("view_pairing.json 不能为符号链接".into()));
+    }
+    if !path.exists() {
+        return Ok((Vec::new(), None));
+    }
+    let doc = read_json_readonly(&path, Some("view_pairing"))?;
+    if doc["vendor"] != vendor || doc["library"] != library {
+        return Err(AppError::Invalid("view_pairing.json 归属库与目录不匹配".into()));
+    }
+    let applicable = |rule: &&Value| {
+        rule["business_ip"].is_null() || rule["business_ip"].as_str() == business_ip
+    };
+    if doc["ignored_pairs"].as_array().into_iter().flatten().any(|r| applicable(&r)) {
+        return Err(AppError::Invalid(
+            "Rust 检查尚不支持已配置的 ignored_pairs；请使用 Python 检查路径，不能静默忽略人工决定".into(),
+        ));
+    }
+    let digest = view_pairing_digest(Some(&doc));
+    let rules = doc["confirmed_pairs"].as_array().into_iter().flatten()
+        .filter(applicable).cloned().collect();
+    Ok((rules, digest))
+}
+
+#[cfg(test)]
+mod pairing_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn confirmed_pair_respects_track_and_ignored_pair_fails_closed() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("view_pairing.json");
+        let mut doc = json!({
+            "schema_version":"view_pairing.v1", "vendor":"V", "library":"L",
+            "confirmed_pairs":[{
+                "pair_id":"p1", "pair_type":"LEF_LIBERTY", "business_ip":"ip_a",
+                "liberty":{"match_by":"exact","value":"a.lib"},
+                "lef":{"match_by":"exact","value":"a.lef"}, "source":"manual"
+            }], "ignored_pairs":[], "needs_review":[]
+        });
+        fs::write(&path, doc.to_string()).unwrap();
+        let (rules, digest) = load_view_pairing_rules(temp.path(), "V", "L", Some("ip_a")).unwrap();
+        assert_eq!(rules.len(), 1);
+        assert!(digest.is_some());
+        assert!(load_view_pairing_rules(temp.path(), "V", "L", Some("ip_b")).unwrap().0.is_empty());
+        assert!(load_view_pairing_rules(temp.path(), "X", "L", Some("ip_a")).is_err());
+        doc["ignored_pairs"] = json!([{
+            "pair_id":"i1", "pair_type":"LEF_LIBERTY", "business_ip":"ip_a",
+            "liberty":{"match_by":"exact","value":"a.lib"},
+            "lef":{"match_by":"exact","value":"a.lef"}
+        }]);
+        fs::write(&path, doc.to_string()).unwrap();
+        assert!(load_view_pairing_rules(temp.path(), "V", "L", Some("ip_a")).is_err());
+    }
 }
 
 /// 100% Python-compatible `file_index_manifest.v2` policy digests (`minimal_file_index.py:176-198`).

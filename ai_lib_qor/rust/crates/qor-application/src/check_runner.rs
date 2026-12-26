@@ -6,29 +6,30 @@
 //! - Compact `InterfaceSummary` kept in RAM so 60+ corner Liberty libraries never OOM
 //! - Atomic commit of pool blobs + immutable CheckResult JSON + `latest_check.json` under `lock_dir`.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
 use qor_checks::{
     CheckContext, ExternalPluginSpec, FileKey, LoadedFact, TargetMember, plugin_versions,
-    run_selected_plugins, summarize_checks,
+    run_selected_plugins,
 };
 use qor_facts::{parse_file_payload, parser_signature, supported_views};
 use qor_sources::layout::{library_folder, storage_dir};
 use qor_sources::timestamps::utc_text;
-use qor_versions::{lock_dir, update_pointer, write_json_atomic};
+use qor_versions::{lock_dir, update_pointer, validate_schema, write_json_atomic};
 use serde_json::{Map, Value, json};
 
 use crate::error::{AppError, Result};
+use crate::check_report_contract::{cli_summary_view, ensure_nonempty_results, v1_file_rows, v1_summary};
 use crate::facts_pool::{
     commit_staged_pool_blob, pool_rel_path, project_interface_summary, read_pool, stage_pool_blob,
 };
 use crate::minimal_effective::{
     flatten_effective_views, load_deliveries, load_effective_history, norm_business_ip,
 };
-use crate::path_config::load_library_check_policy;
+use crate::path_config::{load_library_check_policy, load_view_pairing_rules};
 
 #[derive(Clone, Debug)]
 pub struct CheckRunOptions {
@@ -67,6 +68,20 @@ fn build_member_map(
         );
     }
     Ok(out)
+}
+
+fn effective_delta_context(
+    target: &BTreeMap<FileKey, TargetMember>,
+    previous: &BTreeMap<FileKey, TargetMember>,
+) -> (bool, Vec<String>) {
+    let changed_views: Vec<String> = target.keys().chain(previous.keys())
+        .filter(|key| target.get(*key).map(|m| &m.version)
+            != previous.get(*key).map(|m| &m.version))
+        .map(|key| key.view.clone()).collect::<BTreeSet<_>>()
+        .into_iter().collect();
+    let inherited = target.iter().any(|(key, member)|
+        previous.get(key).map(|old| &old.version) == Some(&member.version));
+    (inherited && !changed_views.is_empty(), changed_views)
 }
 
 struct ParsedPoolEntry {
@@ -135,19 +150,27 @@ pub fn run_effective_check(opts: &CheckRunOptions) -> Result<Value> {
     let target_doc = &history[target_idx].2;
     let target_rev = target_doc["revision"].as_str().unwrap().to_string();
 
-    let baseline_doc: Option<&Value> = if let Some(base_rev) = &opts.baseline {
-        history
-            .iter()
-            .find(|(_, _, doc)| doc["revision"].as_str() == Some(base_rev.as_str()))
-            .map(|(_, _, d)| d)
-    } else if target_idx > 0 {
-        Some(&history[target_idx - 1].2)
-    } else {
-        None
+    let baseline_doc: Option<&Value> = match opts.baseline.as_deref().map(str::trim) {
+        Some("__none__") => None,
+        None | Some("") | Some("__prev_file__") => {
+            if target_idx > 0 {
+                Some(&history[target_idx - 1].2)
+            } else {
+                None
+            }
+        }
+        Some(base_rev) => Some(
+            history
+                .iter()
+                .find(|(_, _, doc)| doc["revision"].as_str() == Some(base_rev))
+                .map(|(_, _, d)| d)
+                .ok_or_else(|| AppError::Invalid(format!("未找到基线有效版本: {base_rev}")))?,
+        ),
     };
     let baseline_rev = baseline_doc.map(|d| d["revision"].as_str().unwrap().to_string());
 
     let policy = load_library_check_policy(&opts.work, &opts.vendor, &opts.library)?;
+    let (view_pairing_rules, view_pairing_digest) = load_view_pairing_rules(&folder, &opts.vendor, &opts.library, ip.as_deref())?;
     let skip_views: HashSet<String> = policy.skip_parse_views.iter().cloned().collect();
     let supported: HashSet<&str> = supported_views().iter().copied().collect();
 
@@ -156,6 +179,12 @@ pub fn run_effective_check(opts: &CheckRunOptions) -> Result<Value> {
         Some(bd) => build_member_map(bd, &deliveries)?,
         None => BTreeMap::new(),
     };
+    let previous_members = if target_idx > 0 {
+        build_member_map(&history[target_idx - 1].2, &deliveries)?
+    } else {
+        BTreeMap::new()
+    };
+    let (is_incremental, changed_views) = effective_delta_context(&target_members, &previous_members);
 
     // Partition target members into parseable vs skipped/unsupported
     let mut to_parse: Vec<(FileKey, TargetMember)> = Vec::new();
@@ -311,11 +340,11 @@ pub fn run_effective_check(opts: &CheckRunOptions) -> Result<Value> {
         facts: &facts_map,
         plugin_params: &policy.check_plugin_params,
         pvt_rc_custom_rules: policy.pvt_rc_custom_rules.as_ref(),
-        view_pairing_rules: &[],
+        view_pairing_rules: &view_pairing_rules,
         explicit_plugins: !opts.plugins.is_empty(),
         sampled_out_libs: 0,
-        is_incremental: false,
-        changed_views: Vec::new(),
+        is_incremental,
+        changed_views,
         obtain_baseline: if baseline_members.is_empty() {
             None
         } else {
@@ -326,32 +355,50 @@ pub fn run_effective_check(opts: &CheckRunOptions) -> Result<Value> {
     let plugin_out = run_selected_plugins(&selected_plugins, &opts.external_plugins, &ctx)?;
     staged_commits.extend(baseline_staged.into_inner().unwrap());
 
-    let summary = summarize_checks(&plugin_out.checks);
+    ensure_nonempty_results(&plugin_out.checks)?;
+    let report_files = v1_file_rows(&file_rows, &target_members)?;
+    let summary = v1_summary(&plugin_out.checks, &report_files, &plugin_out.comparisons);
     let run_at = utc_text(None);
     let yyyymmdd = Utc::now().format("%Y%m%d").to_string();
 
     let report = json!({
         "schema_version": "check_result.path.v1",
+        "run_id": uuid::Uuid::new_v4().simple().to_string(),
         "vendor": opts.vendor,
         "library": opts.library,
-        "business_ip": ip,
         "revision": target_rev,
         "baseline": baseline_rev,
         "run_at": run_at,
         "state": "SUCCEEDED",
-        "files": file_rows,
+        "files": report_files,
         "checks": plugin_out.checks,
         "comparisons": plugin_out.comparisons,
         "partial_comparisons": plugin_out.partial_comparisons,
         "changes": plugin_out.changes,
         "facts_evidence": Value::Object(facts_evidence),
         "summary": summary,
+        "note": "Rust 有效版检查；结论仅限本次规则和文件覆盖范围",
         "tooling": {
-            "engine": "ai_lib_qor_rs",
-            "plugins": plugin_versions(&selected_plugins),
-            "workers": workers,
+            "plugins": selected_plugins,
+            "plugin_versions": plugin_versions(&selected_plugins),
+            "view_pairing_digest": view_pairing_digest,
         },
     });
+    let mut report = report;
+    if let Some(ip) = &ip {
+        report["business_ip"] = json!(ip);
+        report["track_id"] = json!(format!("{}/{}::{ip}", opts.vendor, opts.library));
+    }
+    if report["files"].as_array().into_iter().flatten().any(|row| {
+        row["status"] == "FAILED"
+            || row["note"]
+                .as_str()
+                .map(|n| n.contains("轻量部分解析") || n.contains("解析覆盖不完整"))
+                .unwrap_or(false)
+    }) {
+        report["state"] = json!("PARTIAL");
+    }
+    validate_schema(&report, "check_result_path")?;
 
     // Atomic commit under per-library lock: publish all staged pool blobs FIRST, then CheckResult + pointer
     let report_rel = {
@@ -378,18 +425,23 @@ pub fn run_effective_check(opts: &CheckRunOptions) -> Result<Value> {
             None => "latest_check.json".to_string(),
         };
         let rel = format!("log/{fname}");
-        update_pointer(&folder, &ptr_name, &rel)?;
+        let current_history = load_effective_history(&folder, &opts.library, ip.as_deref())?;
+        if current_history.last().and_then(|(_, _, doc)| doc["revision"].as_str()) == Some(target_rev.as_str()) {
+            update_pointer(&folder, &ptr_name, &rel)?;
+        }
         rel
     };
 
     // Quick verification helper exported for tests: ensure pool read works
     let _ = read_pool;
 
+    let cli_summary = cli_summary_view(&report["summary"], &plugin_out.checks);
     Ok(json!({
         "report_path": report_rel,
         "revision": target_rev,
         "baseline": baseline_rev,
-        "summary": report["summary"],
+        "verdict": cli_summary["verdict"],
+        "summary": cli_summary,
         "workers_used": workers,
         "parsed_files": facts_map.len(),
         "report": report,
@@ -679,8 +731,8 @@ pub fn run_dry_run_check(opts: &DryRunCheckOptions) -> Result<Value> {
     }
     let ip = norm_business_ip(opts.business_ip.as_deref())?;
     let folder = library_folder(&opts.work, &opts.vendor, &opts.library)?;
-    let deliveries = load_deliveries(&folder, &opts.vendor, &opts.library).unwrap_or_default();
-    let history = load_effective_history(&folder, &opts.library, ip.as_deref()).unwrap_or_default();
+    let deliveries = load_deliveries(&folder, &opts.vendor, &opts.library)?;
+    let history = load_effective_history(&folder, &opts.library, ip.as_deref())?;
 
     let inferred = infer_dry_run_rules(&opts.files, &opts.baseline_files, opts.baseline.as_deref());
 
@@ -698,8 +750,17 @@ pub fn run_dry_run_check(opts: &DryRunCheckOptions) -> Result<Value> {
             }
         })
     };
+    if let Some(base_rev) = opts.baseline.as_deref() {
+        if !opts.baseline_files.is_empty() {
+            return Err(AppError::Invalid("试检不能同时指定基线文件组与基线修订号".into()));
+        }
+        if !matches!(base_rev, "" | "__none__" | "__prev_file__") && baseline_doc.is_none() {
+            return Err(AppError::Invalid(format!("未找到试检基线有效版本: {base_rev}")));
+        }
+    }
 
     let policy = load_library_check_policy(&opts.work, &opts.vendor, &opts.library)?;
+    let (view_pairing_rules, view_pairing_digest) = load_view_pairing_rules(&folder, &opts.vendor, &opts.library, ip.as_deref())?;
     let supported: HashSet<&str> = supported_views().iter().copied().collect();
 
     let mut resolved_targets: Vec<(String, String, PathBuf, String)> = Vec::new();
@@ -1030,7 +1091,7 @@ pub fn run_dry_run_check(opts: &DryRunCheckOptions) -> Result<Value> {
         facts: &facts_map,
         plugin_params: &policy.check_plugin_params,
         pvt_rc_custom_rules: policy.pvt_rc_custom_rules.as_ref(),
-        view_pairing_rules: &[],
+        view_pairing_rules: &view_pairing_rules,
         explicit_plugins: true,
         sampled_out_libs: 0,
         is_incremental: false,
@@ -1043,11 +1104,14 @@ pub fn run_dry_run_check(opts: &DryRunCheckOptions) -> Result<Value> {
     };
 
     let plugin_out = run_selected_plugins(&selected_plugins, &opts.external_plugins, &ctx)?;
-    let summary = summarize_checks(&plugin_out.checks);
+    ensure_nonempty_results(&plugin_out.checks)?;
+    let report_files = v1_file_rows(&file_rows, &target_members)?;
+    let summary = v1_summary(&plugin_out.checks, &report_files, &plugin_out.comparisons);
     let run_at = utc_text(None);
 
     let report = json!({
-        "schema_version": "check_result.path.v1",
+        "schema_version": "dry_run_check_result.path.v1",
+        "run_id": uuid::Uuid::new_v4().simple().to_string(),
         "dry_run": true,
         "vendor": opts.vendor,
         "library": opts.library,
@@ -1058,26 +1122,38 @@ pub fn run_dry_run_check(opts: &DryRunCheckOptions) -> Result<Value> {
         "state": "SUCCEEDED",
         "selected_files": selected_manifest,
         "inferred_rules": inferred,
-        "files": file_rows,
+        "files": report_files,
         "checks": plugin_out.checks,
         "comparisons": plugin_out.comparisons,
         "partial_comparisons": plugin_out.partial_comparisons,
         "changes": plugin_out.changes,
         "facts_evidence": Value::Object(facts_evidence),
         "summary": summary,
+        "note": "独立试检；不更新正式有效版、检查指针或采纳状态",
         "tooling": {
-            "engine": "ai_lib_qor_rs",
-            "mode": "dry_run",
-            "plugins": plugin_versions(&selected_plugins),
-            "workers": workers,
+            "plugins": selected_plugins,
+            "plugin_versions": plugin_versions(&selected_plugins),
+            "view_pairing_digest": view_pairing_digest,
         },
     });
+    let mut report = report;
+    if report["files"].as_array().into_iter().flatten().any(|row| {
+        row["status"] == "FAILED"
+            || row["note"]
+                .as_str()
+                .map(|n| n.contains("轻量部分解析") || n.contains("解析覆盖不完整"))
+                .unwrap_or(false)
+    }) {
+        report["state"] = json!("PARTIAL");
+    }
+    validate_schema(&report, "dry_run_check_result_path")?;
 
     // Always overwrite the fixed dry-run report file; NEVER touch `latest_check.json` or `effective/`.
     let log_dir = storage_dir(&folder, "log")?;
     let target_path = log_dir.join(DRY_RUN_REPORT_JSON);
     write_json_atomic(&target_path, &report, false)?;
 
+    let cli_summary = cli_summary_view(&report["summary"], &plugin_out.checks);
     Ok(json!({
         "dry_run": true,
         "report_path": format!("log/{DRY_RUN_REPORT_JSON}"),
@@ -1086,8 +1162,175 @@ pub fn run_dry_run_check(opts: &DryRunCheckOptions) -> Result<Value> {
         "parsed_files": facts_map.len(),
         "baseline": baseline_rev,
         "inferred_rules": report["inferred_rules"],
-        "summary": report["summary"],
+        "verdict": cli_summary["verdict"],
+        "summary": cli_summary,
         "workers_used": workers,
         "report": report,
     }))
+}
+
+#[cfg(test)]
+mod contract_tests {
+    use super::*;
+    use crate::minimal_effective::auto_evolve_effective;
+    use std::fs;
+
+    #[test]
+    fn incremental_context_requires_inheritance_and_change() {
+        let member = |version: &str| TargetMember {
+            version: version.into(), path: PathBuf::from("/synthetic/not-read"),
+            rel_path: None, link_path: None,
+        };
+        let old = BTreeMap::from([
+            (FileKey::new("LEF", "cell.lef"), member("D1")),
+            (FileKey::new("LIBERTY", "cell.lib"), member("D1")),
+        ]);
+        let patch = BTreeMap::from([
+            (FileKey::new("LEF", "cell.lef"), member("D1")),
+            (FileKey::new("LIBERTY", "cell.lib"), member("D2")),
+        ]);
+        let full = BTreeMap::from([
+            (FileKey::new("LEF", "cell.lef"), member("D3")),
+            (FileKey::new("LIBERTY", "cell.lib"), member("D3")),
+        ]);
+        assert_eq!(effective_delta_context(&patch, &old), (true, vec!["LIBERTY".into()]));
+        assert_eq!(effective_delta_context(&full, &patch), (false, vec!["LEF".into(), "LIBERTY".into()]));
+    }
+
+    #[test]
+    fn effective_writer_publishes_schema_valid_v1_without_touching_raw_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("libraries/V/L");
+        fs::create_dir_all(folder.join("delivery")).unwrap();
+        let delivery = json!({
+            "vendor": "V", "library": "L", "version": "20260101_full",
+            "version_date": "2026-01-01", "directory_mtime": "2026-01-01T00:00:00Z",
+            "root": "/synthetic/raw/not-read", "views": {"DB": ["memory.db"]}
+        });
+        fs::write(folder.join("delivery/delivery_20260101_full.json"), delivery.to_string()).unwrap();
+        auto_evolve_effective(temp.path(), "V", "L", None).unwrap();
+        let result = run_effective_check(&CheckRunOptions {
+            work: temp.path().to_path_buf(), vendor: "V".into(), library: "L".into(),
+            revision: None, baseline: None, business_ip: None,
+            plugins: vec!["LIB_DB_PAIRING".into()], external_plugins: Vec::new(),
+            max_workers: 1, allow_pg: false,
+        }).unwrap();
+        assert!(result["report"]["run_id"].as_str().is_some());
+        assert_eq!(result["report"]["summary"]["failed_files"], 0);
+        assert_eq!(result["report"]["files"][0]["status"], "NOT_CHECKED");
+        validate_schema(&result["report"], "check_result_path").unwrap();
+        let mut invalid = result["report"].clone();
+        invalid.as_object_mut().unwrap().remove("run_id");
+        assert!(validate_schema(&invalid, "check_result_path").is_err());
+        let mut invalid = result["report"].clone();
+        invalid["summary"]["pass"] = json!(1);
+        assert!(validate_schema(&invalid, "check_result_path").is_err());
+        assert!(!Path::new("/synthetic/raw/not-read").exists());
+    }
+
+    #[test]
+    fn historical_check_does_not_replace_latest_check_pointer() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("libraries/V/L");
+        fs::create_dir_all(folder.join("delivery")).unwrap();
+        for (version, date, file) in [
+            ("20260101_full", "2026-01-01", "old.db"),
+            ("20260102_full", "2026-01-02", "new.db"),
+        ] {
+            fs::write(folder.join(format!("delivery/delivery_{version}.json")), json!({
+                "vendor":"V", "library":"L", "version":version, "version_date":date,
+                "directory_mtime":format!("{date}T00:00:00Z"),
+                "root":"/synthetic/raw/not-read", "views":{"DB":[file]}
+            }).to_string()).unwrap();
+        }
+        auto_evolve_effective(temp.path(), "V", "L", None).unwrap();
+        let history = load_effective_history(&folder, "L", None).unwrap();
+        assert_eq!(history.len(), 2);
+        let mut opts = CheckRunOptions {
+            work: temp.path().to_path_buf(), vendor: "V".into(), library: "L".into(),
+            revision: None, baseline: None, business_ip: None,
+            plugins: vec!["LIB_DB_PAIRING".into()], external_plugins: Vec::new(),
+            max_workers: 1, allow_pg: false,
+        };
+        let newest = run_effective_check(&opts).unwrap();
+        let before = fs::read_link(folder.join("latest_check.json")).unwrap();
+        opts.revision = Some(history[0].2["revision"].as_str().unwrap().to_string());
+        let old = run_effective_check(&opts).unwrap();
+        assert_ne!(newest["report_path"], old["report_path"]);
+        assert_eq!(fs::read_link(folder.join("latest_check.json")).unwrap(), before);
+        opts.revision = None;
+        opts.baseline = Some("__prev_file__".into());
+        let prev_mode = run_effective_check(&opts).unwrap();
+        assert_eq!(prev_mode["report"]["baseline"], history[0].2["revision"]);
+        opts.baseline = Some("__none__".into());
+        let none_mode = run_effective_check(&opts).unwrap();
+        assert_eq!(none_mode["report"]["baseline"], Value::Null);
+        opts.baseline = Some("rev_999999".into());
+        assert!(run_effective_check(&opts).is_err());
+    }
+
+    #[test]
+    fn dry_run_writer_uses_isolated_schema_and_does_not_create_formal_pointer() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("libraries/V/L");
+        fs::create_dir_all(&folder).unwrap();
+        let raw_lib = temp.path().join("sample.lib");
+        let raw_db = temp.path().join("sample.db");
+        fs::write(&raw_lib, "synthetic library content").unwrap();
+        fs::write(&raw_db, "synthetic binary content").unwrap();
+        let opts = DryRunCheckOptions {
+            work: temp.path().to_path_buf(), vendor: "V".into(), library: "L".into(),
+            files: vec![
+                DryRunFileChoice { view: "LIBERTY".into(), version: "adhoc".into(), path: raw_lib.to_string_lossy().to_string() },
+                DryRunFileChoice { view: "DB".into(), version: "adhoc".into(), path: raw_db.to_string_lossy().to_string() },
+            ],
+            baseline_files: Vec::new(), baseline: None, business_ip: None,
+            plugins: vec!["LIB_DB_PAIRING".into()], external_plugins: Vec::new(),
+            max_workers: 1, allow_pg: false,
+        };
+        let result = run_dry_run_check(&opts).unwrap();
+        validate_schema(&result["report"], "dry_run_check_result_path").unwrap();
+        assert!(validate_schema(&result["report"], "check_result_path").is_err());
+        assert_eq!(result["report"]["files"].as_array().unwrap().len(), 2);
+        assert!(!folder.join("latest_check.json").exists());
+        assert!(!folder.join("effective").exists());
+        assert!(!folder.join("facts").exists());
+        let before = fs::read(folder.join("log").join(DRY_RUN_REPORT_JSON)).unwrap();
+        fs::create_dir_all(folder.join("delivery")).unwrap();
+        fs::write(folder.join("delivery/delivery_bad.json"), "not-json").unwrap();
+        assert!(run_dry_run_check(&opts).is_err());
+        assert_eq!(fs::read(folder.join("log").join(DRY_RUN_REPORT_JSON)).unwrap(), before);
+    }
+
+    #[test]
+    fn parsed_lef_change_keeps_comparison_and_schema_valid() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("libraries/V/L");
+        fs::create_dir_all(folder.join("delivery")).unwrap();
+        for (version, date, width) in [
+            ("20260101_full", "2026-01-01", "1.0"),
+            ("20260102_full", "2026-01-02", "1.2"),
+        ] {
+            let raw = temp.path().join(version);
+            fs::create_dir_all(&raw).unwrap();
+            fs::write(raw.join("cell.lef"), format!(
+                "VERSION 5.8 ;\nMACRO BUF_X1\n  SIZE {width} BY 2.0 ;\n  PIN A\n    DIRECTION INPUT ;\n  END A\nEND BUF_X1\n"
+            )).unwrap();
+            fs::write(folder.join(format!("delivery/delivery_{version}.json")), json!({
+                "vendor":"V", "library":"L", "version":version, "version_date":date,
+                "directory_mtime":format!("{date}T00:00:00Z"),
+                "root":raw.to_string_lossy(), "views":{"LEF":["cell.lef"]}
+            }).to_string()).unwrap();
+        }
+        auto_evolve_effective(temp.path(), "V", "L", None).unwrap();
+        let result = run_effective_check(&CheckRunOptions {
+            work: temp.path().to_path_buf(), vendor: "V".into(), library: "L".into(),
+            revision: None, baseline: None, business_ip: None,
+            plugins: vec!["LEF_MACRO_DIFF".into()], external_plugins: Vec::new(),
+            max_workers: 1, allow_pg: false,
+        }).unwrap();
+        validate_schema(&result["report"], "check_result_path").unwrap();
+        assert_eq!(result["report"]["files"][0]["status"], "PARSED");
+        assert!(!result["report"]["changes"].as_array().unwrap().is_empty());
+    }
 }

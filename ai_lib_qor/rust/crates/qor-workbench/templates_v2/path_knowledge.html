@@ -20,7 +20,7 @@
 </div>
 
 <!-- 双源数据库状态卡 -->
-<div class="kpi-strip kpi-strip-2 mt-sm" style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+<div class="kpi-strip kpi-strip-2 mt-sm qor-grid-2">
   <section class="card" style="padding:12px 16px">
     <div style="display:flex;justify-content:space-between;align-items:center">
       <strong>① 结构化事实库（projection.sqlite）</strong>
@@ -277,7 +277,7 @@ ai-lib-qor-rs mcp --work &lt;WORK&gt;</pre>
             <div class="text-xs muted mt-2xs">适用范围：<code>${escH(vendor)}/${escH(library)}</code> · 版本 <code>${escH(d.scope?.applicable_revision || '—')}</code> · ${escH(d.advisory_disclaimer)}</div>
           </div>
         </div>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+        <div class="qor-grid-2">
           <div style="border:1px solid #cbd5e1;border-radius:9px;padding:10px 12px;background:#f8fafc">
             <strong class="text-xs">① 结构化事实证据（projection.sqlite + work/）</strong>
             <div class="text-xs mt-xs">

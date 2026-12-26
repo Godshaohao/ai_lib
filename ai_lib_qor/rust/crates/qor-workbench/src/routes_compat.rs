@@ -909,7 +909,8 @@ pub async fn api_check_files_get(
             let vw = f.get("view").and_then(Value::as_str).unwrap_or("");
             let path = f.get("path").and_then(Value::as_str).unwrap_or("");
             let raw_ps = f
-                .get("parse_status")
+                .get("status")
+                .or_else(|| f.get("parse_status"))
                 .and_then(Value::as_str)
                 .unwrap_or("NOT_CHECKED");
             let ps = match raw_ps {
@@ -935,8 +936,8 @@ pub async fn api_check_files_get(
                 "parse_status": ps,
                 "source_status": "CURRENT",
                 "content_status": "NOT_COMPARED",
-                "parse_note": f.get("error").or_else(|| f.get("parse_note")).and_then(Value::as_str).unwrap_or(""),
-                "fact_ref": f.get("fact_ref").or_else(|| f.get("facts_ref")).cloned().unwrap_or(Value::Null),
+                "parse_note": f.get("note").or_else(|| f.get("error")).or_else(|| f.get("parse_note")).and_then(Value::as_str).unwrap_or(""),
+                "fact_ref": f.get("facts").or_else(|| f.get("fact_ref")).or_else(|| f.get("facts_ref")).cloned().unwrap_or(Value::Null),
             }));
         }
         let total = items.len();

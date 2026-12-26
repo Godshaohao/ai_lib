@@ -452,8 +452,15 @@ pub fn build_v2_single_rev_summary(
 
     for f in file_rows {
         let vw = f["view"].as_str().unwrap_or("OTHER").to_uppercase();
-        let ps = f["parse_status"].as_str().unwrap_or("NOT_CHECKED").to_uppercase();
-        let note = f["parse_note"].as_str().unwrap_or("");
+        let ps = f["status"]
+            .as_str()
+            .or_else(|| f["parse_status"].as_str())
+            .unwrap_or("NOT_CHECKED")
+            .to_uppercase();
+        let note = f["note"]
+            .as_str()
+            .or_else(|| f["parse_note"].as_str())
+            .unwrap_or("");
         let v = f["target_version"].as_str().unwrap_or("").trim();
         if !v.is_empty() {
             *by_ver.entry(v.to_string()).or_insert(0) += 1;
@@ -1121,7 +1128,9 @@ pub fn build_v2_timeline_and_evolution(
                         a.iter()
                             .filter(|f| {
                                 matches!(
-                                    f.get("parse_status").and_then(Value::as_str),
+                                    f.get("status")
+                                        .or_else(|| f.get("parse_status"))
+                                        .and_then(Value::as_str),
                                     Some("COMPLETE" | "PARTIAL" | "PARSED")
                                 )
                             })
@@ -1434,7 +1443,9 @@ pub fn build_v2_overall_view(
                         .iter()
                         .filter(|f| {
                             matches!(
-                                f.get("parse_status").and_then(Value::as_str),
+                                f.get("status")
+                                    .or_else(|| f.get("parse_status"))
+                                    .and_then(Value::as_str),
                                 Some("COMPLETE" | "PARTIAL" | "PARSED")
                             )
                         })
@@ -1597,7 +1608,9 @@ pub fn build_v2_formal_checks(work: &Path, vendor: &str, library: &str) -> (Vec<
                 .iter()
                 .filter(|f| {
                     matches!(
-                        f.get("parse_status").and_then(Value::as_str),
+                        f.get("status")
+                            .or_else(|| f.get("parse_status"))
+                            .and_then(Value::as_str),
                         Some("COMPLETE" | "PARTIAL" | "PARSED")
                     )
                 })
@@ -1619,7 +1632,11 @@ pub fn build_v2_formal_checks(work: &Path, vendor: &str, library: &str) -> (Vec<
                 let mut vmap: BTreeMap<String, (usize, usize, usize)> = BTreeMap::new();
                 for f in &file_rows {
                     let vw = f.get("view").and_then(Value::as_str).unwrap_or("OTHER");
-                    let ps = f.get("parse_status").and_then(Value::as_str).unwrap_or("");
+                    let ps = f
+                        .get("status")
+                        .or_else(|| f.get("parse_status"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
                     let ent = vmap.entry(vw.to_string()).or_insert((0, 0, 0));
                     ent.0 += 1;
                     if matches!(ps, "COMPLETE" | "PARTIAL" | "PARSED") {

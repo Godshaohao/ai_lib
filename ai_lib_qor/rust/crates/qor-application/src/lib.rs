@@ -3,6 +3,7 @@
 //! file-level IP partitioning, unified parallel RAW/Formal CheckRunner, and sqlx SQLite catalog projection.
 
 pub mod catalog_projection;
+mod check_report_contract;
 pub mod check_runner;
 pub mod error;
 pub mod effective_composition;

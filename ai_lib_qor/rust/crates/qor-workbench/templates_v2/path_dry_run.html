@@ -49,7 +49,7 @@
 </section>
 
 <!-- 主双栏操作区 -->
-<div class="mt-sm" style="display:grid;grid-template-columns:minmax(400px,1.45fr) minmax(320px,1fr);gap:14px;align-items:start">
+<div class="mt-sm qor-grid-split">
   <!-- 左栏：跨交付文件浏览器 -->
   <section class="card" aria-label="跨交付可选文件库">
     <div class="card-head">
@@ -202,9 +202,23 @@
 
   function statusTag(st) {
     const u = String(st || '').toUpperCase();
-    if (u === 'FAIL' || u === 'FAILED' || u === 'ERROR') return `<span class="tag tag-failed tag-sm">${escH(u)}</span>`;
-    if (u === 'PASS' || u === 'PASSED' || u === 'OK') return `<span class="tag tag-new tag-sm">${escH(u)}</span>`;
-    return `<span class="tag tag-updated tag-sm">${escH(u || 'INCONCLUSIVE')}</span>`;
+    if (u === 'FAIL' || u === 'FAILED' || u === 'ERROR') return `<span class="tag tag-failed tag-sm">阻断失败 · ${escH(u)}</span>`;
+    if (u === 'PASS' || u === 'PASSED' || u === 'OK') return `<span class="tag tag-new tag-sm">通过 · ${escH(u)}</span>`;
+    return `<span class="tag tag-updated tag-sm">无法判定 · ${escH(u || 'INCONCLUSIVE')}</span>`;
+  }
+
+  function fileStatusBadge(f) {
+    const raw = String(f.status || f.parse_status || 'NOT_CHECKED').toUpperCase();
+    const note = String(f.note || f.error || '');
+    const reason = String(f.not_checked_reason || '');
+    if (raw === 'PARSED' || raw === 'COMPLETE') return '<span class="tag tag-new tag-sm">完整解析</span>';
+    if (raw === 'FAILED') return '<span class="tag tag-failed tag-sm">解析失败</span>';
+    if (raw === 'PARTIAL' || note.includes('轻量部分解析') || note.includes('解析覆盖不完整')) {
+      return '<span class="tag tag-updated tag-sm">轻量部分解析</span>';
+    }
+    if (reason === 'SKIPPED_VIEW') return '<span class="chip text-xs">按策略跳过</span>';
+    if (reason === 'NON_PARSEABLE') return '<span class="chip text-xs">二进制/非解析视图</span>';
+    return '<span class="chip text-xs">未解析</span>';
   }
 
   function renderStandaloneReport(rep) {
@@ -221,34 +235,48 @@
     const s = rep.summary || {};
     const checks = Array.isArray(rep.checks) ? rep.checks : [];
     const sel = Array.isArray(rep.selected_files) ? rep.selected_files : [];
+    const repFiles = Array.isArray(rep.files) ? rep.files : [];
     const inferred = rep.inferred_rules || {};
-    const verdict = s.verdict || (s.failed_checks > 0 ? 'FAIL' : (s.inconclusive_checks > 0 ? 'INCONCLUSIVE' : 'PASS'));
+
+    // Strictly compatible with `dry_run_check_result.path.v1` (`checks[].result`, `scope_file_keys`, `detail`, `findings`)
+    // AND legacy report JSONs (`status`, `target`, `message`, `details`).
+    const checkStatusOf = (c) => String(c.result || c.status || 'INCONCLUSIVE').toUpperCase();
+    const passCount = typeof s.pass_checks === 'number'
+      ? s.pass_checks
+      : checks.filter(c => checkStatusOf(c) === 'PASS').length;
+    const failCount = typeof s.failed_checks === 'number'
+      ? s.failed_checks
+      : checks.filter(c => checkStatusOf(c) === 'FAIL').length;
+    const incCount = typeof s.inconclusive_checks === 'number'
+      ? s.inconclusive_checks
+      : checks.filter(c => !['PASS', 'FAIL'].includes(checkStatusOf(c))).length;
+    const verdict = s.verdict || (failCount > 0 ? 'FAIL' : (incCount > 0 || passCount === 0 ? 'INCONCLUSIVE' : 'PASS'));
 
     if (metaEl) {
-      metaEl.innerHTML = `执行时间 <span class="mono">${escH(rep.run_at || '—')}</span> · 模式 <span class="mono">${escH(inferred.mode || rep.baseline || 'dry_run')}</span> · 参与文件 <strong class="num">${sel.length}</strong> 份 · 固定落盘 <code>log/dry_run_check.json/.html</code>`;
+      metaEl.innerHTML = `契约 <code class="mono">${escH(rep.schema_version || 'dry_run_check_result.path.v1')}</code> · 执行时间 <span class="mono">${escH(rep.run_at || '—')}</span> · 模式 <span class="mono">${escH(inferred.mode || rep.baseline || 'dry_run')}</span> · 参与文件 <strong class="num">${sel.length || repFiles.length}</strong> 份 · 固定落盘 <code>log/dry_run_check.json/.html</code>`;
     }
 
     const kpis = `
-      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-bottom:12px">
-        <div style="border:1px solid #cbd5e1;border-radius:8px;padding:10px 12px;background:#f8fafc">
-          <div class="text-xs muted">Dry-Run 独立结论</div>
-          <div style="margin-top:4px">${statusTag(verdict)}</div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px;margin-bottom:14px">
+        <div style="border:1px solid #d5dde8;border-radius:8px;padding:10px 12px;background:#f8fafc">
+          <div class="text-xs muted">独立试检综合结论</div>
+          <div style="margin-top:5px">${statusTag(verdict)}</div>
         </div>
         <div style="border:1px solid #fecaca;border-radius:8px;padding:10px 12px;background:#fef2f2">
-          <div class="text-xs" style="color:#991b1b">失败 (FAIL)</div>
-          <div style="font-size:20px;font-weight:800;color:#b91c1c" class="num">${s.failed_checks ?? 0}</div>
+          <div class="text-xs" style="color:#991b1b">阻断失败 (FAIL)</div>
+          <div style="font-size:20px;font-weight:800;color:#b91c1c" class="num">${failCount}</div>
         </div>
         <div style="border:1px solid #fde68a;border-radius:8px;padding:10px 12px;background:#fffbeb">
-          <div class="text-xs" style="color:#92400e">无法判定</div>
-          <div style="font-size:20px;font-weight:800;color:#b45309" class="num">${s.inconclusive_checks ?? 0}</div>
+          <div class="text-xs" style="color:#92400e">无法判定 (INCONCLUSIVE)</div>
+          <div style="font-size:20px;font-weight:800;color:#b45309" class="num">${incCount}</div>
         </div>
         <div style="border:1px solid #a7f3d0;border-radius:8px;padding:10px 12px;background:#ecfdf5">
-          <div class="text-xs" style="color:#065f46">通过 (PASS)</div>
-          <div style="font-size:20px;font-weight:800;color:#15803d" class="num">${s.pass_checks ?? 0}</div>
+          <div class="text-xs" style="color:#065f46">规则通过 (PASS)</div>
+          <div style="font-size:20px;font-weight:800;color:#15803d" class="num">${passCount}</div>
         </div>
-        <div style="border:1px solid #cbd5e1;border-radius:8px;padding:10px 12px;background:#fff">
-          <div class="text-xs muted">执行规则 / 文件数</div>
-          <div style="font-size:18px;font-weight:800" class="num">${checks.length} 项 / ${sel.length} 份</div>
+        <div style="border:1px solid #d5dde8;border-radius:8px;padding:10px 12px;background:#fff">
+          <div class="text-xs muted">规则条目 / 解析异常文件</div>
+          <div style="font-size:18px;font-weight:800" class="num">${checks.length} 条 / ${s.failed_files ?? 0} 异常</div>
         </div>
       </div>`;
 
@@ -261,45 +289,58 @@
 
     let rulesHtml = '';
     if (!checks.length) {
-      rulesHtml = '<div class="muted text-xs" style="padding:10px;border:1px dashed #cbd5e1;border-radius:8px">本次所选文件未触发任何内置对比规则（例如仅勾选了 1 份文档或未配对视图）。请勾选 ≥2 份同 View 文件或 LEF+LIB 组合。</div>';
+      rulesHtml = '<div class="muted text-xs" style="padding:12px;border:1px dashed #cbd5e1;border-radius:8px">本次所选文件未触发任何内置对比规则。下一步：请在左侧勾选 ≥2 份同 View 文件（如 2 份 .lef）或同时勾选 LEF + LIB 后重新执行。</div>';
     } else {
       for (const [cid, items] of grouped.entries()) {
-        const failN = items.filter(x => String(x.status).toUpperCase() === 'FAIL').length;
-        const incN = items.filter(x => String(x.status).toUpperCase() === 'INCONCLUSIVE').length;
-        const passN = items.filter(x => String(x.status).toUpperCase() === 'PASS').length;
-        const openAttr = failN > 0 ? 'open' : '';
+        const failN = items.filter(x => checkStatusOf(x) === 'FAIL').length;
+        const incN = items.filter(x => !['PASS', 'FAIL'].includes(checkStatusOf(x))).length;
+        const passN = items.filter(x => checkStatusOf(x) === 'PASS').length;
+        const openAttr = (failN > 0 || incN > 0) ? 'open' : '';
         const rows = items.slice(0, 200).map(item => {
-          const det = item.details ? (typeof item.details === 'string' ? item.details : JSON.stringify(item.details)) : '';
+          const st = checkStatusOf(item);
+          const scopeArr = Array.isArray(item.scope_file_keys) ? item.scope_file_keys : [];
+          const targetTxt = scopeArr.length ? scopeArr.join(' ↔ ') : (item.target || item.object || '—');
+          const msgTxt = item.detail || item.message || item.summary || '—';
+          const fnds = Array.isArray(item.findings) ? item.findings : [];
+          const detTxt = fnds.length
+            ? `${fnds.length} 项明细：${fnds.slice(0, 3).map(x => (typeof x === 'string' ? x : (x.summary || x.message || x.object || JSON.stringify(x)))).join('；')}`
+            : (item.details ? (typeof item.details === 'string' ? item.details : JSON.stringify(item.details)) : (item.coverage ? `覆盖度: ${item.coverage}` : '—'));
           return `<tr>
-            <td class="nowrap">${statusTag(item.status)}</td>
-            <td class="mono text-xs">${escH(item.target || item.object || '—')}</td>
-            <td class="text-xs">${escH(item.message || item.summary || '—')}</td>
-            <td class="mono text-xs muted" style="max-width:360px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escH(det)}">${escH(det.slice(0, 140))}</td>
+            <td class="nowrap">${statusTag(st)}</td>
+            <td class="mono text-xs">${escH(targetTxt)}</td>
+            <td class="text-xs">${escH(msgTxt)}</td>
+            <td class="mono text-xs muted" style="max-width:360px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escH(detTxt)}">${escH(detTxt.slice(0, 160))}</td>
           </tr>`;
         }).join('');
         rulesHtml += `
-          <details class="check-rule" ${openAttr} style="border:1px solid #cbd5e1;border-radius:9px;margin-bottom:8px;background:#fff">
+          <details class="check-rule" ${openAttr}>
             <summary style="padding:9px 12px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
               <div><strong class="mono">${escH(cid)}</strong> <span class="text-xs muted">· 共 ${items.length} 条结论</span></div>
-              <div style="display:flex;gap:6px;align-items:center">
+              <div style="display:flex;gap:8px;align-items:center">
                 ${failN ? `<span class="tag tag-failed tag-sm">失败 ${failN}</span>` : ''}
                 ${incN ? `<span class="tag tag-updated tag-sm">无法判定 ${incN}</span>` : ''}
                 ${passN ? `<span class="tag tag-new tag-sm">通过 ${passN}</span>` : ''}
               </div>
             </summary>
-            <div class="table-wrap" style="border-top:1px solid #e2e8f0;max-height:300px;overflow:auto">
-              <table class="table-dense"><thead><tr><th>状态</th><th>对象 / 文件</th><th>结论说明</th><th>详情摘要</th></tr></thead><tbody>${rows}</tbody></table>
+            <div class="table-wrap" style="border:none;border-top:1px solid #e2e8f0;border-radius:0;max-height:320px;overflow:auto">
+              <table class="table-dense"><thead><tr><th>结论</th><th>检查对象 / 范围</th><th>规则说明</th><th>发现明细 / 覆盖度</th></tr></thead><tbody>${rows}</tbody></table>
             </div>
           </details>`;
       }
     }
 
-    const filesHtml = sel.length ? `
-      <details style="margin-top:10px;border:1px solid #cbd5e1;border-radius:8px;padding:8px 12px;background:#f8fafc">
-        <summary class="text-xs" style="cursor:pointer;font-weight:700">参与本次 Dry-Run 对比的文件清单 (${sel.length} 份)</summary>
-        <div class="table-wrap mt-xs" style="max-height:220px;overflow:auto">
-          <table class="table-dense"><thead><tr><th>角色</th><th>View</th><th>来源交付</th><th>路径</th></tr></thead><tbody>
-            ${sel.map(f => `<tr><td><span class="chip">${f.role === 'baseline' ? 'A 基准' : 'B 目标'}</span></td><td class="mono">${escH(f.view)}</td><td class="mono text-xs">${escH(f.version)}</td><td class="mono text-xs">${escH(f.path)}</td></tr>`).join('')}
+    const filesHtml = (repFiles.length || sel.length) ? `
+      <details style="margin-top:12px;border:1px solid #d5dde8;border-radius:8px;padding:8px 12px;background:#f8fafc">
+        <summary class="text-xs" style="cursor:pointer;font-weight:700">参与本次独立试检的文件与解析覆盖明细 (${repFiles.length || sel.length} 份)</summary>
+        <div class="table-wrap mt-xs" style="max-height:240px;overflow:auto">
+          <table class="table-dense"><thead><tr><th>View</th><th>来源交付</th><th>路径</th><th>解析覆盖态</th><th>说明</th></tr></thead><tbody>
+            ${(repFiles.length ? repFiles : sel).map(f => `<tr>
+              <td class="mono"><span class="chip">${escH(f.view)}</span></td>
+              <td class="mono text-xs">${escH(f.version)}</td>
+              <td class="mono text-xs">${escH(f.path)}</td>
+              <td class="nowrap">${repFiles.length ? fileStatusBadge(f) : `<span class="chip">${f.role === 'baseline' ? 'A 基准' : 'B 目标'}</span>`}</td>
+              <td class="text-xs muted">${escH(f.note || f.error || '')}</td>
+            </tr>`).join('')}
           </tbody></table>
         </div>
       </details>` : '';
