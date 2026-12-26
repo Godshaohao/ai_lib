@@ -1,0 +1,375 @@
+{% extends "path_base.html" %}
+{% block title %}知识库与双源数据中心{% endblock %}
+{% block breadcrumbs %}
+  <a href="/">工作台总览</a>
+  <span class="crumb-sep" aria-hidden="true">/</span>
+  <span class="crumb-curr">知识库与双源数据中心</span>
+{% endblock %}
+
+{% block content %}
+<div class="page-head page-head-compact">
+  <div class="page-title-group">
+    <div class="page-eyebrow">结构化事实库（projection.sqlite）× IP 文档知识库（ip_rag.db）· 双源交叉核验</div>
+    <h1>知识库与双源数据中心</h1>
+    <p class="text-xs muted">统一管理 IP 交付文档（Release Note / User Guide / Datasheet / README）、团队自建知识文档与结构化事实投影；支持 <code>lib-qa</code> 双源交叉核验，程序事实与文档说明互相印证、绝不互相替代。</p>
+  </div>
+  <div class="toolbar-group">
+    <button type="button" class="secondary btn-sm" onclick="kbRebuildStructured(this)">重建结构化库 (projection.sqlite)</button>
+    <button type="button" class="btn-sm" onclick="kbRebuildDocs(this)">扫描重建文档库 (ip_rag.db)</button>
+  </div>
+</div>
+
+<!-- 双源数据库状态卡 -->
+<div class="kpi-strip kpi-strip-2 mt-sm" style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+  <section class="card" style="padding:12px 16px">
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <strong>① 结构化事实库（projection.sqlite）</strong>
+      <span class="tag {{ 'tag-new' if (kb_status.structured_db and kb_status.structured_db.exists) else 'tag-partial' }} tag-sm">
+        {{ '已就绪' if (kb_status.structured_db and kb_status.structured_db.exists) else '待构建' }}
+      </span>
+    </div>
+    <p class="text-xs muted mt-2xs">{{ kb_status.structured_db.role if kb_status.structured_db else '' }}</p>
+    <div class="text-xs mono mt-xs" id="kb-struct-stats">
+      库数：<strong>{{ kb_status.structured_db.counts.libraries if (kb_status.structured_db and kb_status.structured_db.counts) else 0 }}</strong>
+      · 交付：<strong>{{ kb_status.structured_db.counts.deliveries if (kb_status.structured_db and kb_status.structured_db.counts) else 0 }}</strong>
+      · 有效版：<strong>{{ kb_status.structured_db.counts.revisions if (kb_status.structured_db and kb_status.structured_db.counts) else 0 }}</strong>
+      · 检查报告：<strong>{{ kb_status.structured_db.counts.checks if (kb_status.structured_db and kb_status.structured_db.counts) else 0 }}</strong>
+    </div>
+  </section>
+
+  <section class="card" style="padding:12px 16px">
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <strong>② IP 文档知识库（ip_rag.db + work/knowledge/）</strong>
+      <span class="tag {{ 'tag-new' if (kb_status.document_db and kb_status.document_db.exists) else 'tag-partial' }} tag-sm" id="kb-rag-badge">
+        {{ '已索引' if (kb_status.document_db and kb_status.document_db.exists) else '待扫描' }}
+      </span>
+    </div>
+    <p class="text-xs muted mt-2xs">{{ kb_status.document_db.role if kb_status.document_db else '' }}</p>
+    <div class="text-xs mono mt-xs" id="kb-rag-stats">
+      已索引文档：<strong>{{ kb_status.document_db.documents if kb_status.document_db else 0 }}</strong> 份
+      · 检索片段：<strong>{{ kb_status.document_db.chunks if kb_status.document_db else 0 }}</strong> 段
+      {% if kb_status.document_db and kb_status.document_db.indexed_at %}· 最近索引 {{ kb_status.document_db.indexed_at[:19].replace('T',' ') }}{% endif %}
+    </div>
+  </section>
+</div>
+
+<!-- 三页签切换：双源库问答 | 文档检索 | 导入团队 User Guide -->
+<div class="seg mt-md" role="tablist" aria-label="知识库功能切换">
+  <button type="button" class="active" onclick="kbSwitchTab('qa', this)">01 双源交叉核验问答（lib-qa）</button>
+  <button type="button" onclick="kbSwitchTab('docs', this)">02 IP 文档与 User Guide 检索</button>
+  <button type="button" onclick="kbSwitchTab('ingest', this)">03 导入团队知识文档 / User Guide</button>
+  <button type="button" onclick="kbSwitchTab('skills', this)">04 同源 Skill 矩阵 &amp; CLI/MCP 接入</button>
+</div>
+
+<!-- Tab 1: 双源库问答 -->
+<section id="kb-pane-qa" class="card mt-sm" style="padding:14px 16px">
+  <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+    <select id="kb-qa-lib" class="ctrl-sm" style="min-width:220px">
+      {% for lib in (all_libraries or []) %}
+      <option value="{{ lib.vendor }}|{{ lib.library }}" {{ 'selected' if (vendor == lib.vendor and library == lib.library) else '' }}>{{ lib.vendor }} / {{ lib.library }}</option>
+      {% endfor %}
+    </select>
+    <input type="text" id="kb-qa-query" class="ctrl-sm" style="flex:1;min-width:260px" placeholder="提问，例如：这个新版本能不能引入？文档是否声明了电压限制？哪些 Corner 缺失？" onkeydown="if(event.key==='Enter'){kbRunQa();}">
+    <button type="button" class="btn-sm" onclick="kbRunQa()">双源交叉核验提问</button>
+  </div>
+  <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">
+    <button type="button" class="secondary btn-xs" onclick="kbAskPreset('这个新版本能不能引入？检查结论与 Release Note 是否一致？')">新版本能否引入？</button>
+    <button type="button" class="secondary btn-xs" onclick="kbAskPreset('供应商 User Guide 或 Release Note 是否声明了使用限制或已知问题？')">查使用限制 / Errata</button>
+    <button type="button" class="secondary btn-xs" onclick="kbAskPreset('当前版本有哪些 Corner 或引脚差异？')">查 Corner 与引脚变化</button>
+  </div>
+  <div id="kb-qa-out" class="mt-md">
+    <div class="muted text-xs">选择目标 IP 库并输入问题后，将并行查询 <code>projection.sqlite</code>（结构化事实）与 <code>ip_rag.db</code>（文档知识），分别列出两路证据、交叉核验提示与 <strong>GO / CONDITIONAL / HOLD</strong> 建议。</div>
+  </div>
+</section>
+
+<!-- Tab 2: 文档与片段检索 -->
+<section id="kb-pane-docs" class="card mt-sm" style="display:none;padding:14px 16px">
+  <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:10px">
+    <select id="kb-doc-cat" class="ctrl-sm" onchange="kbLoadDocs()">
+      <option value="">全部分类</option>
+      <option value="user_guide">User Guide</option>
+      <option value="release_note">Release Note</option>
+      <option value="datasheet">Datasheet / Spec</option>
+      <option value="errata">Errata / 已知限制</option>
+      <option value="readme">README</option>
+      <option value="internal_kb">团队内部规范</option>
+      <option value="ip_doc">其他 IP 文档</option>
+    </select>
+    <input type="search" id="kb-doc-q" class="ctrl-sm" style="flex:1;min-width:220px" placeholder="在文档标题与正文片段中全文搜索…" onkeydown="if(event.key==='Enter'){kbSearchDocs();}">
+    <button type="button" class="secondary btn-sm" onclick="kbLoadDocs()">列出文档清单</button>
+    <button type="button" class="btn-sm" onclick="kbSearchDocs()">全文检索片段</button>
+  </div>
+  <div id="kb-docs-box" class="qor-resizable-box" style="max-height:460px;overflow:auto">
+    <div class="muted text-xs">点击「列出文档清单」或「全文检索片段」浏览已入库的 IP 文档与 User Guide。</div>
+  </div>
+</section>
+
+<!-- Tab 3: 导入团队知识 -->
+<section id="kb-pane-ingest" class="card mt-sm" style="display:none;padding:14px 16px">
+  <h2 style="font-size:14px;margin-bottom:8px">导入团队自建文档（User Guide / 设计约束 / 内部 FAQ）</h2>
+  <p class="text-xs muted mb-sm">文档将原子保存到 <code>work/knowledge/</code> 并立即切片写入 <code>ip_rag.db</code>，马上可供 <code>lib-qa</code> 双源问答与 MCP Agent 检索。</p>
+  <form onsubmit="kbIngestSubmit(event)" style="display:grid;gap:10px;max-width:760px">
+    <div style="display:grid;grid-template-columns:1.5fr 1fr;gap:10px">
+      <label class="text-xs"><strong>文档标题</strong><input id="kb-in-title" class="ctrl-sm" style="width:100%;margin-top:3px" required placeholder="例如：SG13G2 StdCell 内部签核与电压降额指南"></label>
+      <label class="text-xs"><strong>文档分类</strong>
+        <select id="kb-in-cat" class="ctrl-sm" style="width:100%;margin-top:3px">
+          <option value="user_guide">User Guide</option>
+          <option value="release_note">Release Note</option>
+          <option value="internal_kb">团队内部规范 / FAQ</option>
+          <option value="datasheet">Datasheet / Spec</option>
+          <option value="errata">Errata / 限制说明</option>
+        </select>
+      </label>
+    </div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+      <label class="text-xs"><strong>关联库（可选）</strong>
+        <select id="kb-in-lib" class="ctrl-sm" style="width:100%;margin-top:3px">
+          <option value="">通用（全工作区共享）</option>
+          {% for lib in (all_libraries or []) %}
+          <option value="{{ lib.vendor }}|{{ lib.library }}">{{ lib.vendor }} / {{ lib.library }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="text-xs"><strong>本地文本文件导入（可选 .md/.txt）</strong>
+        <input type="file" id="kb-in-file" accept=".md,.txt,.rst,.json,.csv" class="ctrl-sm" style="width:100%;margin-top:3px" onchange="kbReadLocalFile(this)">
+      </label>
+    </div>
+    <label class="text-xs"><strong>文档正文内容（Markdown / 纯文本）</strong>
+      <textarea id="kb-in-content" class="ctrl-sm" rows="8" style="width:100%;margin-top:3px;font-family:monospace" required placeholder="粘贴 User Guide 关键章节、Release Note 或团队内部规范…"></textarea>
+    </label>
+    <div>
+      <button type="submit" class="btn-sm">写入 work/knowledge/ 并立即索引到 ip_rag.db</button>
+    </div>
+  </form>
+</section>
+
+<!-- Tab 4: 同源 Skill 矩阵 & CLI/MCP 接入 -->
+<section id="kb-pane-skills" class="card mt-sm" style="display:none;padding:14px 16px">
+  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:10px">
+    <div>
+      <h2 style="font-size:14px">同源统一 Skill 矩阵（Single Source of Truth）</h2>
+      <p class="text-xs muted">CLI 路由治理 <strong>{{ skill_sync.cli_routing_skills if skill_sync else 8 }}</strong> 项 · OpenCode 业务技能 <strong>{{ skill_sync.opencode_skills if skill_sync else 12 }}</strong> 项 · Web 6 大场景域 <strong>{{ skill_sync.web_scenario_skills if skill_sync else 10 }}</strong> 项（全部由统一 Rust 契约与磁盘 <code>SKILL.md</code> 实时对齐）</p>
+    </div>
+    <span class="tag tag-new tag-sm">同源生成 · 零口径漂移</span>
+  </div>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:10px;margin-bottom:14px">
+    {% for dom in (web_skill_domains or []) %}
+    <div style="border:1px solid #cbd5e1;border-radius:9px;padding:10px 12px;background:#fbfdff">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+        <strong>{{ dom.label }} <span class="mono muted text-xs">({{ dom.id }})</span></strong>
+        <span class="chip text-xs">{{ dom.count }} 项</span>
+      </div>
+      <div class="text-xs muted mb-xs">{{ dom.subtitle }}</div>
+      {% for s in dom.skills %}
+      <div style="padding:5px 7px;margin-top:4px;background:#fff;border:1px solid #e2e8f0;border-radius:6px;font-size:12px">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:4px">
+          <span><strong>{{ s.title }}</strong> <code class="mono text-xs muted">{{ s.name }}</code></span>
+          <span class="tag {{ 'tag-new' if s.featured else 'tag-inherited' }} tag-sm">{{ s.gate_level }}</span>
+        </div>
+        <div class="text-xs muted mt-2xs">{{ s.description }}</div>
+      </div>
+      {% endfor %}
+    </div>
+    {% endfor %}
+  </div>
+  <div style="border:1px solid #cbd5e1;border-radius:9px;padding:12px 14px;background:#0f172a;color:#e2e8f0">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+      <strong>CLI &amp; MCP 外部智能体接入命令（OpenCode / Claude / Cursor / Codex）</strong>
+      <button type="button" class="secondary btn-xs" onclick="kbLoadMcpConfig()">刷新 MCP JSON 配置</button>
+    </div>
+    <pre id="kb-mcp-pre" class="mono text-xs" style="margin:0;white-space:pre-wrap;overflow:auto"># 1. CLI 顾问对话与双源问答：
+ai-lib-qor-rs agent chat --work &lt;WORK&gt; --vendor IHP --library sg13g2_stdcell --message "这个新版本能不能引入？"
+ai-lib-qor-rs kb qa --work &lt;WORK&gt; --vendor IHP --library sg13g2_stdcell --query "查使用限制与 Corner 缺口"
+
+# 2. 启动标准 stdio JSON-RPC 2.0 MCP Server：
+ai-lib-qor-rs mcp --work &lt;WORK&gt;</pre>
+  </div>
+</section>
+
+<script>
+(function initKnowledgeCenter() {
+  const CSRF = {{ csrf|tojson }};
+  function escH(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  window.kbSwitchTab = function(tab, btn) {
+    ['qa', 'docs', 'ingest', 'skills'].forEach(t => {
+      const el = document.getElementById('kb-pane-' + t);
+      if (el) el.style.display = t === tab ? 'block' : 'none';
+    });
+    if (btn && btn.parentNode) {
+      btn.parentNode.querySelectorAll('button').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+    }
+    if (tab === 'docs') kbLoadDocs();
+    if (tab === 'skills') kbLoadMcpConfig();
+  };
+
+  window.kbRebuildStructured = async function(btn) {
+    const orig = btn.textContent; btn.disabled = true; btn.textContent = '重建 projection.sqlite 中…';
+    try {
+      const r = await fetch('/api/v1/catalog/rebuild', { method: 'POST', headers: { 'X-CSRF-Token': CSRF }, credentials: 'same-origin' });
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      location.reload();
+    } catch (e) { alert('重建失败：' + e.message); btn.disabled = false; btn.textContent = orig; }
+  };
+
+  window.kbRebuildDocs = async function(btn) {
+    const orig = btn.textContent; btn.disabled = true; btn.textContent = '扫描重建 ip_rag.db 中…';
+    try {
+      const r = await fetch('/api/v1/knowledge/index', { method: 'POST', headers: { 'X-CSRF-Token': CSRF }, credentials: 'same-origin' });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+      alert(`文档知识库已更新：索引 ${d.documents_indexed} 份文档，共 ${d.chunks_indexed} 个检索片段。`);
+      location.reload();
+    } catch (e) { alert('索引失败：' + e.message); btn.disabled = false; btn.textContent = orig; }
+  };
+
+  window.kbAskPreset = function(q) {
+    document.getElementById('kb-qa-query').value = q;
+    kbRunQa();
+  };
+
+  window.kbRunQa = async function() {
+    const val = document.getElementById('kb-qa-lib')?.value || '';
+    const [vendor, library] = val.split('|');
+    const query = (document.getElementById('kb-qa-query')?.value || '').trim();
+    const out = document.getElementById('kb-qa-out');
+    if (!vendor || !library || !query) { out.innerHTML = '<div class="notice bad text-xs">请选择 IP 库并输入问题。</div>'; return; }
+    out.innerHTML = '<div class="muted text-xs">正在并行检索 projection.sqlite（结构化事实）与 ip_rag.db（文档证据）…</div>';
+    try {
+      const r = await fetch('/api/v1/knowledge/qa', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF },
+        credentials: 'same-origin',
+        body: JSON.stringify({ vendor, library, query })
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+      const vCls = d.signoff_verdict === 'GO' ? 'tag-new' : (d.signoff_verdict === 'HOLD' ? 'tag-failed' : 'tag-partial');
+      const st = d.structured_evidence || {};
+      const chk = st.latest_check || {};
+      const ls = st.library_status || {};
+      const hits = (d.document_evidence && d.document_evidence.hits) || [];
+      const docHtml = hits.length
+        ? hits.map(h => `<div style="border:1px solid #e2e8f0;border-radius:7px;padding:8px 10px;margin-bottom:6px;background:#fff"><div style="display:flex;justify-content:space-between;gap:6px"><strong class="text-xs">${escH(h.title)}</strong><span class="chip text-xs">${escH(h.category)} · ${escH(h.delivery_version)}</span></div><div class="mono muted text-xs">${escH(h.rel_path)}</div><p class="text-xs mt-2xs" style="white-space:pre-wrap;margin:4px 0 0">${escH(h.snippet)}</p></div>`).join('')
+        : '<div class="muted text-xs">ip_rag.db 中未命中相关文档片段（请点击上方「扫描重建文档库」或导入 User Guide / Release Note）。</div>';
+      const notes = (d.cross_check_notes || []).map(x => `<li>${escH(x)}</li>`).join('');
+      const missing = (d.missing_evidence || []).map(x => `<li style="color:#b45309">${escH(x)}</li>`).join('');
+      out.innerHTML = `
+        <div class="boundary-strip boundary-strip-neutral mb-sm" style="align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
+          <div>
+            <span class="tag ${vCls} tag-sm" style="font-size:12px">建议结论：${escH(d.signoff_verdict)}</span>
+            <strong class="text-xs" style="margin-left:8px">${escH(d.verdict_reason)}</strong>
+            <div class="text-xs muted mt-2xs">适用范围：<code>${escH(vendor)}/${escH(library)}</code> · 版本 <code>${escH(d.scope?.applicable_revision || '—')}</code> · ${escH(d.advisory_disclaimer)}</div>
+          </div>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+          <div style="border:1px solid #cbd5e1;border-radius:9px;padding:10px 12px;background:#f8fafc">
+            <strong class="text-xs">① 结构化事实证据（projection.sqlite + work/）</strong>
+            <div class="text-xs mt-xs">
+              <div>最新有效版：<code>${escH(ls.latest_effective_revision || '未建版')}</code> · 成员数：<strong>${ls.member_count ?? 0}</strong></div>
+              <div>最新报告：<code>${escH(chk.report_file || '无')}</code> · 失败 <strong style="color:#dc2626">${chk.failed_checks ?? 0}</strong> / 无法判定 <strong>${chk.inconclusive_checks ?? 0}</strong> / 通过 <strong>${chk.pass_checks ?? 0}</strong></div>
+              ${chk.failed_rules && chk.failed_rules.length ? `<div class="mt-2xs">失败规则：<code>${escH(chk.failed_rules.join(', '))}</code></div>` : ''}
+            </div>
+          </div>
+          <div style="border:1px solid #cbd5e1;border-radius:9px;padding:10px 12px;background:#f8fafc">
+            <strong class="text-xs">② 文档知识库证据（ip_rag.db · 命中 ${hits.length} 条）</strong>
+            <div class="mt-xs" style="max-height:240px;overflow:auto">${docHtml}</div>
+          </div>
+        </div>
+        <div style="border:1px solid #cbd5e1;border-radius:9px;padding:10px 12px;background:#fff;margin-top:10px">
+          <strong class="text-xs">③ 交叉核验与缺失证据</strong>
+          <ul class="text-xs" style="margin:6px 0 0 18px">${notes}${missing}</ul>
+        </div>`;
+    } catch (e) {
+      out.innerHTML = `<div class="notice bad text-xs">双源问答失败：${escH(e.message)}</div>`;
+    }
+  };
+
+  window.kbLoadDocs = async function() {
+    const box = document.getElementById('kb-docs-box');
+    const cat = document.getElementById('kb-doc-cat')?.value || '';
+    const q = (document.getElementById('kb-doc-q')?.value || '').trim();
+    box.innerHTML = '<div class="muted text-xs">正在读取已索引文档清单…</div>';
+    try {
+      const qs = new URLSearchParams({ category: cat, q, limit: '200' });
+      const r = await fetch(`/api/v1/knowledge/docs?${qs.toString()}`, { credentials: 'same-origin' });
+      const d = await r.json();
+      const items = d.items || [];
+      if (!items.length) { box.innerHTML = '<div class="muted text-xs">暂无匹配文档，可点击上方「扫描重建文档库」或导入团队 User Guide。</div>'; return; }
+      const rows = items.map(x => `<tr><td><span class="chip">${escH(x.category)}</span></td><td><strong>${escH(x.title)}</strong><div class="mono muted text-xs">${escH(x.rel_path)}</div></td><td class="mono text-xs">${escH(x.vendor || '通用')}/${escH(x.library || '—')}</td><td class="mono text-xs">${escH(x.delivery_version)}</td><td class="num">${x.chunk_count}</td><td><span class="tag tag-inherited tag-sm">${escH(x.extract_status)}</span></td></tr>`).join('');
+      box.innerHTML = `<table class="table-dense"><thead><tr><th>分类</th><th>标题与路径</th><th>归属库</th><th>版本</th><th>片段数</th><th>索引状态</th></tr></thead><tbody>${rows}</tbody></table>`;
+    } catch (e) { box.innerHTML = `<div class="notice bad text-xs">读取失败：${escH(e.message)}</div>`; }
+  };
+
+  window.kbSearchDocs = async function() {
+    const box = document.getElementById('kb-docs-box');
+    const cat = document.getElementById('kb-doc-cat')?.value || '';
+    const q = (document.getElementById('kb-doc-q')?.value || '').trim();
+    if (!q) { kbLoadDocs(); return; }
+    box.innerHTML = '<div class="muted text-xs">正在检索 ip_rag.db 正文片段…</div>';
+    try {
+      const qs = new URLSearchParams({ q, category: cat, limit: '30' });
+      const r = await fetch(`/api/v1/knowledge/search?${qs.toString()}`, { credentials: 'same-origin' });
+      const d = await r.json();
+      const hits = d.hits || [];
+      if (!hits.length) { box.innerHTML = '<div class="muted text-xs">未检索到匹配片段。</div>'; return; }
+      box.innerHTML = hits.map(h => `<div style="border:1px solid #cbd5e1;border-radius:8px;padding:9px 12px;margin-bottom:8px;background:#fff"><div style="display:flex;justify-content:space-between;gap:8px"><strong>${escH(h.title)}</strong><span class="chip text-xs">${escH(h.category)} · ${escH(h.vendor || '通用')}/${escH(h.library || '—')} · ${escH(h.delivery_version)}</span></div><div class="mono muted text-xs">${escH(h.rel_path)}</div><pre class="text-xs" style="white-space:pre-wrap;margin:6px 0 0;background:#f8fafc;padding:8px;border-radius:6px">${escH(h.snippet)}</pre></div>`).join('');
+    } catch (e) { box.innerHTML = `<div class="notice bad text-xs">检索失败：${escH(e.message)}</div>`; }
+  };
+
+  window.kbReadLocalFile = function(inp) {
+    const f = inp.files && inp.files[0];
+    if (!f) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      document.getElementById('kb-in-content').value = String(reader.result || '');
+      if (!document.getElementById('kb-in-title').value) {
+        document.getElementById('kb-in-title').value = f.name.replace(/\.[^.]+$/, '');
+      }
+    };
+    reader.readAsText(f);
+  };
+
+  window.kbIngestSubmit = async function(ev) {
+    ev.preventDefault();
+    const libVal = document.getElementById('kb-in-lib')?.value || '';
+    const [vendor, library] = libVal.split('|');
+    const body = {
+      title: document.getElementById('kb-in-title').value,
+      category: document.getElementById('kb-in-cat').value,
+      vendor: vendor || null,
+      library: library || null,
+      content: document.getElementById('kb-in-content').value
+    };
+    try {
+      const r = await fetch('/api/v1/knowledge/ingest', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF },
+        credentials: 'same-origin',
+        body: JSON.stringify(body)
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || ('HTTP ' + r.status));
+      alert(`已导入 ${d.file} 并完成 ip_rag.db 重建（共 ${d.index?.documents_indexed ?? 0} 份文档）！`);
+      location.reload();
+    } catch (e) { alert('导入失败：' + e.message); }
+  };
+
+  window.kbLoadMcpConfig = async function() {
+    try {
+      const r = await fetch('/api/v1/agent/skills', { credentials: 'same-origin' });
+      const d = await r.json();
+      if (d.mcp_config) {
+        document.getElementById('kb-mcp-pre').textContent =
+          '# 1. CLI 顾问对话 & 双源问答：\nai-lib-qor-rs agent chat --work <WORK> --vendor <V> --library <L> --message "这个新版本能不能引入？"\nai-lib-qor-rs kb qa --work <WORK> --vendor <V> --library <L> --query "查使用限制与 Corner 缺口"\n\n# 2. 外部 Agent (OpenCode / Claude / Cursor / Codex) MCP 配置：\n' +
+          JSON.stringify(d.mcp_config, null, 2);
+      }
+    } catch {}
+  };
+})();
+</script>
+{% endblock %}

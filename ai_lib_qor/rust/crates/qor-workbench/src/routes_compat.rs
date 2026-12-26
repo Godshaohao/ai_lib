@@ -1996,11 +1996,75 @@ pub struct DryRunCheckRequest {
     #[serde(default)]
     pub files: Vec<qor_application::DryRunFileChoice>,
     #[serde(default)]
+    pub baseline_files: Vec<qor_application::DryRunFileChoice>,
+    #[serde(default)]
     pub baseline: Option<String>,
     #[serde(default, alias = "ip")]
     pub business_ip: Option<String>,
     #[serde(default)]
     pub plugins: Vec<String>,
+}
+
+/// Standalone Dry-Run Compare & Auto-Rule Inference Workbench page (`/path/dry-run`).
+pub async fn dry_run_workbench_page(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<BTreeMap<String, String>>,
+) -> Result<Html<String>> {
+    let work = state.work_root.clone();
+    let csrf = state.security.csrf_token.clone();
+    let templates = Arc::clone(&state.templates);
+    let html = tokio::task::spawn_blocking(move || -> Result<String> {
+        let libs = discover_libraries(&work);
+        let req_v = params.get("vendor").cloned().unwrap_or_default();
+        let req_l = params.get("library").cloned().unwrap_or_default();
+        let (vendor, library) = if !req_v.is_empty() && !req_l.is_empty() {
+            (req_v, req_l)
+        } else if let Some((v, l, _)) = libs.first() {
+            (v.clone(), l.clone())
+        } else {
+            (String::new(), String::new())
+        };
+        let ip = params.get("ip").filter(|s| !s.trim().is_empty()).cloned();
+        let mut ctx = common_context(&work, &csrf, &vendor, &library)?;
+        let mut revisions: Vec<Value> = Vec::new();
+        if !vendor.is_empty() && !library.is_empty() {
+            if let Ok(folder) = library_folder(&work, &vendor, &library) {
+                let hist = load_effective_history(&folder, &library, ip.as_deref()).unwrap_or_default();
+                for (_, _, ev) in hist.iter().rev() {
+                    revisions.push(json!({
+                        "revision": ev.get("revision").and_then(Value::as_str).unwrap_or(""),
+                        "source_version": infer_effective_source_version(ev),
+                    }));
+                }
+            }
+        }
+        ctx.insert("vendor".into(), json!(vendor));
+        ctx.insert("library".into(), json!(library));
+        ctx.insert("business_ip".into(), json!(ip));
+        ctx.insert("dry_run_revisions".into(), Value::Array(revisions));
+        templates.render(
+            "path_dry_run.html",
+            RequestContext {
+                endpoint: "dry_run_workbench_page".to_string(),
+                args: params,
+            },
+            ctx,
+        )
+    })
+    .await
+    .map_err(|e| WorkbenchError::Internal(e.to_string()))??;
+    Ok(Html(html))
+}
+
+/// Real-time auto rule inference preview (`POST /api/v1/libraries/{v}/{l}/dry-run/infer`).
+pub async fn api_dry_run_infer_post(
+    Json(body): Json<DryRunCheckRequest>,
+) -> Json<Value> {
+    Json(qor_application::infer_dry_run_rules(
+        &body.files,
+        &body.baseline_files,
+        body.baseline.as_deref(),
+    ))
 }
 
 pub async fn api_dry_run_check_post(
@@ -2015,13 +2079,15 @@ pub async fn api_dry_run_check_post(
     }
     let work = state.work_root.clone();
     let files = body.files;
+    let baseline_files = body.baseline_files;
     let baseline = body
         .baseline
         .filter(|s| !s.trim().is_empty() && s.trim() != "__none__");
     let business_ip = body.business_ip.filter(|s| !s.trim().is_empty());
     let plugins = body.plugins;
     let scope = format!("dry_run:{vendor}/{library}");
-    let label = format!("Dry-Run 多文件试检（{} 个文件）· {vendor}/{library}", files.len());
+    let total_sel = files.len() + baseline_files.len();
+    let label = format!("Dry-Run 自动规则对比试检（{} 个文件）· {vendor}/{library}", total_sel);
 
     let rec = state
         .jobs
@@ -2030,14 +2096,15 @@ pub async fn api_dry_run_check_post(
                 "parse",
                 Some(20),
                 0,
-                files.len(),
-                format!("正在解析所选 {} 个文件（Dry-Run 模式，不改写有效版与历史）…", files.len()),
+                total_sel,
+                format!("正在自动识别规则并解析所选 {total_sel} 个文件（Dry-Run 模式，不改写有效版与历史）…"),
             );
             let mut res = qor_application::run_dry_run_check(&qor_application::DryRunCheckOptions {
                 work: work.clone(),
                 vendor: vendor.clone(),
                 library: library.clone(),
                 files: files.clone(),
+                baseline_files: baseline_files.clone(),
                 baseline,
                 business_ip,
                 plugins,

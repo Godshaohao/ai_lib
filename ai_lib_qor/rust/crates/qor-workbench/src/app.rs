@@ -470,6 +470,36 @@ pub fn build_router(cfg: &WorkbenchConfig) -> Result<(Router, Arc<AppState>)> {
             "/api/v1/agent/proposals/preview",
             post(routes_api::post_proposal_preview),
         )
+        .route("/path/dry-run", get(routes_compat::dry_run_workbench_page))
+        .route("/path/knowledge", get(routes_api::knowledge_base_page))
+        .route(
+            "/api/v1/libraries/{vendor}/{library}/dry-run/infer",
+            post(routes_compat::api_dry_run_infer_post),
+        )
+        .route(
+            "/api/v1/knowledge/status",
+            get(routes_api::api_knowledge_status_get),
+        )
+        .route(
+            "/api/v1/knowledge/index",
+            post(routes_api::api_knowledge_index_post),
+        )
+        .route(
+            "/api/v1/knowledge/docs",
+            get(routes_api::api_knowledge_docs_get),
+        )
+        .route(
+            "/api/v1/knowledge/search",
+            get(routes_api::api_knowledge_search_get),
+        )
+        .route(
+            "/api/v1/knowledge/ingest",
+            post(routes_api::api_knowledge_ingest_post),
+        )
+        .route(
+            "/api/v1/knowledge/qa",
+            post(routes_api::api_knowledge_qa_post),
+        )
         .route(
             "/api/v1/agent/proposals/apply",
             post(routes_api::post_proposal_apply),

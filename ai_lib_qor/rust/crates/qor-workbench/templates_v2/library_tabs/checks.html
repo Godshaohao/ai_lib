@@ -39,6 +39,7 @@
           <p class="text-xs muted">跨交付任意勾选多个文件执行与正式库一致的规则检查或跨版本对比，结果固定覆盖写入 <code class="mono">log/dry_run_check.json/.html</code>，不改动有效版、历史报告与签核指针。</p>
         </div>
         <div class="toolbar-group">
+          <a class="btn secondary btn-xs" href="/path/dry-run?vendor={{ vendor }}&library={{ library }}" onclick="event.stopPropagation()" title="打开独立宽屏自动规则识别与 A vs B 文件对比工作台">独立自动对比页 →</a>
           <span class="chip mono" id="dr-sel-badge-top">已选 0 份</span>
           <span class="chip">展开试检对比 ▾</span>
         </div>

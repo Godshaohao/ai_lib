@@ -21,7 +21,7 @@ pub use catalog_projection::{
 };
 pub use check_runner::{
     CheckRunOptions, DRY_RUN_REPORT_HTML, DRY_RUN_REPORT_JSON, DryRunCheckOptions,
-    DryRunFileChoice, run_dry_run_check, run_effective_check,
+    DryRunFileChoice, infer_dry_run_rules, run_dry_run_check, run_effective_check,
 };
 pub use error::{AppError, Result};
 pub use effective_composition::{

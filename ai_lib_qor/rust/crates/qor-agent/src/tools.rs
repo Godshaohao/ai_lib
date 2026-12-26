@@ -236,6 +236,20 @@ pub fn execute_tool(
             let notes = list_review_notes(work_root, &vendor, &library, limit)?;
             json!({"vendor": vendor, "library": library, "notes": notes})
         }
+        "query_knowledge_docs" => {
+            let q = args.get("query").and_then(Value::as_str).unwrap_or("");
+            let v = args.get("vendor").and_then(Value::as_str);
+            let l = args.get("library").and_then(Value::as_str);
+            let c = args.get("category").and_then(Value::as_str);
+            let lim = args.get("limit").and_then(Value::as_u64).unwrap_or(8) as usize;
+            crate::knowledge::search_knowledge_docs(work_root, q, v, l, c, lim)?
+        }
+        "dual_source_lib_qa" => {
+            let (vendor, library) = require_scope(args)?;
+            let ip = args.get("business_ip").and_then(Value::as_str);
+            let q = args.get("query").and_then(Value::as_str).unwrap_or("");
+            crate::knowledge::dual_source_lib_qa(work_root, &vendor, &library, ip, q)?
+        }
         "export_eda_script_preview" => {
             let (vendor, library) = require_scope(args)?;
             let tpl_name = args

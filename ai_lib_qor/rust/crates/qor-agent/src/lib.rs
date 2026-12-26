@@ -11,7 +11,9 @@
 
 pub mod config;
 pub mod error;
+pub mod knowledge;
 pub mod llm_client;
+pub mod mcp;
 pub mod proposals;
 pub mod sessions;
 pub mod skills;
@@ -22,7 +24,13 @@ pub use config::{
     redact_api_key, save_agent_config,
 };
 pub use error::{AgentError, Result};
+pub use knowledge::{
+    IP_RAG_SCHEMA_VERSION, dual_source_lib_qa, ingest_knowledge_doc, knowledge_db_path,
+    knowledge_docs_dir, knowledge_status, list_knowledge_docs, rebuild_knowledge_index,
+    search_knowledge_docs,
+};
 pub use llm_client::{ChatTurnResponse, LlmClient, OfflineReviewPack, build_offline_review_pack};
+pub use mcp::{MCP_PROTOCOL_VERSION, handle_mcp_request, mcp_tool_definitions, serve_mcp_stdio};
 pub use proposals::{
     DecisionProposal, PROPOSAL_SCHEMA_VERSION, ProposalApplyResult, ProposalKind, ProposalPreview,
     apply_proposal, assert_target_allowed, preview_proposal,
@@ -34,7 +42,7 @@ pub use sessions::{
 pub use skills::{
     GateDecision, SkillSpec, SkillSummary, classify_gate_level,
     compose_pd_lib_agent_system_prompt, discover_skills, get_skill_by_name,
-    load_pd_lib_agent_prompt, route_skills_for_query,
+    load_pd_lib_agent_prompt, route_skills_for_query, skill_sync_report, web_skill_domains,
 };
 pub use tools::{
     MAX_TOOL_OUTPUT_BYTES, ToolDescriptor, ToolExecutionResult, discover_work_libraries,
@@ -210,5 +218,53 @@ mod tests {
         )
         .unwrap();
         assert!(read_res.output.contains("ai-lib-qor-reviewer"));
+    }
+
+    #[test]
+    fn unified_skills_dual_source_kb_and_mcp_protocol() {
+        let dir = tempdir().unwrap();
+        let sync = skill_sync_report(dir.path());
+        assert_eq!(sync["cli_routing_skills"], 8);
+        assert_eq!(sync["opencode_skills"], 12);
+        assert_eq!(sync["web_scenario_skills"], 10);
+        let domains = web_skill_domains(dir.path());
+        assert_eq!(domains.len(), 6);
+
+        // Dual-source KB: ingest a User Guide -> search -> dual_source_lib_qa
+        let ing = ingest_knowledge_doc(
+            dir.path(),
+            "SerDes PHY User Guide v2.1",
+            "user_guide",
+            Some("ACME"),
+            Some("serdes_phy"),
+            Some("serdes_user_guide.md"),
+            "# SerDes PHY User Guide\n\nKnown limitation: VDDA must stay within 0.85V +/- 5%.\nRelease Note: fixed cm_ana_ref pin mismatch in rev_0005.",
+        )
+        .unwrap();
+        assert_eq!(ing["ok"], true);
+        let hits = search_knowledge_docs(dir.path(), "VDDA limitation", Some("ACME"), Some("serdes_phy"), None, 5).unwrap();
+        assert!(hits["hit_count"].as_u64().unwrap() >= 1);
+
+        let qa = dual_source_lib_qa(dir.path(), "ACME", "serdes_phy", None, "VDDA limitation").unwrap();
+        assert_eq!(qa["signoff_verdict"], "HOLD"); // no check report yet -> docs alone MUST NOT approve!
+        assert!(qa["document_evidence"]["hit_count"].as_u64().unwrap() >= 1);
+
+        // MCP JSON-RPC 2.0 protocol check
+        let init = handle_mcp_request(dir.path(), &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).unwrap();
+        assert_eq!(init["result"]["serverInfo"]["name"], "ai-lib-qor-mcp");
+        let tools = handle_mcp_request(dir.path(), &json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}})).unwrap();
+        assert!(tools["result"]["tools"].as_array().unwrap().len() >= 14);
+        let call = handle_mcp_request(
+            dir.path(),
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {"name": "query_knowledge_docs", "arguments": {"query": "VDDA"}}
+            }),
+        )
+        .unwrap();
+        assert_eq!(call["result"]["isError"], false);
+        assert!(call["result"]["structuredContent"]["hit_count"].as_u64().unwrap() >= 1);
     }
 }

@@ -402,6 +402,7 @@ pub struct DryRunFileChoice {
     pub view: String,
     #[serde(default)]
     pub version: String,
+    #[serde(alias = "rel_path")]
     pub path: String,
 }
 
@@ -411,6 +412,7 @@ pub struct DryRunCheckOptions {
     pub vendor: String,
     pub library: String,
     pub files: Vec<DryRunFileChoice>,
+    pub baseline_files: Vec<DryRunFileChoice>,
     pub baseline: Option<String>,
     pub business_ip: Option<String>,
     pub plugins: Vec<String>,
@@ -445,8 +447,229 @@ fn infer_view_from_filename(path: &str) -> String {
     }
 }
 
-/// Run a non-mutating Dry-Run QoR check over an arbitrary user-selected set of files using
-/// the exact same `qor-facts` parsers and `qor-checks` plugins.
+fn normalized_choice_view(choice: &DryRunFileChoice) -> String {
+    if choice.view.trim().is_empty() {
+        infer_view_from_filename(&choice.path)
+    } else {
+        choice.view.trim().to_ascii_uppercase()
+    }
+}
+
+/// Automatically infer which QoR check & cross-file comparison rules apply to an arbitrary
+/// Dry-Run selection (`files` + optional explicit `baseline_files` or revision `baseline`).
+pub fn infer_dry_run_rules(
+    files: &[DryRunFileChoice],
+    baseline_files: &[DryRunFileChoice],
+    baseline_rev: Option<&str>,
+) -> Value {
+    let mut target_views: BTreeMap<String, usize> = BTreeMap::new();
+    let mut base_views: BTreeMap<String, usize> = BTreeMap::new();
+    for f in files {
+        if !f.path.trim().is_empty() {
+            *target_views.entry(normalized_choice_view(f)).or_insert(0) += 1;
+        }
+    }
+    for f in baseline_files {
+        if !f.path.trim().is_empty() {
+            *base_views.entry(normalized_choice_view(f)).or_insert(0) += 1;
+        }
+    }
+    let has_rev_baseline = baseline_rev
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "__none__")
+        .is_some();
+    let has_explicit_ab = !baseline_files.is_empty();
+
+    let mut active_ids: Vec<String> = Vec::new();
+    let mut rules_meta: Vec<Value> = Vec::new();
+    let mut push_rule = |id: &str, title: &str, category: &str, active: bool, reason: String| {
+        if active && !active_ids.iter().any(|x| x == id) {
+            active_ids.push(id.to_string());
+        }
+        rules_meta.push(json!({
+            "check_id": id,
+            "title": title,
+            "category": category,
+            "active": active,
+            "reason": reason,
+        }));
+    };
+
+    let t_lef = target_views.get("LEF").copied().unwrap_or(0);
+    let t_lib = target_views.get("LIBERTY").copied().unwrap_or(0);
+    let t_db = target_views.get("DB").copied().unwrap_or(0);
+    let t_v = target_views.get("VERILOG").copied().unwrap_or(0);
+    let t_net = target_views.get("CDL").copied().unwrap_or(0)
+        + target_views.get("SPICE").copied().unwrap_or(0);
+
+    let b_lef = base_views.get("LEF").copied().unwrap_or(0);
+    let b_lib = base_views.get("LIBERTY").copied().unwrap_or(0);
+    let b_v = base_views.get("VERILOG").copied().unwrap_or(0);
+    let b_net = base_views.get("CDL").copied().unwrap_or(0)
+        + base_views.get("SPICE").copied().unwrap_or(0);
+
+    // 1. LEF <-> LEF comparison
+    let lef_diff = (t_lef >= 1 && (b_lef >= 1 || has_rev_baseline)) || (!has_explicit_ab && t_lef >= 2);
+    push_rule(
+        "LEF_MACRO_DIFF",
+        "LEF ↔ LEF Macro / Pin 对比",
+        "DIFF",
+        lef_diff,
+        if !has_explicit_ab && !has_rev_baseline && t_lef >= 2 {
+            format!("检测到 {t_lef} 份 LEF 文件，自动按时间/顺序配对执行 LEF ↔ LEF 差异对比")
+        } else if lef_diff {
+            "目标组与基线均含 LEF，自动启用 LEF Macro/Pin 差异对比".to_string()
+        } else {
+            "需勾选 ≥2 份 LEF 或指定含 LEF 的对比基线".to_string()
+        },
+    );
+
+    // 2. LEF <-> Liberty consistency
+    let lef_lib = (t_lef >= 1 && t_lib >= 1) || (t_lef + b_lef >= 1 && t_lib + b_lib >= 1 && !has_explicit_ab);
+    push_rule(
+        "LEF_LIBERTY_PIN_MATCH",
+        "LEF ↔ Liberty 引脚一致性",
+        "FACTS",
+        lef_lib,
+        if lef_lib {
+            format!("同时包含 LEF ({t_lef}) 与 LIBERTY ({t_lib})，自动启用跨视图引脚一致性检查")
+        } else {
+            "需同时勾选至少 1 份 LEF 与 1 份 LIBERTY".to_string()
+        },
+    );
+
+    // 3. Liberty <-> Liberty interface diff
+    let lib_diff = (t_lib >= 1 && (b_lib >= 1 || has_rev_baseline)) || (!has_explicit_ab && t_lib >= 2);
+    push_rule(
+        "LIBERTY_INTERFACE_DIFF",
+        "Liberty ↔ Liberty 接口与电压/温度对比",
+        "DIFF",
+        lib_diff,
+        if !has_explicit_ab && !has_rev_baseline && t_lib >= 2 {
+            format!("检测到 {t_lib} 份 LIBERTY 文件，自动配对执行 Liberty ↔ Liberty 接口差异对比")
+        } else if lib_diff {
+            "目标组与基线均含 LIBERTY，自动启用 Liberty 接口差异对比".to_string()
+        } else {
+            "需勾选 ≥2 份 LIBERTY 或指定含 LIBERTY 的对比基线".to_string()
+        },
+    );
+
+    // 4. PVT/RC Corner diff
+    push_rule(
+        "PVT_RC_CORNER_DIFF",
+        "PVT / RC Corner 增减对比",
+        "DIFF",
+        lib_diff,
+        if lib_diff {
+            "自动分析目标与基线 LIBERTY 的 PVT/RC Corner 集合变化".to_string()
+        } else {
+            "需 ≥2 份 LIBERTY 或指定对比基线".to_string()
+        },
+    );
+
+    // 5. LIB <-> DB pairing
+    let lib_db = t_lib >= 1 && t_db >= 1;
+    push_rule(
+        "LIB_DB_PAIRING",
+        "LIB ↔ DB 清单配对",
+        "MANIFEST",
+        lib_db,
+        if lib_db {
+            format!("同时包含 LIBERTY ({t_lib}) 与 DB ({t_db})，自动校验同名配对完整性")
+        } else {
+            "需同时勾选 LIBERTY 与 DB 文件".to_string()
+        },
+    );
+
+    // 6. Verilog <-> Verilog port diff
+    let v_diff = (t_v >= 1 && (b_v >= 1 || has_rev_baseline)) || (!has_explicit_ab && t_v >= 2);
+    push_rule(
+        "VERILOG_PARTIAL_DIFF",
+        "Verilog ↔ Verilog 模块端口对比",
+        "DIFF",
+        v_diff,
+        if !has_explicit_ab && !has_rev_baseline && t_v >= 2 {
+            format!("检测到 {t_v} 份 Verilog 文件，自动配对执行模块端口与位宽对比")
+        } else if v_diff {
+            "目标组与基线均含 Verilog，自动启用模块端口对比".to_string()
+        } else {
+            "需勾选 ≥2 份 Verilog 或指定含 Verilog 的对比基线".to_string()
+        },
+    );
+
+    // 7. CDL / SPICE <-> CDL / SPICE subckt diff
+    let net_diff = (t_net >= 1 && (b_net >= 1 || has_rev_baseline)) || (!has_explicit_ab && t_net >= 2);
+    push_rule(
+        "NETLIST_PARTIAL_DIFF",
+        "CDL / SPICE ↔ 子电路端口对比",
+        "DIFF",
+        net_diff,
+        if !has_explicit_ab && !has_rev_baseline && t_net >= 2 {
+            format!("检测到 {t_net} 份 CDL/SPICE 网表，自动配对执行子电路端口对比")
+        } else if net_diff {
+            "目标组与基线均含 CDL/SPICE，自动启用子电路端口对比".to_string()
+        } else {
+            "需勾选 ≥2 份 CDL/SPICE 或指定对比基线".to_string()
+        },
+    );
+
+    let mode = if has_explicit_ab {
+        "explicit_ab_compare"
+    } else if has_rev_baseline {
+        "revision_baseline_compare"
+    } else if active_ids.iter().any(|id| id.contains("DIFF")) {
+        "auto_pairwise_compare"
+    } else {
+        "single_group_consistency"
+    };
+
+    json!({
+        "ok": true,
+        "mode": mode,
+        "target_views": target_views,
+        "baseline_views": base_views,
+        "active_plugins": active_ids,
+        "rules": rules_meta,
+    })
+}
+
+fn resolve_dry_run_choice(
+    choice: &DryRunFileChoice,
+    deliveries: &BTreeMap<String, Value>,
+) -> Result<(String, String, PathBuf, String)> {
+    let rel_clean = choice.path.trim().replace('\\', "/");
+    if rel_clean.is_empty() {
+        return Err(AppError::Invalid("文件路径不能为空".into()));
+    }
+    let view = normalized_choice_view(choice);
+    let ver = choice.version.trim().to_string();
+
+    if !ver.is_empty() && ver != "adhoc" {
+        let delivery = deliveries
+            .get(&ver)
+            .ok_or_else(|| AppError::Invalid(format!("未找到交付版本: {ver}")))?;
+        if rel_clean.starts_with('/') || rel_clean.split('/').any(|s| s == "..") {
+            return Err(AppError::Invalid(format!("非法文件路径: {rel_clean}")));
+        }
+        let root = delivery["root"].as_str().unwrap_or("");
+        let abs = PathBuf::from(root).join(&rel_clean);
+        Ok((view, ver, abs, rel_clean))
+    } else {
+        let p = PathBuf::from(&rel_clean);
+        if !p.is_file() {
+            return Err(AppError::Invalid(format!("文件不存在: {rel_clean}")));
+        }
+        let rel_name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| rel_clean.clone());
+        Ok((view, "adhoc".to_string(), p, rel_name))
+    }
+}
+
+/// Run a non-mutating Dry-Run QoR check & comparison over arbitrary user-selected files using
+/// the exact same `qor-facts` parsers and `qor-checks` plugins, with automatic rule inference
+/// (LEF↔LEF, LEF↔LIB, LIB↔LIB, Verilog↔Verilog, CDL↔CDL, LIB↔DB).
 ///
 /// Always overwrites the fixed report path `<lib>/log/dry_run_check.json` and NEVER modifies
 /// `effective/`, `delivery/`, `facts/`, `latest_check.json`, or `acceptance/`.
@@ -459,88 +682,210 @@ pub fn run_dry_run_check(opts: &DryRunCheckOptions) -> Result<Value> {
     let deliveries = load_deliveries(&folder, &opts.vendor, &opts.library).unwrap_or_default();
     let history = load_effective_history(&folder, &opts.library, ip.as_deref()).unwrap_or_default();
 
-    let baseline_doc: Option<&Value> = opts.baseline.as_deref().and_then(|base_rev| {
-        if base_rev.is_empty() || base_rev == "__none__" {
-            None
-        } else {
-            history
-                .iter()
-                .find(|(_, _, doc)| doc["revision"].as_str() == Some(base_rev))
-                .map(|(_, _, d)| d)
-        }
-    });
-    let baseline_rev = baseline_doc.map(|d| d["revision"].as_str().unwrap_or("").to_string());
+    let inferred = infer_dry_run_rules(&opts.files, &opts.baseline_files, opts.baseline.as_deref());
+
+    let baseline_doc: Option<&Value> = if !opts.baseline_files.is_empty() {
+        None
+    } else {
+        opts.baseline.as_deref().and_then(|base_rev| {
+            if base_rev.is_empty() || base_rev == "__none__" || base_rev == "__prev_file__" {
+                None
+            } else {
+                history
+                    .iter()
+                    .find(|(_, _, doc)| doc["revision"].as_str() == Some(base_rev))
+                    .map(|(_, _, d)| d)
+            }
+        })
+    };
 
     let policy = load_library_check_policy(&opts.work, &opts.vendor, &opts.library)?;
     let supported: HashSet<&str> = supported_views().iter().copied().collect();
 
-    // Resolve each user-selected file into TargetMember
-    let mut target_members: BTreeMap<FileKey, TargetMember> = BTreeMap::new();
-    let mut selected_manifest: Vec<Value> = Vec::new();
+    let mut resolved_targets: Vec<(String, String, PathBuf, String)> = Vec::new();
     for choice in &opts.files {
-        let rel_clean = choice.path.trim().replace('\\', "/");
-        if rel_clean.is_empty() {
+        if choice.path.trim().is_empty() {
             continue;
         }
-        let view = if choice.view.trim().is_empty() {
-            infer_view_from_filename(&rel_clean)
-        } else {
-            choice.view.trim().to_ascii_uppercase()
-        };
-        let ver = choice.version.trim().to_string();
-
-        let (resolved_ver, abs_path, key_rel) = if !ver.is_empty() && ver != "adhoc" {
-            let delivery = deliveries
-                .get(&ver)
-                .ok_or_else(|| AppError::Invalid(format!("未找到交付版本: {ver}")))?;
-            if rel_clean.starts_with('/') || rel_clean.split('/').any(|s| s == "..") {
-                return Err(AppError::Invalid(format!("非法文件路径: {rel_clean}")));
-            }
-            let root = delivery["root"].as_str().unwrap_or("");
-            let abs = PathBuf::from(root).join(&rel_clean);
-            (ver.clone(), abs, rel_clean.clone())
-        } else {
-            let p = PathBuf::from(&rel_clean);
-            if !p.is_file() {
-                return Err(AppError::Invalid(format!("文件不存在: {rel_clean}")));
-            }
-            let rel_name = p
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| rel_clean.clone());
-            ("adhoc".to_string(), p, rel_name)
-        };
-
-        // If same (view, rel_path) selected across multiple deliveries, disambiguate key cleanly
-        let fk = if target_members.contains_key(&FileKey::new(view.clone(), key_rel.clone())) {
-            FileKey::new(view.clone(), format!("{resolved_ver}/{key_rel}"))
-        } else {
-            FileKey::new(view.clone(), key_rel.clone())
-        };
-        selected_manifest.push(json!({
-            "view": view,
-            "version": resolved_ver,
-            "path": key_rel,
-        }));
-        target_members.insert(
-            fk,
-            TargetMember {
-                version: resolved_ver,
-                path: abs_path,
-                rel_path: Some(key_rel),
-                link_path: None,
-            },
-        );
+        resolved_targets.push(resolve_dry_run_choice(choice, &deliveries)?);
     }
-
-    if target_members.is_empty() {
+    if resolved_targets.is_empty() {
         return Err(AppError::Invalid("没有有效的待检文件".into()));
     }
 
-    let baseline_members = match baseline_doc {
-        Some(bd) => build_member_map(bd, &deliveries)?,
-        None => BTreeMap::new(),
-    };
+    let mut target_members: BTreeMap<FileKey, TargetMember> = BTreeMap::new();
+    let mut baseline_members: BTreeMap<FileKey, TargetMember> = BTreeMap::new();
+    let mut selected_manifest: Vec<Value> = Vec::new();
+    let mut baseline_label: Option<String> = baseline_doc
+        .and_then(|d| d["revision"].as_str())
+        .map(ToString::to_string);
+
+    if !opts.baseline_files.is_empty() {
+        // Explicit A (baseline_files) vs B (files) comparison!
+        let mut resolved_base: Vec<(String, String, PathBuf, String)> = Vec::new();
+        for choice in &opts.baseline_files {
+            if choice.path.trim().is_empty() {
+                continue;
+            }
+            resolved_base.push(resolve_dry_run_choice(choice, &deliveries)?);
+        }
+        // Group by view so 1-to-1 same-view files with different paths (e.g. a.lef vs b.lef) pair cleanly!
+        let mut t_by_view: BTreeMap<String, Vec<(String, PathBuf, String)>> = BTreeMap::new();
+        let mut b_by_view: BTreeMap<String, Vec<(String, PathBuf, String)>> = BTreeMap::new();
+        for (vw, ver, abs, rel) in &resolved_targets {
+            selected_manifest.push(json!({"role": "target", "view": vw, "version": ver, "path": rel}));
+            t_by_view.entry(vw.clone()).or_default().push((ver.clone(), abs.clone(), rel.clone()));
+        }
+        for (vw, ver, abs, rel) in &resolved_base {
+            selected_manifest.push(json!({"role": "baseline", "view": vw, "version": ver, "path": rel}));
+            b_by_view.entry(vw.clone()).or_default().push((ver.clone(), abs.clone(), rel.clone()));
+        }
+        for (vw, t_list) in &t_by_view {
+            let b_list = b_by_view.get(vw).cloned().unwrap_or_default();
+            if t_list.len() == 1 && b_list.len() == 1 {
+                // Direct 1-to-1 pair on this view (even if filenames differ!)
+                let (t_ver, t_abs, t_rel) = &t_list[0];
+                let (b_ver, b_abs, b_rel) = &b_list[0];
+                let key = FileKey::new(vw.clone(), t_rel.clone());
+                target_members.insert(key.clone(), TargetMember {
+                    version: t_ver.clone(),
+                    path: t_abs.clone(),
+                    rel_path: Some(t_rel.clone()),
+                    link_path: None,
+                });
+                baseline_members.insert(key, TargetMember {
+                    version: b_ver.clone(),
+                    path: b_abs.clone(),
+                    rel_path: Some(b_rel.clone()),
+                    link_path: None,
+                });
+            } else {
+                for (t_ver, t_abs, t_rel) in t_list {
+                    let fk = if target_members.contains_key(&FileKey::new(vw.clone(), t_rel.clone())) {
+                        FileKey::new(vw.clone(), format!("{t_ver}/{t_rel}"))
+                    } else {
+                        FileKey::new(vw.clone(), t_rel.clone())
+                    };
+                    target_members.insert(fk, TargetMember {
+                        version: t_ver.clone(),
+                        path: t_abs.clone(),
+                        rel_path: Some(t_rel.clone()),
+                        link_path: None,
+                    });
+                }
+                for (b_ver, b_abs, b_rel) in &b_list {
+                    let fk = if baseline_members.contains_key(&FileKey::new(vw.clone(), b_rel.clone())) {
+                        FileKey::new(vw.clone(), format!("{b_ver}/{b_rel}"))
+                    } else {
+                        FileKey::new(vw.clone(), b_rel.clone())
+                    };
+                    baseline_members.insert(fk, TargetMember {
+                        version: b_ver.clone(),
+                        path: b_abs.clone(),
+                        rel_path: Some(b_rel.clone()),
+                        link_path: None,
+                    });
+                }
+            }
+        }
+        baseline_label = Some("custom_baseline_group".to_string());
+    } else if let Some(bd) = baseline_doc {
+        for (vw, ver, abs, rel) in &resolved_targets {
+            selected_manifest.push(json!({"role": "target", "view": vw, "version": ver, "path": rel}));
+            let fk = if target_members.contains_key(&FileKey::new(vw.clone(), rel.clone())) {
+                FileKey::new(vw.clone(), format!("{ver}/{rel}"))
+            } else {
+                FileKey::new(vw.clone(), rel.clone())
+            };
+            target_members.insert(fk, TargetMember {
+                version: ver.clone(),
+                path: abs.clone(),
+                rel_path: Some(rel.clone()),
+                link_path: None,
+            });
+        }
+        baseline_members = build_member_map(bd, &deliveries)?;
+    } else {
+        // Smart single-pool auto-pairing:
+        // If user selects >=2 files of the SAME view (e.g., 2 LEFs, 2 LIBs, 2 Verilogs, 2 CDLs),
+        // automatically pair older vs newer so LEF↔LEF, LIB↔LIB, Verilog↔Verilog diffs run automatically!
+        let mut by_view: BTreeMap<String, Vec<(String, PathBuf, String)>> = BTreeMap::new();
+        for (vw, ver, abs, rel) in &resolved_targets {
+            selected_manifest.push(json!({"role": "selected", "view": vw, "version": ver, "path": rel}));
+            by_view.entry(vw.clone()).or_default().push((ver.clone(), abs.clone(), rel.clone()));
+        }
+        let mut auto_paired_any = false;
+        for (vw, mut items) in by_view {
+            let is_diffable = matches!(vw.as_str(), "LEF" | "LIBERTY" | "VERILOG" | "CDL" | "SPICE");
+            if is_diffable && items.len() == 2 {
+                // Sort chronologically by version name so earlier = baseline, newer = target
+                items.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
+                let (b_ver, b_abs, b_rel) = items.remove(0);
+                let (t_ver, t_abs, t_rel) = items.remove(0);
+                let key = FileKey::new(vw.clone(), t_rel.clone());
+                baseline_members.insert(key.clone(), TargetMember {
+                    version: b_ver,
+                    path: b_abs,
+                    rel_path: Some(b_rel),
+                    link_path: None,
+                });
+                target_members.insert(key, TargetMember {
+                    version: t_ver,
+                    path: t_abs,
+                    rel_path: Some(t_rel),
+                    link_path: None,
+                });
+                auto_paired_any = true;
+            } else if is_diffable && items.len() > 2 {
+                // Group by identical relative path across multiple deliveries: earliest -> baseline, latest -> target
+                let mut by_rel: BTreeMap<String, Vec<(String, PathBuf)>> = BTreeMap::new();
+                for (ver, abs, rel) in items {
+                    by_rel.entry(rel).or_default().push((ver, abs));
+                }
+                for (rel, mut vers) in by_rel {
+                    vers.sort_by(|a, b| a.0.cmp(&b.0));
+                    if vers.len() >= 2 {
+                        let (b_ver, b_abs) = vers.remove(0);
+                        let (t_ver, t_abs) = vers.pop().unwrap();
+                        let key = FileKey::new(vw.clone(), rel.clone());
+                        baseline_members.insert(key.clone(), TargetMember {
+                            version: b_ver,
+                            path: b_abs,
+                            rel_path: Some(rel.clone()),
+                            link_path: None,
+                        });
+                        target_members.insert(key, TargetMember {
+                            version: t_ver,
+                            path: t_abs,
+                            rel_path: Some(rel),
+                            link_path: None,
+                        });
+                        auto_paired_any = true;
+                    } else if let Some((t_ver, t_abs)) = vers.pop() {
+                        target_members.insert(FileKey::new(vw.clone(), rel.clone()), TargetMember {
+                            version: t_ver,
+                            path: t_abs,
+                            rel_path: Some(rel),
+                            link_path: None,
+                        });
+                    }
+                }
+            } else {
+                for (ver, abs, rel) in items {
+                    target_members.insert(FileKey::new(vw.clone(), rel.clone()), TargetMember {
+                        version: ver,
+                        path: abs,
+                        rel_path: Some(rel),
+                        link_path: None,
+                    });
+                }
+            }
+        }
+        if auto_paired_any {
+            baseline_label = Some("auto_pairwise".to_string());
+        }
+    }
+    let baseline_rev = baseline_label;
 
     let mut parse_queue: Vec<(FileKey, TargetMember)> = Vec::new();
     let mut file_rows: Vec<Value> = Vec::new();
@@ -662,8 +1007,19 @@ pub fn run_dry_run_check(opts: &DryRunCheckOptions) -> Result<Value> {
         Ok(loaded)
     };
 
+    let inferred_ids: Vec<String> = inferred["active_plugins"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(ToString::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
     let selected_plugins = if !opts.plugins.is_empty() {
         opts.plugins.clone()
+    } else if !inferred_ids.is_empty() {
+        inferred_ids
     } else {
         policy.check_plugins.clone()
     };
@@ -675,7 +1031,7 @@ pub fn run_dry_run_check(opts: &DryRunCheckOptions) -> Result<Value> {
         plugin_params: &policy.check_plugin_params,
         pvt_rc_custom_rules: policy.pvt_rc_custom_rules.as_ref(),
         view_pairing_rules: &[],
-        explicit_plugins: !opts.plugins.is_empty(),
+        explicit_plugins: true,
         sampled_out_libs: 0,
         is_incremental: false,
         changed_views: Vec::new(),
@@ -701,6 +1057,7 @@ pub fn run_dry_run_check(opts: &DryRunCheckOptions) -> Result<Value> {
         "run_at": run_at,
         "state": "SUCCEEDED",
         "selected_files": selected_manifest,
+        "inferred_rules": inferred,
         "files": file_rows,
         "checks": plugin_out.checks,
         "comparisons": plugin_out.comparisons,
@@ -725,9 +1082,10 @@ pub fn run_dry_run_check(opts: &DryRunCheckOptions) -> Result<Value> {
         "dry_run": true,
         "report_path": format!("log/{DRY_RUN_REPORT_JSON}"),
         "report_file": DRY_RUN_REPORT_JSON,
-        "selected_count": target_members.len(),
+        "selected_count": report["selected_files"].as_array().map(Vec::len).unwrap_or(target_members.len()),
         "parsed_files": facts_map.len(),
         "baseline": baseline_rev,
+        "inferred_rules": report["inferred_rules"],
         "summary": report["summary"],
         "workers_used": workers,
         "report": report,

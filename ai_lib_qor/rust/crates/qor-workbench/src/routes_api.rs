@@ -1134,7 +1134,8 @@ pub struct AgentChatBody {
     pub skills: Vec<String>,
 }
 
-/// List `pd_lib_agent` persona & all dynamically discovered `.agents/skills/*/SKILL.md`.
+/// List `pd_lib_agent` persona, unified single-source Skills (8 CLI + 12 OpenCode + 6 Web Domains),
+/// sync status, and ready-to-paste CLI/MCP config.
 pub async fn get_agent_skills(State(state): State<Arc<AppState>>) -> Result<Json<Value>> {
     let work = state.work_root.clone();
     let val = tokio::task::spawn_blocking(move || -> Value {
@@ -1143,10 +1144,27 @@ pub async fn get_agent_skills(State(state): State<Arc<AppState>>) -> Result<Json
             .iter()
             .map(SkillSummary::from)
             .collect();
+        let sync = qor_agent::skill_sync_report(&work);
+        let domains = qor_agent::web_skill_domains(&work);
+        let exe = std::env::current_exe()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|_| "ai-lib-qor-rs".to_string());
+        let mcp_config = json!({
+            "mcpServers": {
+                "ai-lib-qor": {
+                    "command": exe,
+                    "args": ["mcp", "--work", work.to_string_lossy()],
+                    "transport": "stdio"
+                }
+            }
+        });
         json!({
             "agent": "pd_lib_agent",
             "persona_source": persona_source,
             "count": skills.len(),
+            "sync": sync,
+            "domains": domains,
+            "mcp_config": mcp_config,
             "skills": skills,
         })
     })
@@ -1248,4 +1266,187 @@ pub async fn get_agent_sessions(
         .await
         .map_err(|e| WorkbenchError::Internal(e.to_string()))??;
     Ok(Json(json!({"count": turns.len(), "turns": turns})))
+}
+
+// =========================================================================
+// Dual-Source Knowledge Base & Data Center (`/path/knowledge` + `/api/v1/knowledge/*`)
+// =========================================================================
+
+pub async fn knowledge_base_page(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<std::collections::BTreeMap<String, String>>,
+) -> Result<Html<String>> {
+    let work = state.work_root.clone();
+    let csrf = state.security.csrf_token.clone();
+    let templates = Arc::clone(&state.templates);
+    let html = tokio::task::spawn_blocking(move || -> Result<String> {
+        let vendor = params.get("vendor").cloned().unwrap_or_default();
+        let library = params.get("library").cloned().unwrap_or_default();
+        let mut ctx = crate::ssr_views::common_context(&work, &csrf, &vendor, &library)?;
+        let kb_status = qor_agent::knowledge_status(&work)
+            .unwrap_or_else(|e| json!({"ok": false, "error": e.to_string()}));
+        let skill_sync = qor_agent::skill_sync_report(&work);
+        let domains = qor_agent::web_skill_domains(&work);
+        ctx.insert("vendor".into(), json!(vendor));
+        ctx.insert("library".into(), json!(library));
+        ctx.insert("kb_status".into(), kb_status);
+        ctx.insert("skill_sync".into(), skill_sync);
+        ctx.insert("web_skill_domains".into(), Value::Array(domains));
+        templates.render(
+            "path_knowledge.html",
+            crate::template_engine::RequestContext {
+                endpoint: "knowledge_base_page".to_string(),
+                args: params,
+            },
+            ctx,
+        )
+    })
+    .await
+    .map_err(|e| WorkbenchError::Internal(e.to_string()))??;
+    Ok(Html(html))
+}
+
+pub async fn api_knowledge_status_get(State(state): State<Arc<AppState>>) -> Result<Json<Value>> {
+    let work = state.work_root.clone();
+    let val = tokio::task::spawn_blocking(move || qor_agent::knowledge_status(&work))
+        .await
+        .map_err(|e| WorkbenchError::Internal(e.to_string()))??;
+    Ok(Json(val))
+}
+
+pub async fn api_knowledge_index_post(State(state): State<Arc<AppState>>) -> Result<Json<Value>> {
+    let work = state.work_root.clone();
+    let val = tokio::task::spawn_blocking(move || qor_agent::rebuild_knowledge_index(&work))
+        .await
+        .map_err(|e| WorkbenchError::Internal(e.to_string()))??;
+    Ok(Json(val))
+}
+
+pub async fn api_knowledge_docs_get(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<std::collections::BTreeMap<String, String>>,
+) -> Result<Json<Value>> {
+    let work = state.work_root.clone();
+    let vendor = params.get("vendor").filter(|s| !s.trim().is_empty()).cloned();
+    let library = params.get("library").filter(|s| !s.trim().is_empty()).cloned();
+    let category = params.get("category").filter(|s| !s.trim().is_empty()).cloned();
+    let q = params.get("q").filter(|s| !s.trim().is_empty()).cloned();
+    let limit = params
+        .get("limit")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(100);
+    let val = tokio::task::spawn_blocking(move || {
+        qor_agent::list_knowledge_docs(
+            &work,
+            vendor.as_deref(),
+            library.as_deref(),
+            category.as_deref(),
+            q.as_deref(),
+            limit,
+        )
+    })
+    .await
+    .map_err(|e| WorkbenchError::Internal(e.to_string()))??;
+    Ok(Json(val))
+}
+
+pub async fn api_knowledge_search_get(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<std::collections::BTreeMap<String, String>>,
+) -> Result<Json<Value>> {
+    let work = state.work_root.clone();
+    let q = params
+        .get("q")
+        .or_else(|| params.get("query"))
+        .cloned()
+        .unwrap_or_default();
+    let vendor = params.get("vendor").filter(|s| !s.trim().is_empty()).cloned();
+    let library = params.get("library").filter(|s| !s.trim().is_empty()).cloned();
+    let category = params.get("category").filter(|s| !s.trim().is_empty()).cloned();
+    let limit = params
+        .get("limit")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(20);
+    let val = tokio::task::spawn_blocking(move || {
+        qor_agent::search_knowledge_docs(
+            &work,
+            &q,
+            vendor.as_deref(),
+            library.as_deref(),
+            category.as_deref(),
+            limit,
+        )
+    })
+    .await
+    .map_err(|e| WorkbenchError::Internal(e.to_string()))??;
+    Ok(Json(val))
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct KnowledgeIngestBody {
+    pub title: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub vendor: Option<String>,
+    #[serde(default)]
+    pub library: Option<String>,
+    #[serde(default)]
+    pub filename: Option<String>,
+    pub content: String,
+}
+
+pub async fn api_knowledge_ingest_post(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<KnowledgeIngestBody>,
+) -> Result<Json<Value>> {
+    let work = state.work_root.clone();
+    let val = tokio::task::spawn_blocking(move || {
+        qor_agent::ingest_knowledge_doc(
+            &work,
+            &body.title,
+            &body.category,
+            body.vendor.as_deref(),
+            body.library.as_deref(),
+            body.filename.as_deref(),
+            &body.content,
+        )
+    })
+    .await
+    .map_err(|e| WorkbenchError::Internal(e.to_string()))??;
+    Ok(Json(val))
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct KnowledgeQaBody {
+    pub vendor: String,
+    pub library: String,
+    #[serde(default, alias = "ip")]
+    pub business_ip: Option<String>,
+    #[serde(alias = "question")]
+    pub query: String,
+}
+
+pub async fn api_knowledge_qa_post(
+    State(state): State<Arc<AppState>>,
+    Json(body): Json<KnowledgeQaBody>,
+) -> Result<Json<Value>> {
+    if body.vendor.trim().is_empty() || body.library.trim().is_empty() || body.query.trim().is_empty() {
+        return Err(WorkbenchError::BadRequest(
+            "vendor、library 与 query 均为必填项".to_string(),
+        ));
+    }
+    let work = state.work_root.clone();
+    let val = tokio::task::spawn_blocking(move || {
+        qor_agent::dual_source_lib_qa(
+            &work,
+            &body.vendor,
+            &body.library,
+            body.business_ip.as_deref(),
+            &body.query,
+        )
+    })
+    .await
+    .map_err(|e| WorkbenchError::Internal(e.to_string()))??;
+    Ok(Json(val))
 }

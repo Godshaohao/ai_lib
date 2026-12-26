@@ -1,0 +1,425 @@
+{% extends "path_base.html" %}
+{% block title %}Dry-Run 试检与自动规则对比工作台{% endblock %}
+{% block breadcrumbs %}
+  <a href="/">工作台总览</a>
+  <span class="crumb-sep" aria-hidden="true">/</span>
+  <span class="crumb-curr">Dry-Run 试检与对比工作台</span>
+{% endblock %}
+
+{% block content %}
+<div class="page-head page-head-compact">
+  <div class="page-title-group">
+    <div class="page-eyebrow">非侵入式多文件试检 · 自动识别检查规则 · 覆盖固定报告</div>
+    <h1>Dry-Run 试检与自动规则对比工作台</h1>
+    <p class="text-xs muted">支持跨交付任意勾选文件或显式指定 <strong>A 组（基线）vs B 组（目标）</strong>，系统自动识别 LEF↔LEF、LEF↔Liberty、Liberty↔Liberty、Verilog↔Verilog、CDL/SPICE↔子电路、LIB↔DB 规则，结果固定覆盖 <code>log/dry_run_check.json/.html</code>，零污染正式有效版与签核状态。</p>
+  </div>
+  <div class="toolbar-group">
+    <select id="drp-lib-sel" class="ctrl-sm" onchange="drpSwitchLibrary(this.value)" title="切换目标 IP 库">
+      {% for lib in (all_libraries or []) %}
+      <option value="{{ lib.vendor }}|{{ lib.library }}" {{ 'selected' if (vendor == lib.vendor and library == lib.library) else '' }}>{{ lib.vendor }} / {{ lib.library }}</option>
+      {% endfor %}
+    </select>
+    {% if vendor and library %}
+    <a class="btn secondary btn-sm" href="/path/library?vendor={{ vendor }}&library={{ library }}#checks">返回当前库 →</a>
+    {% endif %}
+  </div>
+</div>
+
+<!-- 实时自动规则识别看板 -->
+<section class="card mt-sm" id="drp-rules-card" aria-label="自动识别适用规则">
+  <div class="card-head">
+    <div>
+      <h2 style="font-size:14px"><span class="sec-idx">AUTO</span>自动规则识别引擎（随勾选文件实时推导）</h2>
+      <p class="text-xs muted" id="drp-mode-summary">请在下方勾选待检文件：选 2 份同 View（如 2 份 .lef / 2 份 .lib / 2 份 .v）自动配对对比；同时选 .lef + .lib 自动启用引脚一致性检查。</p>
+    </div>
+    <div class="seg" role="tablist" aria-label="对比模式切换">
+      <button type="button" class="active" id="drp-mode-auto" onclick="drpSetMode('auto', this)">① 智能单池自动识别</button>
+      <button type="button" id="drp-mode-ab" onclick="drpSetMode('ab', this)">② 显式 A vs B 精准对照</button>
+      <button type="button" id="drp-mode-rev" onclick="drpSetMode('rev', this)">③ 对比历史有效版</button>
+    </div>
+  </div>
+  <div style="padding:10px 14px">
+    <div id="drp-inferred-chips" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+      <span class="muted text-xs">尚未勾选文件，等待自动推导适用规则…</span>
+    </div>
+  </div>
+</section>
+
+<!-- 已有/最新固定 Dry-Run 报告横条 -->
+<div id="drp-report-bar" class="boundary-strip boundary-strip-neutral mt-sm" style="display:none;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px">
+  <div id="drp-report-meta" class="text-xs"></div>
+  <div class="toolbar-group">
+    <a id="drp-view-link" class="btn secondary btn-xs" href="#">在线查看完整报告 →</a>
+    <a id="drp-dl-html" class="btn secondary btn-xs" href="#">下载离线 HTML</a>
+    <a id="drp-dl-json" class="btn ghost btn-xs" href="#">下载 JSON</a>
+  </div>
+</div>
+
+<!-- 主双栏操作区 -->
+<div class="mt-sm" style="display:grid;grid-template-columns:minmax(400px,1.45fr) minmax(320px,1fr);gap:14px;align-items:start">
+  <!-- 左栏：跨交付文件浏览器 -->
+  <section class="card" aria-label="跨交付可选文件库">
+    <div class="card-head">
+      <div>
+        <h2 style="font-size:14px">1. 选择文件（支持跨交付版本与多 View 混选）</h2>
+        <p class="text-xs muted">当前库：<strong class="mono">{{ vendor }} / {{ library }}</strong></p>
+      </div>
+      <div class="toolbar-group">
+        <button type="button" class="secondary btn-xs" onclick="drpQuickPick(['LEF','LIBERTY'])">快捷选本页 LEF+LIB</button>
+        <button type="button" class="secondary btn-xs" onclick="drpSelectAllVisible()">全选本页入目标</button>
+        <button type="button" class="ghost btn-xs" onclick="drpClearAll()">全部清空</button>
+      </div>
+    </div>
+    <div style="padding:8px 12px;border-bottom:1px solid #e2e8f0;background:#f8fafc;display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+      <select id="drp-ver-filter" class="ctrl-sm" onchange="drpLoadFiles(1)"><option value="">全部交付版本</option></select>
+      <select id="drp-view-filter" class="ctrl-sm" onchange="drpLoadFiles(1)"><option value="">全部 View</option></select>
+      <input type="search" id="drp-search" class="ctrl-sm" placeholder="筛选文件名 / 路径…" style="flex:1;min-width:150px" oninput="drpDebounceLoad()">
+    </div>
+    <div id="drp-files-wrap" class="table-wrap qor-resizable-box" style="height:400px;min-height:200px;max-height:75vh;overflow:auto;border:none;border-radius:0">
+      <div class="muted text-xs" style="padding:14px">正在加载本库可选文件清单…</div>
+    </div>
+    <div id="drp-pager" style="display:none;padding:8px 12px;border-top:1px solid #e2e8f0;background:#f8fafc;justify-content:space-between;align-items:center">
+      <span id="drp-page-info" class="text-xs muted num"></span>
+      <div class="toolbar-group">
+        <button type="button" id="drp-prev" class="secondary btn-xs" onclick="drpStepPage(-1)">上一页</button>
+        <button type="button" id="drp-next" class="secondary btn-xs" onclick="drpStepPage(1)">下一页</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 右栏：对比队列与执行控制 -->
+  <section class="card" aria-label="试检与对比队列">
+    <div class="card-head">
+      <div>
+        <h2 style="font-size:14px">2. 对比队列与执行控制台</h2>
+      </div>
+      <span class="chip mono" id="drp-total-badge">目标 0 · 基线 0</span>
+    </div>
+    <div style="padding:12px 14px;display:flex;flex-direction:column;gap:10px">
+      <div id="drp-rev-box" style="display:none">
+        <label class="text-xs muted" for="drp-baseline-rev" style="display:block;margin-bottom:4px;font-weight:700">选择对比历史有效版（Baseline）</label>
+        <select id="drp-baseline-rev" class="ctrl-sm" style="width:100%" onchange="drpRefreshInfer()">
+          <option value="">请选择历史有效版…</option>
+          {% for r in (dry_run_revisions or []) %}
+          <option value="{{ r.revision }}">{{ (r.source_version ~ ' (' ~ r.revision ~ ')') if r.source_version else r.revision }}</option>
+          {% endfor %}
+        </select>
+      </div>
+
+      <div id="drp-base-group-box" style="display:none">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+          <strong class="text-xs" style="color:#0369a1">A 组 · 基准文件（Baseline）</strong>
+          <span class="text-xs mono muted" id="drp-base-cnt">0 份</span>
+        </div>
+        <div id="drp-base-list" class="qor-resizable-box" style="height:130px;min-height:80px;overflow:auto;border:1px solid #bae6fd;border-radius:8px;background:#f0f9ff;padding:6px">
+          <div class="muted text-xs" style="padding:8px;text-align:center">在左侧点击「+A 基准」添加 A 组文件</div>
+        </div>
+      </div>
+
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:4px">
+          <strong class="text-xs" style="color:#0f766e" id="drp-target-title">待检文件池（自动按 View 配对对比 / 交叉检查）</strong>
+          <span class="text-xs mono muted" id="drp-target-cnt">0 份</span>
+        </div>
+        <div id="drp-target-list" class="qor-resizable-box" style="height:210px;min-height:100px;overflow:auto;border:1px solid #cbd5e1;border-radius:8px;background:#f8fafc;padding:6px">
+          <div class="muted text-xs" style="padding:10px;text-align:center">尚未选择文件，请在左侧勾选待检文件</div>
+        </div>
+      </div>
+
+      <div id="drp-msg" class="text-xs" style="display:none;padding:7px 9px;border-radius:6px"></div>
+
+      <button type="button" class="btn-sm" id="drp-run-btn" onclick="drpRun()" style="width:100%;justify-content:center">
+        按自动识别规则执行 Dry-Run 对比试检（覆盖固定报告）
+      </button>
+    </div>
+  </section>
+</div>
+
+<script>
+(function initStandaloneDryRun() {
+  const V = {{ vendor|tojson }}, L = {{ library|tojson }}, IP = {{ business_ip|tojson }}, CSRF = {{ csrf|tojson }};
+  const BASE = `/api/v1/libraries/${encodeURIComponent(V)}/${encodeURIComponent(L)}/dry-run`;
+  let mode = 'auto'; // 'auto' | 'ab' | 'rev'
+  let pageFiles = [], curPage = 1, totalPages = 1, totalMatched = 0;
+  let filtersInit = false, debTimer = null;
+  const targetMap = new Map();
+  const baseMap = new Map();
+
+  function escH(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  window.drpSwitchLibrary = function(val) {
+    const [v, l] = (val || '').split('|');
+    if (v && l) location.assign(`/path/dry-run?vendor=${encodeURIComponent(v)}&library=${encodeURIComponent(l)}`);
+  };
+
+  function setMsg(text, kind) {
+    const el = document.getElementById('drp-msg');
+    if (!el) return;
+    if (!text) { el.style.display = 'none'; return; }
+    el.style.display = 'block';
+    el.textContent = text;
+    if (kind === 'err') { el.style.background = '#fef2f2'; el.style.color = '#b91c1c'; el.style.border = '1px solid #fecaca'; }
+    else if (kind === 'ok') { el.style.background = '#ecfdf5'; el.style.color = '#065f46'; el.style.border = '1px solid #a7f3d0'; }
+    else { el.style.background = '#eff6ff'; el.style.color = '#1d4ed8'; el.style.border = '1px solid #bfdbfe'; }
+  }
+
+  window.drpSetMode = function(nextMode, btn) {
+    mode = nextMode;
+    document.querySelectorAll('#drp-rules-card .seg button').forEach(b => b.classList.remove('active'));
+    if (btn) btn.classList.add('active');
+    document.getElementById('drp-base-group-box').style.display = mode === 'ab' ? 'block' : 'none';
+    document.getElementById('drp-rev-box').style.display = mode === 'rev' ? 'block' : 'none';
+    document.getElementById('drp-target-title').textContent =
+      mode === 'ab' ? 'B 组 · 目标文件（Target）'
+      : (mode === 'rev' ? '待检目标文件（与所选历史有效版对比）' : '待检文件池（自动按 View 配对对比 / 交叉检查）');
+    drpRenderTable();
+    drpRefreshInfer();
+  };
+
+  function showReportBar(meta) {
+    const bar = document.getElementById('drp-report-bar');
+    if (!bar || !meta) return;
+    bar.style.display = 'flex';
+    const s = meta.summary || {};
+    const verdict = s.verdict || (s.failed_checks > 0 ? 'FAIL' : 'DONE');
+    document.getElementById('drp-report-meta').innerHTML =
+      `<strong>最新固定 Dry-Run 报告（默认覆盖，非正式 CheckResult）</strong> · 结论 <span class="mono">${escH(verdict)}</span> · 文件 ${meta.selected_count || 0} 份 · 失败 ${s.failed_checks ?? 0} / 无法判定 ${s.inconclusive_checks ?? 0} / 通过 ${s.pass_checks ?? 0}`;
+    document.getElementById('drp-view-link').href = meta.view_url || meta.report_url || `/path/check/view?vendor=${encodeURIComponent(V)}&library=${encodeURIComponent(L)}&name=dry_run_check.json`;
+    document.getElementById('drp-dl-html').href = meta.download_html_url || `${BASE}/report.html?download=1`;
+    document.getElementById('drp-dl-json').href = meta.download_json_url || `${BASE}/report?download=1`;
+  }
+
+  function renderQueue(map, boxId, role) {
+    const box = document.getElementById(boxId);
+    if (!box) return;
+    if (!map.size) {
+      box.innerHTML = `<div class="muted text-xs" style="padding:10px;text-align:center">${role === 'base' ? '在左侧点击「+A 基准」添加 A 组文件' : '尚未选择文件，请在左侧勾选待检文件'}</div>`;
+      return;
+    }
+    const html = [];
+    for (const [k, item] of map.entries()) {
+      html.push(
+        `<div style="display:flex;align-items:center;justify-content:space-between;gap:6px;padding:4px 6px;margin-bottom:4px;background:#fff;border:1px solid #cbd5e1;border-radius:6px;font-size:11.5px">` +
+        `<div style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${escH(item.version + '/' + item.path)}">` +
+        `<span class="chip" style="font-size:10px;padding:0 5px;margin-right:4px">${escH(item.view)}</span>` +
+        `<span class="mono muted" style="font-size:10.5px;margin-right:4px">${escH(item.version)}</span>` +
+        `<span class="mono">${escH(item.path)}</span></div>` +
+        `<button type="button" class="ghost btn-xs drp-rm" data-role="${role}" data-key="${escH(k)}" style="padding:1px 6px">×</button></div>`
+      );
+    }
+    box.innerHTML = html.join('');
+  }
+
+  function syncQueues() {
+    document.getElementById('drp-target-cnt').textContent = `${targetMap.size} 份`;
+    document.getElementById('drp-base-cnt').textContent = `${baseMap.size} 份`;
+    document.getElementById('drp-total-badge').textContent = `目标 ${targetMap.size} · 基线 ${baseMap.size}`;
+    renderQueue(targetMap, 'drp-target-list', 'target');
+    renderQueue(baseMap, 'drp-base-list', 'base');
+    drpRefreshInfer();
+  }
+
+  window.drpRefreshInfer = async function() {
+    const box = document.getElementById('drp-inferred-chips');
+    const sum = document.getElementById('drp-mode-summary');
+    if (!targetMap.size && !baseMap.size) {
+      box.innerHTML = '<span class="muted text-xs">尚未勾选文件，等待自动推导适用规则（如选 2 份 LEF 自动推导 LEF↔LEF，选 LEF+LIB 自动推导引脚一致性）…</span>';
+      return;
+    }
+    try {
+      const payload = {
+        files: Array.from(targetMap.values()),
+        baseline_files: mode === 'ab' ? Array.from(baseMap.values()) : [],
+        baseline: mode === 'rev' ? (document.getElementById('drp-baseline-rev')?.value || null) : null
+      };
+      const r = await fetch(`${BASE}/infer`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF },
+        credentials: 'same-origin',
+        body: JSON.stringify(payload)
+      });
+      const d = await r.json();
+      const activeCnt = (d.active_plugins || []).length;
+      const modeZh = {
+        explicit_ab_compare: '显式 A vs B 精准对照',
+        revision_baseline_compare: '对比历史有效版基线',
+        auto_pairwise_compare: '智能同 View 自动配对对比',
+        single_group_consistency: '单组跨视图一致性自检'
+      }[d.mode] || d.mode;
+      if (sum) sum.innerHTML = `识别模式：<strong>${escH(modeZh)}</strong> · 已自动激活 <strong class="num">${activeCnt}</strong> 项适用规则（点击下方按钮直接执行）`;
+      box.innerHTML = (d.rules || []).map(rule => {
+        if (rule.active) {
+          return `<span class="tag tag-new tag-sm" title="${escH(rule.reason)}" style="padding:3px 9px">✓ ${escH(rule.title)} <code class="mono" style="opacity:.85;margin-left:3px">${escH(rule.check_id)}</code></span>`;
+        }
+        return `<span class="chip" style="opacity:.52;font-size:11px" title="${escH(rule.reason)}">○ ${escH(rule.title)}</span>`;
+      }).join('');
+    } catch {}
+  };
+
+  window.drpDebounceLoad = function() {
+    clearTimeout(debTimer);
+    debTimer = setTimeout(() => drpLoadFiles(1), 220);
+  };
+  window.drpStepPage = function(delta) {
+    const p = Math.max(1, Math.min(totalPages, curPage + delta));
+    if (p !== curPage) drpLoadFiles(p);
+  };
+
+  window.drpLoadFiles = async function(page) {
+    if (!V || !L) return;
+    curPage = page || 1;
+    const wrap = document.getElementById('drp-files-wrap');
+    wrap.innerHTML = '<div class="muted text-xs" style="padding:14px">正在加载文件…</div>';
+    try {
+      const qs = new URLSearchParams({
+        page: String(curPage), page_size: '100',
+        version: document.getElementById('drp-ver-filter')?.value || '',
+        view: document.getElementById('drp-view-filter')?.value || '',
+        q: (document.getElementById('drp-search')?.value || '').trim()
+      });
+      const r = await fetch(`${BASE}/files?${qs.toString()}`, { credentials: 'same-origin' });
+      const d = await r.json();
+      pageFiles = d.files || [];
+      curPage = d.page || 1; totalPages = d.total_pages || 1; totalMatched = d.total || 0;
+      if (!filtersInit) {
+        filtersInit = true;
+        document.getElementById('drp-ver-filter').innerHTML = '<option value="">全部交付版本</option>' + (d.versions || []).map(v => `<option value="${escH(v)}">${escH(v)}</option>`).join('');
+        document.getElementById('drp-view-filter').innerHTML = '<option value="">全部 View</option>' + (d.views || []).map(v => `<option value="${escH(v)}">${escH(v)}</option>`).join('');
+      }
+      if (d.existing_report && d.existing_report.exists) showReportBar(d.existing_report);
+      drpRenderTable();
+    } catch (e) {
+      wrap.innerHTML = `<div class="notice bad text-xs">加载失败：${escH(e.message)}</div>`;
+    }
+  };
+
+  window.drpRenderTable = function() {
+    const wrap = document.getElementById('drp-files-wrap');
+    const pager = document.getElementById('drp-pager');
+    if (!pageFiles.length) {
+      wrap.innerHTML = '<div class="muted text-xs" style="padding:14px">当前筛选条件下无可选文件。</div>';
+      pager.style.display = 'none';
+      return;
+    }
+    const rows = pageFiles.map(f => {
+      const inT = targetMap.has(f.key);
+      const inB = baseMap.has(f.key);
+      const abBtns = mode === 'ab'
+        ? `<button type="button" class="${inB ? 'btn-xs' : 'secondary btn-xs'} drp-add-b" data-key="${escH(f.key)}">${inB ? '✓ A 基准' : '+A 基准'}</button> ` +
+          `<button type="button" class="${inT ? 'btn-xs' : 'secondary btn-xs'} drp-add-t" data-key="${escH(f.key)}">${inT ? '✓ B 目标' : '+B 目标'}</button>`
+        : `<input type="checkbox" class="drp-cb" data-key="${escH(f.key)}" ${inT ? 'checked' : ''}>`;
+      return `<tr style="${inT ? 'background:#ecfdf5' : (inB ? 'background:#f0f9ff' : '')}">
+        <td class="nowrap">${abBtns}</td>
+        <td class="mono"><span class="chip">${escH(f.view)}</span></td>
+        <td class="mono text-xs">${escH(f.version)}</td>
+        <td class="mono text-xs">${escH(f.path)}</td>
+      </tr>`;
+    }).join('');
+    wrap.innerHTML = `<table class="table-dense"><thead><tr><th>${mode === 'ab' ? '分配组' : '选'}</th><th>View</th><th>来源交付</th><th>相对路径（匹配 ${totalMatched} 份 · 第 ${curPage}/${totalPages} 页）</th></tr></thead><tbody>${rows}</tbody></table>`;
+    pager.style.display = totalPages > 1 ? 'flex' : 'none';
+    document.getElementById('drp-page-info').textContent = `共 ${totalMatched} 份 · 第 ${curPage} / ${totalPages} 页`;
+    document.getElementById('drp-prev').disabled = curPage <= 1;
+    document.getElementById('drp-next').disabled = curPage >= totalPages;
+  };
+
+  document.addEventListener('change', (ev) => {
+    const cb = ev.target && ev.target.closest && ev.target.closest('input.drp-cb');
+    if (!cb) return;
+    const key = cb.getAttribute('data-key') || '';
+    const item = pageFiles.find(f => f.key === key);
+    if (cb.checked && item) targetMap.set(key, { view: item.view, version: item.version, path: item.path });
+    else targetMap.delete(key);
+    syncQueues(); drpRenderTable();
+  });
+
+  document.addEventListener('click', (ev) => {
+    const rm = ev.target && ev.target.closest && ev.target.closest('button.drp-rm');
+    if (rm) {
+      const k = rm.getAttribute('data-key') || '';
+      if (rm.getAttribute('data-role') === 'base') baseMap.delete(k); else targetMap.delete(k);
+      syncQueues(); drpRenderTable(); return;
+    }
+    const ab = ev.target && ev.target.closest && ev.target.closest('button.drp-add-b');
+    if (ab) {
+      const k = ab.getAttribute('data-key') || '';
+      const item = pageFiles.find(f => f.key === k);
+      if (baseMap.has(k)) baseMap.delete(k); else if (item) baseMap.set(k, { view: item.view, version: item.version, path: item.path });
+      syncQueues(); drpRenderTable(); return;
+    }
+    const at = ev.target && ev.target.closest && ev.target.closest('button.drp-add-t');
+    if (at) {
+      const k = at.getAttribute('data-key') || '';
+      const item = pageFiles.find(f => f.key === k);
+      if (targetMap.has(k)) targetMap.delete(k); else if (item) targetMap.set(k, { view: item.view, version: item.version, path: item.path });
+      syncQueues(); drpRenderTable();
+    }
+  });
+
+  window.drpSelectAllVisible = function() {
+    pageFiles.forEach(f => targetMap.set(f.key, { view: f.view, version: f.version, path: f.path }));
+    syncQueues(); drpRenderTable();
+  };
+  window.drpQuickPick = function(views) {
+    const vs = new Set(views);
+    pageFiles.forEach(f => { if (vs.has(f.view)) targetMap.set(f.key, { view: f.view, version: f.version, path: f.path }); });
+    syncQueues(); drpRenderTable();
+  };
+  window.drpClearAll = function() {
+    targetMap.clear(); baseMap.clear();
+    syncQueues(); drpRenderTable();
+  };
+
+  window.drpRun = async function() {
+    if (!targetMap.size) { setMsg('请先在左侧选择至少 1 份待检目标文件。', 'err'); return; }
+    const btn = document.getElementById('drp-run-btn');
+    btn.disabled = true; btn.textContent = '自动规则对比执行中…';
+    setMsg('正在提交 Dry-Run 对比任务并执行自动识别的检查规则…', 'info');
+    try {
+      const payload = {
+        files: Array.from(targetMap.values()),
+        baseline_files: mode === 'ab' ? Array.from(baseMap.values()) : [],
+        baseline: mode === 'rev' ? (document.getElementById('drp-baseline-rev')?.value || '__none__') : '__none__',
+        business_ip: IP || null
+      };
+      const r = await fetch(`${BASE}/check`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': CSRF },
+        credentials: 'same-origin',
+        body: JSON.stringify(payload)
+      });
+      const job = await r.json();
+      if (!r.ok || !job.job_id) throw new Error(job.error || ('HTTP ' + r.status));
+      if (typeof showJobPanel === 'function') { window.activeJobId = job.job_id; showJobPanel(job); }
+      for (let i = 0; i < 300; i++) {
+        await new Promise(res => setTimeout(res, 250));
+        const sr = await fetch(`/api/v1/jobs/${encodeURIComponent(job.job_id)}`, { credentials: 'same-origin' });
+        const st = await sr.json();
+        if (typeof renderJobState === 'function') renderJobState(st);
+        if (st.status === 'SUCCEEDED') {
+          showReportBar({
+            selected_count: st.result?.selected_count || targetMap.size,
+            summary: st.result?.summary || {},
+            view_url: st.result?.report_url,
+            download_html_url: st.result?.download_html_url,
+            download_json_url: st.result?.download_json_url
+          });
+          setMsg('Dry-Run 对比试检已完成，结果已覆盖写入固定报告！可点击上方按钮在线查看或下载离线 HTML / JSON。', 'ok');
+          break;
+        }
+        if (st.status === 'FAILED' || st.status === 'CANCELLED') throw new Error(st.error || 'Dry-Run 执行失败');
+      }
+    } catch (e) {
+      setMsg('执行失败：' + e.message, 'err');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '按自动识别规则执行 Dry-Run 对比试检（覆盖固定报告）';
+    }
+  };
+
+  drpLoadFiles(1);
+})();
+</script>
+{% endblock %}

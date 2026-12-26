@@ -371,6 +371,8 @@ fn fn_url_for(endpoint: String, kwargs: Kwargs) -> std::result::Result<String, M
         "library_page" => "/path/library".to_string(),
         "index_page" => "/path/index".to_string(),
         "help_page" => "/path/help".to_string(),
+        "dry_run_workbench_page" => "/path/dry-run".to_string(),
+        "knowledge_base_page" => "/path/knowledge".to_string(),
         "agent_page" => "/agent".to_string(),
         "system_ops_page" => "/system".to_string(),
         "formal_portal_page" => "/path/formal".to_string(),
