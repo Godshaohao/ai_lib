@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use once_cell::sync::Lazy;
 use regex::Regex;
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::path_context::{context_match_score, extract_dir_context_key, matches_any_pattern};
 use crate::types::{CheckContext, FileKey, LoadedFact, PluginOutput};
@@ -95,94 +96,274 @@ pub fn extract_lef_signal_pins(lef_fact: &Value) -> Option<BTreeMap<String, BTre
     Some(out)
 }
 
-fn extract_macro_names(fact: &Value) -> HashSet<String> {
-    fact.get("objects")
-        .and_then(|o| o.get("macros"))
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|m| m.get("name").and_then(Value::as_str).map(ToString::to_string))
-                .collect()
-        })
-        .unwrap_or_default()
+#[derive(Clone, Debug)]
+struct TypedLefMacro {
+    signal_pins: BTreeMap<String, String>,
+    bus_normed: bool,
+    pg_pins: BTreeSet<String>,
 }
 
-fn extract_cell_names(fact: &Value) -> HashSet<String> {
-    fact.get("objects")
-        .and_then(|o| o.get("cells"))
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|c| c.get("name").and_then(Value::as_str).map(ToString::to_string))
-                .collect()
-        })
-        .unwrap_or_default()
+#[derive(Clone, Debug)]
+struct TypedLefIndex {
+    ok: bool,
+    macros: BTreeMap<String, TypedLefMacro>,
+    macro_names: HashSet<String>,
 }
 
-/// Compare one LEF fact against one Liberty fact (exact parity with `lef_liberty_pin_match.py:compare`).
-pub fn compare_lef_liberty_pair(
-    lef: &LoadedFact,
-    liberty: &LoadedFact,
-    lef_key: &str,
-    liberty_key: &str,
+impl TypedLefIndex {
+    fn from_fact(fact: &Value) -> Self {
+        let ok = fact.get("parse_status").and_then(Value::as_str) == Some("COMPLETE")
+            && has_sections(fact, &["MACRO_NAME", "PIN_NAME", "PIN_DIRECTION"]);
+        let mut macros = BTreeMap::new();
+        let mut macro_names = HashSet::new();
+        if let Some(arr) = fact
+            .get("objects")
+            .and_then(|o| o.get("macros"))
+            .and_then(Value::as_array)
+        {
+            for m in arr {
+                let Some(name) = m.get("name").and_then(Value::as_str) else {
+                    continue;
+                };
+                macro_names.insert(name.to_string());
+                let mut raw_lp: BTreeMap<String, String> = BTreeMap::new();
+                let mut pg_pins: BTreeSet<String> = BTreeSet::new();
+                if let Some(pins) = m.get("pins").and_then(Value::as_array) {
+                    for p in pins {
+                        let Some(pn) = p.get("name").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        let use_str = p
+                            .get("use")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_uppercase();
+                        if use_str == "POWER" || use_str == "GROUND" {
+                            pg_pins.insert(pn.to_string());
+                        } else {
+                            raw_lp.insert(
+                                pn.to_string(),
+                                norm_pin_direction(p.get("direction").and_then(Value::as_str)),
+                            );
+                        }
+                    }
+                }
+                let (signal_pins, bus_normed) = normalize_pin_map(&raw_lp);
+                macros.insert(
+                    name.to_string(),
+                    TypedLefMacro {
+                        signal_pins,
+                        bus_normed,
+                        pg_pins,
+                    },
+                );
+            }
+        }
+        Self {
+            ok,
+            macros,
+            macro_names,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct TypedLibCell {
+    signal_pins: BTreeMap<String, String>,
+    bus_normed: bool,
+    skipped_internal_pins: usize,
+    pg_pins: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug)]
+struct TypedLibIndex {
+    ok: bool,
+    cells: BTreeMap<String, TypedLibCell>,
+    cell_names: HashSet<String>,
+}
+
+impl TypedLibIndex {
+    fn from_fact(fact: &Value) -> Self {
+        let ok = fact.get("parse_status").and_then(Value::as_str) == Some("COMPLETE")
+            && has_sections(fact, &["CELL_NAME", "PIN_NAME", "PIN_DIRECTION"]);
+        let mut cells = BTreeMap::new();
+        let mut cell_names = HashSet::new();
+        if let Some(arr) = fact
+            .get("objects")
+            .and_then(|o| o.get("cells"))
+            .and_then(Value::as_array)
+        {
+            for c in arr {
+                let Some(name) = c.get("name").and_then(Value::as_str) else {
+                    continue;
+                };
+                cell_names.insert(name.to_string());
+                let mut raw_bp: BTreeMap<String, String> = BTreeMap::new();
+                let mut skipped_internal_pins = 0usize;
+                if let Some(pins) = c.get("pins").and_then(Value::as_array) {
+                    for p in pins {
+                        let Some(pn) = p.get("name").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        let pdir = norm_pin_direction(p.get("direction").and_then(Value::as_str));
+                        if pdir == "INTERNAL" {
+                            skipped_internal_pins += 1;
+                            continue;
+                        }
+                        raw_bp.insert(pn.to_string(), pdir);
+                    }
+                }
+                let mut pg_pins: BTreeSet<String> = BTreeSet::new();
+                if let Some(pgs) = c.get("pg_pins").and_then(Value::as_array) {
+                    for pg in pgs {
+                        if let Some(n) = pg.get("name").and_then(Value::as_str)
+                            && !n.trim().is_empty()
+                        {
+                            pg_pins.insert(n.trim().to_string());
+                        }
+                    }
+                }
+                let (signal_pins, bus_normed) = normalize_pin_map(&raw_bp);
+                cells.insert(
+                    name.to_string(),
+                    TypedLibCell {
+                        signal_pins,
+                        bus_normed,
+                        skipped_internal_pins,
+                        pg_pins,
+                    },
+                );
+            }
+        }
+        Self {
+            ok,
+            cells,
+            cell_names,
+        }
+    }
+
+    /// Deterministic canonical SHA-256 digest of a Liberty file's normalized interface.
+    /// Two Corners with the exact same digest are mathematically guaranteed to produce
+    /// identical comparison outcomes against any given LEF (modulo per-file `scope_file_keys`,
+    /// `facts_refs`, and `findings[].path`).
+    fn canonical_interface_digest(&self, check_pg_pins: bool) -> [u8; 32] {
+        let mut h = Sha256::new();
+        h.update([u8::from(self.ok), u8::from(check_pg_pins)]);
+        h.update((self.cells.len() as u64).to_le_bytes());
+        for (cname, cell) in &self.cells {
+            h.update((cname.len() as u64).to_le_bytes());
+            h.update(cname.as_bytes());
+            h.update([u8::from(cell.bus_normed)]);
+            h.update((cell.skipped_internal_pins as u64).to_le_bytes());
+            h.update((cell.signal_pins.len() as u64).to_le_bytes());
+            for (pname, pdir) in &cell.signal_pins {
+                h.update((pname.len() as u64).to_le_bytes());
+                h.update(pname.as_bytes());
+                h.update((pdir.len() as u64).to_le_bytes());
+                h.update(pdir.as_bytes());
+            }
+            if check_pg_pins {
+                h.update((cell.pg_pins.len() as u64).to_le_bytes());
+                for pg in &cell.pg_pins {
+                    h.update((pg.len() as u64).to_le_bytes());
+                    h.update(pg.as_bytes());
+                }
+            }
+        }
+        let digest = h.finalize();
+        let mut out = [0u8; 32];
+        out.copy_from_slice(&digest);
+        out
+    }
+}
+
+#[derive(Clone, Debug)]
+struct CompareOutcomeTemplate {
+    result: String,
+    severity: Option<String>,
+    coverage: String,
+    detail: String,
+    findings: Vec<Value>,
+}
+
+impl CompareOutcomeTemplate {
+    fn materialize(
+        &self,
+        lef_key: &str,
+        liberty_key: &str,
+        lef_facts_id: &str,
+        lib_facts_id: &str,
+    ) -> Value {
+        let mut obj = Map::new();
+        obj.insert("check_id".into(), json!("LEF_LIBERTY_PIN_MATCH"));
+        obj.insert("scope_file_keys".into(), json!([lef_key, liberty_key]));
+        obj.insert("result".into(), json!(self.result));
+        if let Some(sev) = &self.severity {
+            obj.insert("severity".into(), json!(sev));
+        }
+        obj.insert("coverage".into(), json!(self.coverage));
+        obj.insert("facts_refs".into(), json!([lef_facts_id, lib_facts_id]));
+        obj.insert("detail".into(), json!(self.detail));
+        if !self.findings.is_empty() {
+            let bound_findings: Vec<Value> = self
+                .findings
+                .iter()
+                .map(|f| {
+                    let mut cloned = f.clone();
+                    if let Some(m) = cloned.as_object_mut() {
+                        m.insert("path".into(), json!(liberty_key));
+                    }
+                    cloned
+                })
+                .collect();
+            obj.insert("findings".into(), Value::Array(bound_findings));
+        }
+        Value::Object(obj)
+    }
+}
+
+fn compare_typed_kernel(
+    lef: &TypedLefIndex,
+    liberty: &TypedLibIndex,
     check_pg_pins: bool,
     sampled_out_libs: usize,
-) -> Value {
-    let mut check = json!({
-        "check_id": "LEF_LIBERTY_PIN_MATCH",
-        "scope_file_keys": [lef_key, liberty_key],
-        "result": "INCONCLUSIVE",
-        "coverage": "UNKNOWN",
-        "facts_refs": [lef.facts_id, liberty.facts_id],
-        "detail": "无法确认完整的引脚覆盖",
-    });
-
-    let lef_ok = lef.fact.get("parse_status").and_then(Value::as_str) == Some("COMPLETE")
-        && has_sections(&lef.fact, &["MACRO_NAME", "PIN_NAME", "PIN_DIRECTION"]);
-    let lib_ok = liberty.fact.get("parse_status").and_then(Value::as_str) == Some("COMPLETE")
-        && has_sections(&liberty.fact, &["CELL_NAME", "PIN_NAME", "PIN_DIRECTION"]);
-    if !lef_ok || !lib_ok {
-        check["coverage"] = json!("PARTIAL");
-        return check;
+) -> CompareOutcomeTemplate {
+    if !lef.ok || !liberty.ok {
+        return CompareOutcomeTemplate {
+            result: "INCONCLUSIVE".into(),
+            severity: None,
+            coverage: "PARTIAL".into(),
+            detail: "无法确认完整的引脚覆盖".into(),
+            findings: Vec::new(),
+        };
     }
 
-    let mut macros_map: BTreeMap<String, &Value> = BTreeMap::new();
-    if let Some(arr) = lef.fact.get("objects").and_then(|o| o.get("macros")).and_then(Value::as_array) {
-        for m in arr {
-            if let Some(n) = m.get("name").and_then(Value::as_str) {
-                macros_map.insert(n.to_string(), m);
-            }
-        }
-    }
-    let mut cells_map: BTreeMap<String, &Value> = BTreeMap::new();
-    if let Some(arr) = liberty.fact.get("objects").and_then(|o| o.get("cells")).and_then(Value::as_array) {
-        for c in arr {
-            if let Some(n) = c.get("name").and_then(Value::as_str) {
-                cells_map.insert(n.to_string(), c);
-            }
-        }
-    }
-
-    if macros_map.is_empty() {
-        check["detail"] = json!("LEF 没有可确认的 Macro");
-        return check;
+    if lef.macros.is_empty() {
+        return CompareOutcomeTemplate {
+            result: "INCONCLUSIVE".into(),
+            severity: None,
+            coverage: "UNKNOWN".into(),
+            detail: "LEF 没有可确认的 Macro".into(),
+            findings: Vec::new(),
+        };
     }
 
     let mut hard_problems: Vec<String> = Vec::new();
     let mut extra_problems: Vec<String> = Vec::new();
+    let mut unverifiable_macros: Vec<String> = Vec::new();
     let mut findings: Vec<Value> = Vec::new();
     let mut total_signal_pins = 0usize;
     let mut total_lef_pg_pins = 0usize;
     let mut skipped_internal_pins = 0usize;
     let mut bus_bracket_normalized = false;
-    let checked_count = macros_map.len();
+    let checked_count = lef.macros.len();
 
-    for (name, macro_val) in &macros_map {
-        let Some(cell_val) = cells_map.get(name) else {
+    for (name, lef_macro) in &lef.macros {
+        let Some(lib_cell) = liberty.cells.get(name) else {
             hard_problems.push(format!("{name}: Liberty 未找到 Cell"));
             findings.push(json!({
                 "view": "LIBERTY",
-                "path": liberty_key,
+                "path": "",
                 "object_type": "CELL",
                 "object_name": name,
                 "diff_type": "MISSING_CELL",
@@ -193,55 +374,20 @@ pub fn compare_lef_liberty_pair(
             continue;
         };
 
-        let mut raw_lp: BTreeMap<String, String> = BTreeMap::new();
-        let mut lef_pg_names: BTreeSet<String> = BTreeSet::new();
-        if let Some(pins) = macro_val.get("pins").and_then(Value::as_array) {
-            for p in pins {
-                let Some(pn) = p.get("name").and_then(Value::as_str) else {
-                    continue;
-                };
-                let use_str = p
-                    .get("use")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_uppercase();
-                if use_str == "POWER" || use_str == "GROUND" {
-                    lef_pg_names.insert(pn.to_string());
-                } else {
-                    raw_lp.insert(
-                        pn.to_string(),
-                        norm_pin_direction(p.get("direction").and_then(Value::as_str)),
-                    );
-                }
-            }
-        }
+        skipped_internal_pins += lib_cell.skipped_internal_pins;
+        let lef_pg_names = &lef_macro.pg_pins;
         let lef_pg_cnt = lef_pg_names.len();
+        let lp = &lef_macro.signal_pins;
+        let bp = &lib_cell.signal_pins;
 
-        let mut raw_bp: BTreeMap<String, String> = BTreeMap::new();
-        if let Some(pins) = cell_val.get("pins").and_then(Value::as_array) {
-            for p in pins {
-                let Some(pn) = p.get("name").and_then(Value::as_str) else {
-                    continue;
-                };
-                let pdir = norm_pin_direction(p.get("direction").and_then(Value::as_str));
-                if pdir == "INTERNAL" {
-                    skipped_internal_pins += 1;
-                    continue;
-                }
-                raw_bp.insert(pn.to_string(), pdir);
-            }
+        // Do NOT early-return here: record unverifiable macro and continue checking remaining macros
+        // so prior or subsequent FAIL findings are never silently dropped!
+        if lp.is_empty() || bp.is_empty() {
+            unverifiable_macros.push(name.clone());
+            continue;
         }
 
-        if raw_lp.is_empty() || raw_bp.is_empty() {
-            check["result"] = json!("INCONCLUSIVE");
-            check["coverage"] = json!("PARTIAL");
-            check["detail"] = json!(format!("{name}: 未发现可核实的信号 Pin；不能判断一致"));
-            return check;
-        }
-
-        let (lp, lp_normed) = normalize_pin_map(&raw_lp);
-        let (bp, bp_normed) = normalize_pin_map(&raw_bp);
-        if lp_normed || bp_normed {
+        if lef_macro.bus_normed || lib_cell.bus_normed {
             bus_bracket_normalized = true;
         }
         total_signal_pins += lp.len();
@@ -252,7 +398,7 @@ pub fn compare_lef_liberty_pair(
             let missing: Vec<&String> = lp.keys().filter(|k| !bp.contains_key(*k)).collect();
             let extra: Vec<&String> = bp.keys().filter(|k| !lp.contains_key(*k)).collect();
             let mut dir_mismatches = Vec::new();
-            for (pin, ldir) in &lp {
+            for (pin, ldir) in lp {
                 if let Some(bdir) = bp.get(pin)
                     && ldir != bdir
                 {
@@ -268,7 +414,7 @@ pub fn compare_lef_liberty_pair(
                 for pin in missing.iter().take(40) {
                     findings.push(json!({
                         "view": "LIBERTY",
-                        "path": liberty_key,
+                        "path": "",
                         "object_type": "PIN",
                         "object_name": format!("{name}.{pin}"),
                         "diff_type": "MISSING_PIN",
@@ -288,7 +434,7 @@ pub fn compare_lef_liberty_pair(
                 for (pin, ldir, bdir) in &dir_mismatches {
                     findings.push(json!({
                         "view": "LIBERTY",
-                        "path": liberty_key,
+                        "path": "",
                         "object_type": "PIN",
                         "object_name": format!("{name}.{pin}"),
                         "diff_type": "DIRECTION_MISMATCH",
@@ -306,7 +452,7 @@ pub fn compare_lef_liberty_pair(
                 for pin in extra.iter().take(40) {
                     findings.push(json!({
                         "view": "LIBERTY",
-                        "path": liberty_key,
+                        "path": "",
                         "object_type": "PIN",
                         "object_name": format!("{name}.{pin}"),
                         "diff_type": "EXTRA_PIN",
@@ -322,16 +468,7 @@ pub fn compare_lef_liberty_pair(
         }
 
         if check_pg_pins {
-            let mut lib_pg_names: BTreeSet<String> = BTreeSet::new();
-            if let Some(pgs) = cell_val.get("pg_pins").and_then(Value::as_array) {
-                for pg in pgs {
-                    if let Some(n) = pg.get("name").and_then(Value::as_str)
-                        && !n.trim().is_empty()
-                    {
-                        lib_pg_names.insert(n.trim().to_string());
-                    }
-                }
-            }
+            let lib_pg_names = &lib_cell.pg_pins;
             if lib_pg_names.is_empty() && !lef_pg_names.is_empty() {
                 let preview: Vec<&str> = lef_pg_names.iter().take(6).map(String::as_str).collect();
                 extra_problems.push(format!(
@@ -341,7 +478,7 @@ pub fn compare_lef_liberty_pair(
                 for pg in lef_pg_names.iter().take(20) {
                     findings.push(json!({
                         "view": "LIBERTY",
-                        "path": liberty_key,
+                        "path": "",
                         "object_type": "PG_PIN",
                         "object_name": format!("{name}.{pg}"),
                         "diff_type": "MISSING_PG_PIN",
@@ -351,8 +488,8 @@ pub fn compare_lef_liberty_pair(
                     }));
                 }
             } else if !lef_pg_names.is_empty() || !lib_pg_names.is_empty() {
-                let pg_miss: Vec<&String> = lef_pg_names.difference(&lib_pg_names).collect();
-                let pg_extra: Vec<&String> = lib_pg_names.difference(&lef_pg_names).collect();
+                let pg_miss: Vec<&String> = lef_pg_names.difference(lib_pg_names).collect();
+                let pg_extra: Vec<&String> = lib_pg_names.difference(lef_pg_names).collect();
                 if !pg_miss.is_empty() {
                     hard_problems.push(format!(
                         "{name}: Liberty 缺少 PG Pin {}",
@@ -361,7 +498,7 @@ pub fn compare_lef_liberty_pair(
                     for pg in pg_miss.iter().take(20) {
                         findings.push(json!({
                             "view": "LIBERTY",
-                            "path": liberty_key,
+                            "path": "",
                             "object_type": "PG_PIN",
                             "object_name": format!("{name}.{pg}"),
                             "diff_type": "MISSING_PG_PIN",
@@ -379,7 +516,7 @@ pub fn compare_lef_liberty_pair(
                     for pg in pg_extra.iter().take(20) {
                         findings.push(json!({
                             "view": "LIBERTY",
-                            "path": liberty_key,
+                            "path": "",
                             "object_type": "PG_PIN",
                             "object_name": format!("{name}.{pg}"),
                             "diff_type": "EXTRA_PG_PIN",
@@ -403,49 +540,93 @@ pub fn compare_lef_liberty_pair(
     if sampled_out_libs > 0 {
         notes.push(format!("另有 {sampled_out_libs} 份 Liberty 按过滤策略跳过未检"));
     }
+    if !unverifiable_macros.is_empty() && !hard_problems.is_empty() {
+        notes.push(format!(
+            "另有 {} 个 Macro 未发现可核实信号 Pin（{}）",
+            unverifiable_macros.len(),
+            unverifiable_macros.iter().take(5).cloned().collect::<Vec<_>>().join(", ")
+        ));
+    }
     let note_suffix = if notes.is_empty() {
         String::new()
     } else {
         format!("（{}）", notes.join("；"))
     };
 
-    let mut obj = Map::new();
-    obj.insert("check_id".into(), json!("LEF_LIBERTY_PIN_MATCH"));
-    obj.insert("scope_file_keys".into(), json!([lef_key, liberty_key]));
-    obj.insert("facts_refs".into(), json!([lef.facts_id, liberty.facts_id]));
-    obj.insert("coverage".into(), json!("COMPLETE"));
-    if !hard_problems.is_empty() {
-        obj.insert("result".into(), json!("FAIL"));
-        obj.insert("severity".into(), json!("ERROR"));
-        let all_probs: Vec<String> = hard_problems
-            .into_iter()
-            .chain(extra_problems)
-            .collect();
-        obj.insert(
-            "detail".into(),
-            json!(format!("{}{note_suffix}", all_probs.join("；"))),
-        );
-    } else if !extra_problems.is_empty() {
-        obj.insert("result".into(), json!("INCONCLUSIVE"));
-        obj.insert("severity".into(), json!("WARNING"));
-        obj.insert(
-            "detail".into(),
-            json!(format!("待人工复核（仅存在 Liberty 多出引脚）：{}{note_suffix}", extra_problems.join("；"))),
-        );
+    let coverage = if unverifiable_macros.is_empty() {
+        "COMPLETE".to_string()
     } else {
-        obj.insert("result".into(), json!("PASS"));
-        obj.insert("severity".into(), json!("INFO"));
-        obj.insert(
-            "detail".into(),
-            json!(format!(
+        "PARTIAL".to_string()
+    };
+
+    if !hard_problems.is_empty() {
+        let all_probs: Vec<String> = hard_problems.into_iter().chain(extra_problems).collect();
+        CompareOutcomeTemplate {
+            result: "FAIL".into(),
+            severity: Some("ERROR".into()),
+            coverage,
+            detail: format!("{}{note_suffix}", all_probs.join("；")),
+            findings,
+        }
+    } else if !unverifiable_macros.is_empty() {
+        let unv_detail = if unverifiable_macros.len() == 1 && extra_problems.is_empty() {
+            format!(
+                "{}: 未发现可核实的信号 Pin；不能判断一致",
+                unverifiable_macros[0]
+            )
+        } else {
+            let mut parts: Vec<String> = unverifiable_macros
+                .iter()
+                .take(10)
+                .map(|m| format!("{m}: 未发现可核实的信号 Pin；不能判断一致"))
+                .collect();
+            parts.extend(extra_problems);
+            format!("{}{note_suffix}", parts.join("；"))
+        };
+        CompareOutcomeTemplate {
+            result: "INCONCLUSIVE".into(),
+            severity: Some("WARNING".into()),
+            coverage: "PARTIAL".into(),
+            detail: unv_detail,
+            findings,
+        }
+    } else if !extra_problems.is_empty() {
+        CompareOutcomeTemplate {
+            result: "INCONCLUSIVE".into(),
+            severity: Some("WARNING".into()),
+            coverage,
+            detail: format!(
+                "待人工复核（仅存在 Liberty 多出引脚）：{}{note_suffix}",
+                extra_problems.join("；")
+            ),
+            findings,
+        }
+    } else {
+        CompareOutcomeTemplate {
+            result: "PASS".into(),
+            severity: Some("INFO".into()),
+            coverage,
+            detail: format!(
                 "已核对 {checked_count} 个 Macro，共 {total_signal_pins} 个信号 Pin（另含 {total_lef_pg_pins} 个 LEF PG Pin）全部一致{note_suffix}"
-            )),
-        );
+            ),
+            findings,
+        }
     }
-    if !findings.is_empty() {
-        obj.insert("findings".into(), Value::Array(findings));
-    }
-    Value::Object(obj)
+}
+
+/// Compare one LEF fact against one Liberty fact (exact parity with `lef_liberty_pin_match.py:compare`).
+pub fn compare_lef_liberty_pair(
+    lef: &LoadedFact,
+    liberty: &LoadedFact,
+    lef_key: &str,
+    liberty_key: &str,
+    check_pg_pins: bool,
+    sampled_out_libs: usize,
+) -> Value {
+    let typed_lef = TypedLefIndex::from_fact(&lef.fact);
+    let typed_lib = TypedLibIndex::from_fact(&liberty.fact);
+    let tpl = compare_typed_kernel(&typed_lef, &typed_lib, check_pg_pins, sampled_out_libs);
+    tpl.materialize(lef_key, liberty_key, &lef.facts_id, &liberty.facts_id)
 }
 
 fn target_context_paths(ctx: &CheckContext<'_>, key: &FileKey) -> Vec<String> {
@@ -643,19 +824,54 @@ pub fn run_lef_liberty_pin_match(ctx: &CheckContext<'_>) -> PluginOutput {
         return out;
     }
 
-    // Precompute macro sets once per LEF (O(sum |M_i|))
-    let lef_macro_sets: Vec<HashSet<String>> = lefs
+    // Precompute typed normalized LEF indexes + inverted Macro -> LEF candidate index ONCE.
+    let typed_lefs: Vec<TypedLefIndex> = lefs
         .iter()
-        .map(|(_, f)| extract_macro_names(&f.fact))
+        .map(|(_, f)| TypedLefIndex::from_fact(&f.fact))
         .collect();
+    let mut macro_to_lefs: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (idx, tlef) in typed_lefs.iter().enumerate() {
+        for mname in &tlef.macro_names {
+            macro_to_lefs.entry(mname.as_str()).or_default().push(idx);
+        }
+    }
     let lef_ctx_paths: Vec<Vec<String>> = lefs
         .iter()
         .map(|(k, _)| target_context_paths(ctx, k))
         .collect();
 
+    // Per-run Canonical Interface Equivalence cache:
+    // `(lef_idx, canonical_lib_interface_digest) -> CompareOutcomeTemplate`
+    // 66 identical-interface Corner Liberties evaluate the pin comparison kernel ONCE while
+    // emitting 66 distinct, independently auditable per-file CheckResult objects.
+    let mut equiv_kernel_cache: HashMap<(usize, [u8; 32]), CompareOutcomeTemplate> =
+        HashMap::new();
+
     for (lib_key, lib_fact) in libs {
-        let lib_cells = extract_cell_names(&lib_fact.fact);
+        let typed_lib = TypedLibIndex::from_fact(&lib_fact.fact);
+        let lib_digest = typed_lib.canonical_interface_digest(check_pg_pins);
+        let lib_cells = &typed_lib.cell_names;
         let lib_ctx = target_context_paths(ctx, lib_key);
+
+        let mut emit_pair = |lef_idx: usize, out_checks: &mut Vec<Value>| {
+            let (lk, lf) = lefs[lef_idx];
+            let tpl = equiv_kernel_cache
+                .entry((lef_idx, lib_digest))
+                .or_insert_with(|| {
+                    compare_typed_kernel(
+                        &typed_lefs[lef_idx],
+                        &typed_lib,
+                        check_pg_pins,
+                        ctx.sampled_out_libs,
+                    )
+                });
+            out_checks.push(tpl.materialize(
+                &lk.path,
+                &lib_key.path,
+                &lf.facts_id,
+                &lib_fact.facts_id,
+            ));
+        };
 
         // Layer 1: Explicit view_pairing rule matching
         let mut explicit_idxs = BTreeSet::new();
@@ -696,34 +912,30 @@ pub fn run_lef_liberty_pin_match(ctx: &CheckContext<'_>) -> PluginOutput {
         let cand_idxs: Vec<usize> = if matched_rules > 0 {
             explicit_idxs.into_iter().collect()
         } else {
-            let overlapping: Vec<usize> = (0..lefs.len())
-                .filter(|&i| lef_macro_sets[i].iter().any(|m| lib_cells.contains(m)))
-                .collect();
-            if overlapping.is_empty() {
+            // O(|cells_in_lib|) inverted-index lookup instead of scanning all LEF macro sets
+            let mut overlapping_set = BTreeSet::new();
+            for cname in lib_cells {
+                if let Some(hit_lefs) = macro_to_lefs.get(cname.as_str()) {
+                    overlapping_set.extend(hit_lefs.iter().copied());
+                }
+            }
+            if overlapping_set.is_empty() {
                 (0..lefs.len()).collect()
             } else {
-                overlapping
+                overlapping_set.into_iter().collect()
             }
         };
 
         // Partition candidates into connected components via Inverted-Index + Union-Find!
         let cand_macro_refs: Vec<&HashSet<String>> =
-            cand_idxs.iter().map(|&i| &lef_macro_sets[i]).collect();
-        let comp_local = group_indices_by_macro_overlap(&cand_macro_refs, &lib_cells);
+            cand_idxs.iter().map(|&i| &typed_lefs[i].macro_names).collect();
+        let comp_local = group_indices_by_macro_overlap(&cand_macro_refs, lib_cells);
 
         for local_group in comp_local {
             let group_idxs: Vec<usize> = local_group.into_iter().map(|li| cand_idxs[li]).collect();
             if group_idxs.len() == 1 || multi_policy == "check_all_variants" {
                 for idx in group_idxs {
-                    let (lk, lf) = lefs[idx];
-                    out.checks.push(compare_lef_liberty_pair(
-                        lf,
-                        lib_fact,
-                        &lk.path,
-                        &lib_key.path,
-                        check_pg_pins,
-                        ctx.sampled_out_libs,
-                    ));
+                    emit_pair(idx, &mut out.checks);
                 }
                 continue;
             }
@@ -749,30 +961,14 @@ pub fn run_lef_liberty_pin_match(ctx: &CheckContext<'_>) -> PluginOutput {
             };
 
             if top_idxs.len() == 1 {
-                let (lk, lf) = lefs[top_idxs[0]];
-                out.checks.push(compare_lef_liberty_pair(
-                    lf,
-                    lib_fact,
-                    &lk.path,
-                    &lib_key.path,
-                    check_pg_pins,
-                    ctx.sampled_out_libs,
-                ));
+                emit_pair(top_idxs[0], &mut out.checks);
                 continue;
             }
 
             // Layer 3: Cross-LEF signal consistency (if all competing LEFs have identical signal pins)
             let top_cands: Vec<(&FileKey, &LoadedFact)> = top_idxs.iter().map(|&i| lefs[i]).collect();
-            if check_cross_lef_signal_consistency(&top_cands, &lib_cells) == Some(true) {
-                let (lk, lf) = lefs[top_idxs[0]];
-                out.checks.push(compare_lef_liberty_pair(
-                    lf,
-                    lib_fact,
-                    &lk.path,
-                    &lib_key.path,
-                    check_pg_pins,
-                    ctx.sampled_out_libs,
-                ));
+            if check_cross_lef_signal_consistency(&top_cands, lib_cells) == Some(true) {
+                emit_pair(top_idxs[0], &mut out.checks);
                 continue;
             }
 
@@ -831,5 +1027,154 @@ mod pairing_contract_tests {
         assert_eq!(output.checks.len(), 1);
         assert_eq!(output.checks[0]["result"], "INCONCLUSIVE");
         assert!(output.checks[0]["detail"].as_str().unwrap().contains("不回退自动配对"));
+    }
+
+    #[test]
+    fn empty_pin_macro_does_not_drop_prior_macro_failure() {
+        let lef = LoadedFact {
+            facts_id: "lef-1".into(),
+            fact: Arc::new(json!({
+                "view": "LEF",
+                "parse_status": "COMPLETE",
+                "covered_sections": ["MACRO_NAME", "PIN_NAME", "PIN_DIRECTION"],
+                "objects": {
+                    "macros": [
+                        {"name": "A_BAD", "pins": [{"name": "IN", "direction": "INPUT"}, {"name": "OUT", "direction": "OUTPUT"}]},
+                        {"name": "B_EMPTY", "pins": [{"name": "VDD", "direction": "INOUT", "use": "POWER"}]}
+                    ]
+                }
+            })),
+        };
+        let lib = LoadedFact {
+            facts_id: "lib-1".into(),
+            fact: Arc::new(json!({
+                "view": "LIBERTY",
+                "parse_status": "COMPLETE",
+                "covered_sections": ["CELL_NAME", "PIN_NAME", "PIN_DIRECTION"],
+                "objects": {
+                    "cells": [
+                        {"name": "A_BAD", "pins": [{"name": "IN", "direction": "INPUT"}]},
+                        {"name": "B_EMPTY", "pins": []}
+                    ]
+                }
+            })),
+        };
+        let res = compare_lef_liberty_pair(&lef, &lib, "a.lef", "a.lib", false, 0);
+        // Must preserve A_BAD FAIL instead of returning early INCONCLUSIVE on B_EMPTY!
+        assert_eq!(res["result"], "FAIL");
+        assert_eq!(res["coverage"], "PARTIAL");
+        assert!(res["findings"].as_array().unwrap().iter().any(|f| f["object_name"] == "A_BAD.OUT"));
+    }
+
+    #[test]
+    fn equivalence_kernel_matches_ungrouped_oracle_on_66_corners_and_catches_66th_defect() {
+        let lef_key = FileKey::new("LEF", "top.lef");
+        let lef_fact = LoadedFact {
+            facts_id: "fact_ca_LEF_001".into(),
+            fact: Arc::new(json!({
+                "view": "LEF",
+                "parse_status": "COMPLETE",
+                "covered_sections": ["MACRO_NAME", "PIN_NAME", "PIN_DIRECTION", "PIN_USE"],
+                "objects": {
+                    "macros": [
+                        {
+                            "name": "INV_X1",
+                            "pins": [
+                                {"name": "A", "direction": "INPUT"},
+                                {"name": "Z", "direction": "OUTPUT"},
+                                {"name": "VDD", "direction": "INOUT", "use": "POWER"}
+                            ]
+                        }
+                    ]
+                }
+            })),
+        };
+        let mut members = BTreeMap::new();
+        let mut facts = BTreeMap::new();
+        members.insert(
+            lef_key.clone(),
+            TargetMember {
+                version: "D1".into(),
+                path: PathBuf::from("/synthetic/top.lef"),
+                rel_path: Some("top.lef".into()),
+                link_path: None,
+            },
+        );
+        facts.insert(lef_key.clone(), lef_fact.clone());
+
+        let mut lib_list = Vec::new();
+        for i in 1..=66 {
+            let path = format!("corner_{i:02}.lib");
+            let key = FileKey::new("LIBERTY", path.clone());
+            let pins = if i == 66 {
+                // 66th Corner has a missing output pin Z!
+                json!([{"name": "A", "direction": "INPUT"}])
+            } else {
+                json!([{"name": "A", "direction": "INPUT"}, {"name": "Z", "direction": "OUTPUT"}])
+            };
+            let lf = LoadedFact {
+                facts_id: format!("fact_ca_LIBERTY_{i:02}"),
+                fact: Arc::new(json!({
+                    "view": "LIBERTY",
+                    "parse_status": "COMPLETE",
+                    "covered_sections": ["CELL_NAME", "PIN_NAME", "PIN_DIRECTION", "PG_PIN"],
+                    "objects": {
+                        "cells": [{
+                            "name": "INV_X1",
+                            "pins": pins,
+                            "pg_pins": [{"name": "VDD", "pg_type": "primary_power"}]
+                        }]
+                    }
+                })),
+            };
+            members.insert(
+                key.clone(),
+                TargetMember {
+                    version: "D1".into(),
+                    path: PathBuf::from(format!("/synthetic/{path}")),
+                    rel_path: Some(path),
+                    link_path: None,
+                },
+            );
+            facts.insert(key.clone(), lf.clone());
+            lib_list.push((key, lf));
+        }
+
+        let params = HashMap::from([(
+            "LEF_LIBERTY_PIN_MATCH".to_string(),
+            json!({"check_pg_pins": true}),
+        )]);
+        let ctx = CheckContext {
+            target: &members,
+            baseline: &BTreeMap::new(),
+            facts: &facts,
+            plugin_params: &params,
+            pvt_rc_custom_rules: None,
+            view_pairing_rules: &[],
+            explicit_plugins: true,
+            sampled_out_libs: 0,
+            is_incremental: false,
+            changed_views: Vec::new(),
+            obtain_baseline: None,
+        };
+        let out = run_lef_liberty_pin_match(&ctx);
+        assert_eq!(out.checks.len(), 66);
+
+        // Differential oracle check: every single one of the 66 results MUST match ungrouped compare_lef_liberty_pair!
+        for (idx, (lib_key, lib_fact)) in lib_list.iter().enumerate() {
+            let expected = compare_lef_liberty_pair(
+                &lef_fact,
+                lib_fact,
+                &lef_key.path,
+                &lib_key.path,
+                true,
+                0,
+            );
+            assert_eq!(out.checks[idx], expected, "mismatch at corner {}", idx + 1);
+        }
+        assert_eq!(out.checks[64]["result"], "PASS");
+        assert_eq!(out.checks[65]["result"], "FAIL");
+        assert_eq!(out.checks[65]["scope_file_keys"][1], "corner_66.lib");
+        assert_eq!(out.checks[65]["findings"][0]["path"], "corner_66.lib");
     }
 }

@@ -206,7 +206,7 @@ pub fn handle_mcp_request(work_root: &Path, req: &Value) -> Option<Value> {
                         business_ip: ip,
                         plugins: Vec::new(),
                         external_plugins: Vec::new(),
-                        max_workers: 4,
+                        max_workers: qor_application::default_compute_workers(),
                         allow_pg: true,
                     })
                     .map_err(|e| e.to_string())

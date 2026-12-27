@@ -66,24 +66,127 @@ pub(crate) fn v1_file_rows(
         .collect()
 }
 
+/// Unified read-only summary view across strict v1 (`check_result.path.v1` /
+/// `formal_check_result.path.v1` / `dry_run_check_result.path.v1`) and legacy report shapes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReportSummaryView {
+    pub verdict: String,
+    pub pass_checks: usize,
+    pub failed_checks: usize,
+    pub inconclusive_checks: usize,
+    pub total_checks: usize,
+    pub failed_files: usize,
+    pub files_with_new_source: usize,
+    pub files_with_confirmed_content_change: usize,
+}
+
+/// Read check report summary deterministically across strict v1 and legacy formats.
+/// Strict v1 reports omit `summary.verdict` and use `failed_checks` / `inconclusive_checks`;
+/// legacy reports may carry `summary.verdict` / `fail` / `inconclusive`.
+pub fn read_check_report_summary(doc: &Value) -> ReportSummaryView {
+    let checks = doc
+        .get("checks")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let summary = doc.get("summary").unwrap_or(&Value::Null);
+
+    let mut pass_from_items = 0usize;
+    let mut fail_from_items = 0usize;
+    let mut inc_from_items = 0usize;
+    for item in checks {
+        match item
+            .get("result")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_uppercase()
+            .as_str()
+        {
+            "PASS" => pass_from_items += 1,
+            "FAIL" => fail_from_items += 1,
+            "INCONCLUSIVE" => inc_from_items += 1,
+            _ => {}
+        }
+    }
+
+    let failed_checks = summary
+        .get("failed_checks")
+        .and_then(Value::as_u64)
+        .or_else(|| summary.get("fail").and_then(Value::as_u64))
+        .map(|v| v as usize)
+        .unwrap_or(fail_from_items);
+    let inconclusive_checks = summary
+        .get("inconclusive_checks")
+        .and_then(Value::as_u64)
+        .or_else(|| summary.get("inconclusive").and_then(Value::as_u64))
+        .map(|v| v as usize)
+        .unwrap_or(inc_from_items);
+    let pass_checks = summary
+        .get("pass_checks")
+        .and_then(Value::as_u64)
+        .or_else(|| summary.get("pass").and_then(Value::as_u64))
+        .map(|v| v as usize)
+        .unwrap_or(pass_from_items);
+    let total_checks = checks
+        .len()
+        .max(pass_checks + failed_checks + inconclusive_checks);
+
+    let verdict = if failed_checks > 0 {
+        "FAIL".to_string()
+    } else if inconclusive_checks > 0 {
+        "INCONCLUSIVE".to_string()
+    } else if pass_checks > 0 {
+        "PASS".to_string()
+    } else if let Some(legacy_v) = summary
+        .get("verdict")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+    {
+        legacy_v.to_ascii_uppercase()
+    } else {
+        "INCONCLUSIVE".to_string()
+    };
+
+    let failed_files = summary
+        .get("failed_files")
+        .and_then(Value::as_u64)
+        .map(|v| v as usize)
+        .unwrap_or(0);
+    let files_with_new_source = summary
+        .get("files_with_new_source")
+        .and_then(Value::as_u64)
+        .map(|v| v as usize)
+        .unwrap_or(0);
+    let files_with_confirmed_content_change = summary
+        .get("files_with_confirmed_content_change")
+        .and_then(Value::as_u64)
+        .map(|v| v as usize)
+        .unwrap_or(0);
+
+    ReportSummaryView {
+        verdict,
+        pass_checks,
+        failed_checks,
+        inconclusive_checks,
+        total_checks,
+        failed_files,
+        files_with_new_source,
+        files_with_confirmed_content_change,
+    }
+}
+
 /// Derive an enriched ephemeral CLI/API summary envelope (adds `pass_checks`, `total_checks`,
 /// and `verdict`) WITHOUT mutating the strict schema-validated `report["summary"]` archived on disk.
 pub(crate) fn cli_summary_view(schema_summary: &Value, checks: &[Value]) -> Value {
     let mut out = schema_summary.clone();
-    let pass_checks = checks.iter().filter(|v| v["result"] == "PASS").count();
-    let failed_checks = checks.iter().filter(|v| v["result"] == "FAIL").count();
-    let inconclusive_checks = checks.iter().filter(|v| v["result"] == "INCONCLUSIVE").count();
-    let verdict = if failed_checks > 0 {
-        "FAIL"
-    } else if inconclusive_checks > 0 || pass_checks == 0 {
-        "INCONCLUSIVE"
-    } else {
-        "PASS"
-    };
+    let view = read_check_report_summary(&json!({
+        "summary": schema_summary,
+        "checks": checks,
+    }));
     if let Some(obj) = out.as_object_mut() {
-        obj.insert("pass_checks".into(), json!(pass_checks));
-        obj.insert("total_checks".into(), json!(checks.len()));
-        obj.insert("verdict".into(), json!(verdict));
+        obj.insert("pass_checks".into(), json!(view.pass_checks));
+        obj.insert("total_checks".into(), json!(view.total_checks));
+        obj.insert("verdict".into(), json!(view.verdict));
     }
     out
 }

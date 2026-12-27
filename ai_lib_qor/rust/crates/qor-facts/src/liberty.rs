@@ -27,6 +27,10 @@ pub struct LibertyOptions {
     pub allow_pg: bool,
     pub include_lut_values: bool,
     pub allow_multi_library: bool,
+    /// When true (`ParseProfile::InterfaceNoLut`), skip timing_arcs/LUT summaries and
+    /// internal_power table extraction completely so check-time parsing does not allocate
+    /// or summarize LUT data that interface/PVT checks never consume.
+    pub skip_lut_summaries: bool,
 }
 
 fn skip_ws_and_comments(bytes: &[u8], mut pos: usize, mut line: usize) -> Result<(usize, usize)> {
@@ -275,6 +279,7 @@ fn build_pin_obj(
     pin: &Pin<DefaultCtx>,
     inherited_dir: Option<&str>,
     include_lut_values: bool,
+    skip_lut_summaries: bool,
     tracker: &mut SectionTracker,
 ) -> Result<Value> {
     let dir_str = match &pin.direction {
@@ -314,7 +319,7 @@ fn build_pin_obj(
         obj.insert("max_capacitance".into(), json!(c));
     }
 
-    if !pin.timing.is_empty() {
+    if !skip_lut_summaries && !pin.timing.is_empty() {
         let mut arcs = Vec::new();
         for t in &pin.timing {
             let mut arc = Map::new();
@@ -356,7 +361,7 @@ fn build_pin_obj(
         }
     }
 
-    if !pin.internal_power.is_empty() {
+    if !skip_lut_summaries && !pin.internal_power.is_empty() {
         let mut ip_rows = Vec::new();
         for ip in &pin.internal_power {
             let mut row = Map::new();
@@ -398,6 +403,7 @@ fn expand_bus_pins(
     cell_name: &str,
     bus: &Bus<DefaultCtx>,
     include_lut_values: bool,
+    skip_lut_summaries: bool,
     tracker: &mut SectionTracker,
     seen_pins: &mut BTreeSet<String>,
     out_pins: &mut Vec<Value>,
@@ -425,6 +431,7 @@ fn expand_bus_pins(
                 bpin,
                 parent_dir.as_deref(),
                 include_lut_values,
+                skip_lut_summaries,
                 tracker,
             )?);
         }
@@ -490,6 +497,7 @@ fn expand_bundle_pins(
     cell_name: &str,
     bundle: &Bundle<DefaultCtx>,
     include_lut_values: bool,
+    skip_lut_summaries: bool,
     tracker: &mut SectionTracker,
     seen_pins: &mut BTreeSet<String>,
     out_pins: &mut Vec<Value>,
@@ -509,6 +517,7 @@ fn expand_bundle_pins(
             bpin,
             parent_dir.as_deref(),
             include_lut_values,
+            skip_lut_summaries,
             tracker,
         )?);
     }
@@ -537,13 +546,24 @@ fn expand_bundle_pins(
 /// Parse a Liberty file (`.lib` or `.lib.gz`) returning `(raw_sha256, facts_payload)`.
 pub fn parse_liberty_file(path: &Path, opts: LibertyOptions) -> Result<(String, Value)> {
     let (raw_sha256, text, _) = read_strict_utf8_with_sha256(path)?;
+    let facts = parse_liberty_text(&text, Some(path), opts)?;
+    Ok((raw_sha256, facts))
+}
 
-    let blocks = scan_top_level_libraries(&text)?;
+/// Parse decoded Liberty text directly (zero disk I/O).
+pub fn parse_liberty_text(
+    text: &str,
+    path_hint: Option<&Path>,
+    opts: LibertyOptions,
+) -> Result<Value> {
+    let blocks = scan_top_level_libraries(text)?;
     if blocks.len() > 1 && !opts.allow_multi_library {
+        let label = path_hint
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "<memory>".to_string());
         return Err(FactsError::Parse(format!(
-            "[MULTI_LIBRARY] Found {} top-level library(...) blocks in {} (strict single-library check failed)",
+            "[MULTI_LIBRARY] Found {} top-level library(...) blocks in {label} (strict single-library check failed)",
             blocks.len(),
-            path.display()
         )));
     }
 
@@ -556,7 +576,7 @@ pub fn parse_liberty_file(path: &Path, opts: LibertyOptions) -> Result<(String, 
 
     for (start, end) in &blocks {
         let slice = &text[*start..*end];
-        let lib = Library::<DefaultCtx>::parse_lib(slice, Some(path))
+        let lib = Library::<DefaultCtx>::parse_lib(slice, path_hint)
             .map_err(|e| FactsError::Parse(format!("[PARSE_ERROR] {e}")))?;
 
         units_map.insert("time".into(), lib.time_unit.to_string());
@@ -675,6 +695,7 @@ pub fn parse_liberty_file(path: &Path, opts: LibertyOptions) -> Result<(String, 
                     pin,
                     None,
                     opts.include_lut_values,
+                    opts.skip_lut_summaries,
                     &mut tracker,
                 )?);
             }
@@ -687,6 +708,7 @@ pub fn parse_liberty_file(path: &Path, opts: LibertyOptions) -> Result<(String, 
                     &cell.name,
                     bus,
                     opts.include_lut_values,
+                    opts.skip_lut_summaries,
                     &mut tracker,
                     &mut seen_pins,
                     &mut pin_objs,
@@ -698,6 +720,7 @@ pub fn parse_liberty_file(path: &Path, opts: LibertyOptions) -> Result<(String, 
                     &cell.name,
                     bundle,
                     opts.include_lut_values,
+                    opts.skip_lut_summaries,
                     &mut tracker,
                     &mut seen_pins,
                     &mut pin_objs,
@@ -814,5 +837,5 @@ pub fn parse_liberty_file(path: &Path, opts: LibertyOptions) -> Result<(String, 
         "objects": Value::Object(objects),
     });
 
-    Ok((raw_sha256, facts))
+    Ok(facts)
 }

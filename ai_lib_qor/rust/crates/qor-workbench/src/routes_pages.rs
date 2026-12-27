@@ -2480,7 +2480,7 @@ pub async fn api_job_check_compat(
                 nl_version: snapshot_id.clone().unwrap_or_else(|| "NL".to_string()),
                 snapshot_id: snapshot_id.clone(),
                 plugins: Vec::new(),
-                max_workers: 4,
+                max_workers: qor_application::default_compute_workers(),
                 allow_pg: true,
             })
             .map_err(|e| e.to_string())?;
@@ -2544,7 +2544,7 @@ pub async fn api_job_check_compat(
                     business_ip: business_ip.clone(),
                     plugins: Vec::new(),
                     external_plugins: Vec::new(),
-                    max_workers: 4,
+                    max_workers: qor_application::default_compute_workers(),
                     allow_pg: true,
                 })
                 .map_err(|e| e.to_string())?;
@@ -2678,7 +2678,7 @@ pub async fn api_job_check_compat(
                     business_ip: track_ip.clone(),
                     plugins: Vec::new(),
                     external_plugins: Vec::new(),
-                    max_workers: 4,
+                    max_workers: qor_application::default_compute_workers(),
                     allow_pg: true,
                 }) {
                     Ok(r) => results.push(r),
@@ -2718,7 +2718,7 @@ pub async fn api_job_check_compat(
             business_ip: business_ip.clone(),
             plugins: Vec::new(),
             external_plugins: Vec::new(),
-            max_workers: 4,
+            max_workers: qor_application::default_compute_workers(),
             allow_pg: true,
         })
         .map_err(|e| e.to_string())?;
@@ -2841,7 +2841,7 @@ pub async fn action_check_form(
             business_ip: ip_clone,
             plugins: Vec::new(),
             external_plugins: Vec::new(),
-            max_workers: 4,
+            max_workers: qor_application::default_compute_workers(),
             allow_pg: true,
         })
         .map_err(|e| e.to_string())

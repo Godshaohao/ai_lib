@@ -27,6 +27,7 @@ use serde_json::{Value, json};
 use sqlx::Row;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePool, SqlitePoolOptions, SqliteSynchronous};
 
+use crate::check_report_contract::read_check_report_summary;
 use crate::error::{AppError, Result};
 use crate::minimal_effective::load_effective_history;
 use crate::path_acceptance::resolve_accepted_revision;
@@ -583,8 +584,14 @@ pub async fn rebuild_catalog_async(work: &Path) -> Result<Value> {
             }
 
             // 4. Checks & check_items
-            let mut latest_check_quality: Option<String> = None;
-            let mut latest_check_at: Option<String> = None;
+            let latest_ptr_path = folder.join("log").join("latest_check.json");
+            let latest_ptr_target_name: Option<String> = fs::read_link(&latest_ptr_path)
+                .ok()
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
+            let mut ptr_check_quality: Option<(String, String)> = None;
+            let mut latest_rev_check: Option<(String, String)> = None;
+            let mut fallback_check: Option<(String, String)> = None;
+
             let check_files = archive_files(&folder, "log", "check_*.json").unwrap_or_default();
             for cp in &check_files {
                 if is_symlink(cp) {
@@ -600,28 +607,31 @@ pub async fn rebuild_catalog_async(work: &Path) -> Result<Value> {
                 let base = doc.get("baseline").and_then(Value::as_str);
                 let run_at = doc.get("run_at").and_then(Value::as_str).unwrap_or("");
                 let state = doc.get("state").and_then(Value::as_str).unwrap_or("UNKNOWN");
-                let verdict = doc
-                    .get("summary")
-                    .and_then(|s| s.get("verdict"))
-                    .and_then(Value::as_str)
-                    .unwrap_or("PARTIAL");
-                let fail_c = doc
-                    .get("summary")
-                    .and_then(|s| s.get("fail"))
-                    .and_then(Value::as_i64)
-                    .unwrap_or(0);
-                let inc_c = doc
-                    .get("summary")
-                    .and_then(|s| s.get("inconclusive"))
-                    .and_then(Value::as_i64)
-                    .unwrap_or(0);
+                let rsum = read_check_report_summary(&doc);
+                let verdict = rsum.verdict.as_str();
+                let fail_c = rsum.failed_checks as i64;
+                let inc_c = rsum.inconclusive_checks as i64;
                 let mtime_ns = fs::metadata(cp)
                     .map(|m| m.mtime() * 1_000_000_000 + m.mtime_nsec())
                     .unwrap_or(0);
 
-                if latest_check_at.as_deref().map(|p| run_at > p).unwrap_or(true) {
-                    latest_check_at = Some(run_at.to_string());
-                    latest_check_quality = Some(verdict.to_string());
+                if latest_ptr_target_name.as_deref() == Some(cname.as_str()) {
+                    ptr_check_quality = Some((verdict.to_string(), run_at.to_string()));
+                }
+                if latest_rev.as_deref().map(|lr| lr == rev).unwrap_or(false)
+                    && latest_rev_check
+                        .as_ref()
+                        .map(|(_, prev_at)| run_at > prev_at.as_str())
+                        .unwrap_or(true)
+                {
+                    latest_rev_check = Some((verdict.to_string(), run_at.to_string()));
+                }
+                if fallback_check
+                    .as_ref()
+                    .map(|(_, prev_at)| run_at > prev_at.as_str())
+                    .unwrap_or(true)
+                {
+                    fallback_check = Some((verdict.to_string(), run_at.to_string()));
                 }
 
                 sqlx::query(
@@ -681,6 +691,25 @@ pub async fn rebuild_catalog_async(work: &Path) -> Result<Value> {
                     }
                 }
             }
+
+            if ptr_check_quality.is_none() && latest_ptr_path.is_file() {
+                if let Ok(ptr_doc) = read_json_readonly(&latest_ptr_path, None) {
+                    let rsum = read_check_report_summary(&ptr_doc);
+                    let run_at = ptr_doc
+                        .get("run_at")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    ptr_check_quality = Some((rsum.verdict, run_at));
+                }
+            }
+            let (latest_check_quality, latest_check_at) = match ptr_check_quality
+                .or(latest_rev_check)
+                .or(fallback_check)
+            {
+                Some((q, at)) => (Some(q), Some(at)),
+                None => (None, None),
+            };
 
             // 5. Library summary row
             let index_status = if folder.join("file_index.json").is_file() {
@@ -817,4 +846,104 @@ pub fn query_libraries(
         .build()
         .map_err(|e| AppError::Invalid(format!("创建 Tokio 运行时失败: {e}")))?;
     rt.block_on(query_libraries_async(work, vendor, ip_type))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+    use tempfile::TempDir;
+
+    #[test]
+    fn catalog_reads_strict_v1_summary_and_respects_latest_check_pointer() {
+        let tmp = TempDir::new().unwrap();
+        let work = tmp.path();
+        let lib_dir = work.join("libraries").join("V").join("L");
+        let log_dir = lib_dir.join("log");
+        let eff_dir = lib_dir.join("effective");
+        fs::create_dir_all(&log_dir).unwrap();
+        fs::create_dir_all(&eff_dir).unwrap();
+        fs::write(
+            eff_dir.join("rev_0001.json"),
+            r#"{"revision":"rev_0001","members":{}}"#,
+        )
+        .unwrap();
+        fs::write(
+            eff_dir.join("rev_0002.json"),
+            r#"{"revision":"rev_0002","members":{}}"#,
+        )
+        .unwrap();
+
+        // Latest revision rev_0002 PASS report (strict v1: no summary.verdict, no summary.fail)
+        let latest_report = json!({
+            "schema": "check_result.path.v1",
+            "revision": "rev_0002",
+            "run_at": "2026-12-27T10:00:00Z",
+            "state": "COMPLETE",
+            "checks": [{"check_id": "lef_vs_liberty_pin_consistency", "result": "PASS", "coverage": "FULL"}],
+            "summary": {
+                "failed_checks": 0,
+                "inconclusive_checks": 0,
+                "failed_files": 0,
+                "files_with_new_source": 0,
+                "files_with_confirmed_content_change": 0
+            }
+        });
+        let latest_file = log_dir.join("check_20261227_100000_rev_0002.json");
+        fs::write(&latest_file, serde_json::to_string_pretty(&latest_report).unwrap()).unwrap();
+        symlink("check_20261227_100000_rev_0002.json", log_dir.join("latest_check.json")).unwrap();
+
+        // Historical revision rev_0001 rerun LATER with FAIL (strict v1)
+        let old_rev_rerun = json!({
+            "schema": "check_result.path.v1",
+            "revision": "rev_0001",
+            "run_at": "2026-12-27T11:00:00Z",
+            "state": "COMPLETE",
+            "checks": [
+                {"check_id": "c1", "result": "FAIL", "coverage": "FULL"},
+                {"check_id": "c2", "result": "FAIL", "coverage": "FULL"},
+                {"check_id": "c3", "result": "INCONCLUSIVE", "coverage": "PARTIAL"}
+            ],
+            "summary": {
+                "failed_checks": 2,
+                "inconclusive_checks": 1,
+                "failed_files": 0,
+                "files_with_new_source": 0,
+                "files_with_confirmed_content_change": 0
+            }
+        });
+        fs::write(
+            log_dir.join("check_20261227_110000_rev_0001.json"),
+            serde_json::to_string_pretty(&old_rev_rerun).unwrap(),
+        )
+        .unwrap();
+
+        let res = rebuild_catalog(work).unwrap();
+        assert_eq!(res["rebuilt"], true);
+        assert_eq!(res["checks"], 2);
+
+        // Library latest_check_quality MUST follow latest_check.json (PASS), NOT be overwritten by rev_0001 rerun!
+        let libs = query_libraries(work, Some("V"), None).unwrap();
+        assert_eq!(libs.len(), 1);
+        assert_eq!(libs[0]["latest_check_quality"], "PASS");
+
+        // Verify checks table captured exact strict v1 failed_checks=2 and inconclusive_checks=1 for rev_0001
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let pool = open_sqlite_pool(&catalog_db_path(work), false).await.unwrap();
+            let row = sqlx::query(
+                "SELECT quality_code, failed_checks, inconclusive_checks FROM checks WHERE revision = 'rev_0001'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_eq!(row.try_get::<String, _>("quality_code").unwrap(), "FAIL");
+            assert_eq!(row.try_get::<i64, _>("failed_checks").unwrap(), 2);
+            assert_eq!(row.try_get::<i64, _>("inconclusive_checks").unwrap(), 1);
+            pool.close().await;
+        });
+    }
 }

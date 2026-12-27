@@ -64,7 +64,13 @@ struct ModuleRec {
 /// Parse Verilog / SystemVerilog file returning `(raw_sha256, facts_payload)`.
 pub fn parse_verilog_file(path: &Path) -> Result<(String, Value)> {
     let (raw_sha256, text, _) = read_strict_utf8_with_sha256(path)?;
-    let clean = strip_comments(&text);
+    let facts = parse_verilog_text(&text)?;
+    Ok((raw_sha256, facts))
+}
+
+/// Parse decoded Verilog / SystemVerilog text directly (zero disk I/O).
+pub fn parse_verilog_text(text: &str) -> Result<Value> {
+    let clean = strip_comments(text);
 
     let headers: Vec<regex::Captures<'_>> = RE_MODULE.captures_iter(&clean).collect();
     let ends: Vec<regex::Match<'_>> = RE_ENDMODULE.find_iter(&clean).collect();
@@ -214,5 +220,5 @@ pub fn parse_verilog_file(path: &Path) -> Result<(String, Value)> {
         },
     });
 
-    Ok((raw_sha256, facts))
+    Ok(facts)
 }

@@ -8,24 +8,26 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use chrono::Utc;
 use qor_checks::{
     CheckContext, ExternalPluginSpec, FileKey, LoadedFact, TargetMember, plugin_versions,
     run_selected_plugins,
 };
-use qor_facts::{parse_file_payload, parser_signature, supported_views};
+use qor_facts::{ParseProfile, supported_views};
 use qor_sources::layout::{library_folder, storage_dir};
 use qor_sources::timestamps::utc_text;
 use qor_versions::{lock_dir, update_pointer, validate_schema, write_json_atomic};
 use serde_json::{Map, Value, json};
 
-use crate::error::{AppError, Result};
-use crate::check_report_contract::{cli_summary_view, ensure_nonempty_results, v1_file_rows, v1_summary};
-use crate::facts_pool::{
-    commit_staged_pool_blob, pool_rel_path, project_interface_summary, read_pool, stage_pool_blob,
+use crate::check_report_contract::{
+    cli_summary_view, ensure_nonempty_results, v1_file_rows, v1_summary,
 };
+use crate::compute_pool::{path_mem_weight, run_parallel_bounded};
+use crate::error::{AppError, Result};
+use crate::fact_resolver::{FactResolveStats, ResolvedFact, resolve_member_fact};
+use crate::facts_pool::{commit_staged_pool_blob_with_replace, read_pool};
 use crate::minimal_effective::{
     flatten_effective_views, load_deliveries, load_effective_history, norm_business_ip,
 };
@@ -84,49 +86,18 @@ fn effective_delta_context(
     (inherited && !changed_views.is_empty(), changed_views)
 }
 
-struct ParsedPoolEntry {
-    key: FileKey,
-    pool_rel: String,
-    final_path: PathBuf,
+struct StagedPoolCommit {
     staged_path: Option<PathBuf>,
-    slim_fact: Arc<Value>,
-    raw_sha256: String,
-    parse_status: String,
+    final_path: PathBuf,
+    replace_existing: bool,
 }
 
-fn parse_one_to_pool(
-    folder: &Path,
-    key: &FileKey,
-    member: &TargetMember,
-    allow_pg: bool,
-) -> Result<ParsedPoolEntry> {
-    let parsed = parse_file_payload(&member.path, &key.view, allow_pg)?;
-    let sig = parser_signature(&key.view, allow_pg)?;
-    let pool_rel = pool_rel_path(&key.view, &parsed.raw_sha256, &sig);
-    let final_path = folder.join(&pool_rel);
-
-    let staged_path = if final_path.is_file() {
-        None
-    } else {
-        stage_pool_blob(&final_path, &parsed.facts)?
-    };
-    let parse_status = parsed
-        .facts
-        .get("parse_status")
-        .and_then(Value::as_str)
-        .unwrap_or("COMPLETE")
-        .to_string();
-    let slim_fact = Arc::new(project_interface_summary(&parsed.facts));
-
-    Ok(ParsedPoolEntry {
-        key: key.clone(),
-        pool_rel,
-        final_path,
-        staged_path,
-        slim_fact,
-        raw_sha256: parsed.raw_sha256,
-        parse_status,
-    })
+fn facts_id_from_pool_rel(pool_rel: &str) -> String {
+    Path::new(pool_rel)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(pool_rel)
+        .to_string()
 }
 
 /// Run a complete parallel QoR check on an Effective revision and atomically archive the result.
@@ -186,9 +157,13 @@ pub fn run_effective_check(opts: &CheckRunOptions) -> Result<Value> {
     };
     let (is_incremental, changed_views) = effective_delta_context(&target_members, &previous_members);
 
-    // Partition target members into parseable vs skipped/unsupported
-    let mut to_parse: Vec<(FileKey, TargetMember)> = Vec::new();
+    // Unified CheckPlan: collect parseable target + baseline members, deduplicated by physical (view, path),
+    // and resolve ALL of them in one parallel bounded FactResolver pass (Hash-First -> LRU -> Singleflight -> Disk Pool).
     let mut file_rows: Vec<Value> = Vec::new();
+    let mut plan_items: Vec<(String, PathBuf, FileKey, TargetMember)> = Vec::new();
+    let mut plan_seen: HashMap<(String, PathBuf), usize> = HashMap::new();
+    let mut target_plan_links: Vec<(FileKey, String, usize)> = Vec::new();
+
     for (k, m) in &target_members {
         if skip_views.contains(&k.view) {
             file_rows.push(json!({
@@ -199,7 +174,13 @@ pub fn run_effective_check(opts: &CheckRunOptions) -> Result<Value> {
                 "reason": "SKIP_PARSE_VIEW_POLICY",
             }));
         } else if supported.contains(k.view.as_str()) {
-            to_parse.push((k.clone(), m.clone()));
+            let dedup_key = (k.view.clone(), m.path.clone());
+            let idx = *plan_seen.entry(dedup_key).or_insert_with(|| {
+                let i = plan_items.len();
+                plan_items.push((k.view.clone(), m.path.clone(), k.clone(), m.clone()));
+                i
+            });
+            target_plan_links.push((k.clone(), m.version.clone(), idx));
         } else {
             file_rows.push(json!({
                 "view": k.view,
@@ -211,120 +192,171 @@ pub fn run_effective_check(opts: &CheckRunOptions) -> Result<Value> {
         }
     }
 
-    // Parallel multi-core parsing via std::thread::scope (zero GIL, bounded workers)
-    let workers = opts
-        .max_workers
-        .max(1)
-        .min(
-            std::thread::available_parallelism()
-                .map(|n| n.get())
-                .unwrap_or(4),
-        )
-        .min(to_parse.len().max(1));
-
-    let next_idx = Mutex::new(0usize);
-    let parsed_ok: Mutex<Vec<ParsedPoolEntry>> = Mutex::new(Vec::new());
-    let parsed_err: Mutex<Vec<(FileKey, String, String)>> = Mutex::new(Vec::new());
-
-    std::thread::scope(|s| {
-        for _ in 0..workers {
-            s.spawn(|| loop {
-                let idx = {
-                    let mut guard = next_idx.lock().unwrap();
-                    let cur = *guard;
-                    if cur >= to_parse.len() {
-                        break;
-                    }
-                    *guard += 1;
-                    cur
-                };
-                let (ref key, ref member) = to_parse[idx];
-                match parse_one_to_pool(&folder, key, member, opts.allow_pg) {
-                    Ok(entry) => parsed_ok.lock().unwrap().push(entry),
-                    Err(e) => parsed_err.lock().unwrap().push((
-                        key.clone(),
-                        member.version.clone(),
-                        e.to_string(),
-                    )),
-                }
-            });
+    let mut baseline_plan_links: Vec<((String, PathBuf), usize)> = Vec::new();
+    for (k, m) in &baseline_members {
+        if skip_views.contains(&k.view) || !supported.contains(k.view.as_str()) {
+            continue;
         }
-    });
+        let dedup_key = (k.view.clone(), m.path.clone());
+        let idx = *plan_seen.entry(dedup_key.clone()).or_insert_with(|| {
+            let i = plan_items.len();
+            plan_items.push((k.view.clone(), m.path.clone(), k.clone(), m.clone()));
+            i
+        });
+        baseline_plan_links.push((dedup_key, idx));
+    }
 
-    let mut staged_commits: Vec<(Option<PathBuf>, PathBuf)> = Vec::new();
+    let resolve_stats = FactResolveStats::default();
+    let profile = ParseProfile::InterfaceNoLut;
+    let (resolved_slots, workers) = run_parallel_bounded(
+        &plan_items,
+        opts.max_workers,
+        |(_, path, _, _)| path_mem_weight(path),
+        |(_, _, key, member)| {
+            resolve_member_fact(
+                Some(&folder),
+                key,
+                member,
+                opts.allow_pg,
+                profile,
+                true,
+                &resolve_stats,
+            )
+            .map_err(|e| e.to_string())
+        },
+    );
+
+    let mut staged_commits: Vec<StagedPoolCommit> = Vec::new();
     let mut facts_map: BTreeMap<FileKey, LoadedFact> = BTreeMap::new();
     let mut facts_evidence = Map::new();
 
-    for entry in parsed_ok.into_inner().unwrap() {
-        let facts_id = Path::new(&entry.pool_rel)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or(&entry.pool_rel)
-            .to_string();
-        file_rows.push(json!({
-            "view": entry.key.view,
-            "path": entry.key.path,
-            "version": target_members[&entry.key].version,
-            "parse_status": entry.parse_status,
-            "raw_sha256": entry.raw_sha256,
-            "pool_file": entry.pool_rel,
-        }));
-        facts_evidence.insert(
-            facts_id.clone(),
-            json!({
-                "storage": "CONTENT_ADDRESSED_POOL",
-                "pool_file": entry.pool_rel,
-                "raw_sha256": entry.raw_sha256,
-            }),
-        );
-        facts_map.insert(
-            entry.key,
-            LoadedFact {
-                facts_id,
-                fact: entry.slim_fact,
-            },
-        );
-        staged_commits.push((entry.staged_path, entry.final_path));
+    for slot in &resolved_slots {
+        if let Ok(entry) = slot {
+            if let Some(final_path) = &entry.final_path {
+                if entry.staged_path.is_some() {
+                    staged_commits.push(StagedPoolCommit {
+                        staged_path: entry.staged_path.clone(),
+                        final_path: final_path.clone(),
+                        replace_existing: entry.replace_existing,
+                    });
+                }
+            }
+        }
     }
 
-    for (key, ver, err_msg) in parsed_err.into_inner().unwrap() {
-        file_rows.push(json!({
-            "view": key.view,
-            "path": key.path,
-            "version": ver,
-            "parse_status": "FAILED",
-            "error": err_msg,
-        }));
+    for (key, ver, idx) in &target_plan_links {
+        match &resolved_slots[*idx] {
+            Ok(entry) => {
+                let facts_id = facts_id_from_pool_rel(&entry.pool_rel);
+                file_rows.push(json!({
+                    "view": key.view,
+                    "path": key.path,
+                    "version": ver,
+                    "parse_status": entry.parse_status,
+                    "raw_sha256": entry.raw_sha256,
+                    "pool_file": entry.pool_rel,
+                }));
+                facts_evidence.insert(
+                    facts_id.clone(),
+                    json!({
+                        "storage": "CONTENT_ADDRESSED_POOL",
+                        "pool_file": entry.pool_rel,
+                        "raw_sha256": entry.raw_sha256,
+                    }),
+                );
+                facts_map.insert(
+                    key.clone(),
+                    LoadedFact {
+                        facts_id,
+                        fact: entry.slim_fact.clone(),
+                    },
+                );
+            }
+            Err(err_msg) => {
+                file_rows.push(json!({
+                    "view": key.view,
+                    "path": key.path,
+                    "version": ver,
+                    "parse_status": "FAILED",
+                    "error": err_msg,
+                }));
+            }
+        }
     }
 
-    // Lazy baseline fact loader (also stages into facts/ pool and caches compact summaries)
-    let baseline_cache: Mutex<HashMap<(String, String), LoadedFact>> = Mutex::new(HashMap::new());
-    let baseline_staged: Mutex<Vec<(Option<PathBuf>, PathBuf)>> = Mutex::new(Vec::new());
+    // Pre-populated baseline lookup map (O(1) instant hit during plugin execution, zero serial disk I/O)
+    let mut baseline_prefetched: HashMap<(String, PathBuf), std::result::Result<LoadedFact, String>> =
+        HashMap::with_capacity(baseline_plan_links.len());
+    for (dedup_key, idx) in baseline_plan_links {
+        match &resolved_slots[idx] {
+            Ok(entry) => {
+                let facts_id = facts_id_from_pool_rel(&entry.pool_rel);
+                facts_evidence.entry(facts_id.clone()).or_insert_with(|| {
+                    json!({
+                        "storage": "CONTENT_ADDRESSED_POOL",
+                        "pool_file": entry.pool_rel,
+                        "raw_sha256": entry.raw_sha256,
+                    })
+                });
+                baseline_prefetched.insert(
+                    dedup_key,
+                    Ok(LoadedFact {
+                        facts_id,
+                        fact: entry.slim_fact.clone(),
+                    }),
+                );
+            }
+            Err(err_msg) => {
+                baseline_prefetched.insert(dedup_key, Err(err_msg.clone()));
+            }
+        }
+    }
+
+    let baseline_fallback_cache: Mutex<HashMap<(String, PathBuf), LoadedFact>> =
+        Mutex::new(HashMap::new());
+    let baseline_staged: Mutex<Vec<StagedPoolCommit>> = Mutex::new(Vec::new());
     let baseline_loader = |view: &str,
                            rel_path: &str,
                            member: &TargetMember|
      -> qor_checks::Result<LoadedFact> {
-        let ck = (view.to_string(), format!("{}:{rel_path}", member.version));
-        if let Some(hit) = baseline_cache.lock().unwrap().get(&ck) {
+        let dk = (view.to_string(), member.path.clone());
+        if let Some(prefetched) = baseline_prefetched.get(&dk) {
+            return prefetched
+                .clone()
+                .map_err(qor_checks::ChecksError::Invalid);
+        }
+        if let Some(hit) = baseline_fallback_cache.lock().unwrap().get(&dk) {
             return Ok(hit.clone());
         }
         let key = FileKey::new(view, rel_path);
-        let entry = parse_one_to_pool(&folder, &key, member, opts.allow_pg)
-            .map_err(|e| qor_checks::ChecksError::Invalid(e.to_string()))?;
-        let facts_id = Path::new(&entry.pool_rel)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or(&entry.pool_rel)
-            .to_string();
+        let entry: ResolvedFact = resolve_member_fact(
+            Some(&folder),
+            &key,
+            member,
+            opts.allow_pg,
+            profile,
+            true,
+            &resolve_stats,
+        )
+        .map_err(|e| qor_checks::ChecksError::Invalid(e.to_string()))?;
+        let facts_id = facts_id_from_pool_rel(&entry.pool_rel);
         let loaded = LoadedFact {
             facts_id,
             fact: entry.slim_fact,
         };
-        baseline_staged
+        if let Some(final_path) = entry.final_path {
+            if entry.staged_path.is_some() {
+                baseline_staged.lock().unwrap().push(StagedPoolCommit {
+                    staged_path: entry.staged_path,
+                    final_path,
+                    replace_existing: entry.replace_existing,
+                });
+            }
+        }
+        baseline_fallback_cache
             .lock()
             .unwrap()
-            .push((entry.staged_path, entry.final_path));
-        baseline_cache.lock().unwrap().insert(ck, loaded.clone());
+            .insert(dk, loaded.clone());
         Ok(loaded)
     };
 
@@ -403,8 +435,12 @@ pub fn run_effective_check(opts: &CheckRunOptions) -> Result<Value> {
     // Atomic commit under per-library lock: publish all staged pool blobs FIRST, then CheckResult + pointer
     let report_rel = {
         let _lock = lock_dir(&folder)?;
-        for (staged, final_p) in &staged_commits {
-            commit_staged_pool_blob(staged.as_deref(), final_p)?;
+        for item in &staged_commits {
+            commit_staged_pool_blob_with_replace(
+                item.staged_path.as_deref(),
+                &item.final_path,
+                item.replace_existing,
+            )?;
         }
         let log_dir = storage_dir(&folder, "log")?;
         let base_stem = match &ip {
@@ -444,6 +480,7 @@ pub fn run_effective_check(opts: &CheckRunOptions) -> Result<Value> {
         "summary": cli_summary,
         "workers_used": workers,
         "parsed_files": facts_map.len(),
+        "cache_stats": resolve_stats.to_json(),
         "report": report,
     }))
 }
@@ -948,8 +985,11 @@ pub fn run_dry_run_check(opts: &DryRunCheckOptions) -> Result<Value> {
     }
     let baseline_rev = baseline_label;
 
-    let mut parse_queue: Vec<(FileKey, TargetMember)> = Vec::new();
     let mut file_rows: Vec<Value> = Vec::new();
+    let mut plan_items: Vec<(String, PathBuf, FileKey, TargetMember)> = Vec::new();
+    let mut plan_seen: HashMap<(String, PathBuf), usize> = HashMap::new();
+    let mut target_plan_links: Vec<(FileKey, String, usize)> = Vec::new();
+
     for (key, member) in &target_members {
         if !supported.contains(key.view.as_str()) {
             file_rows.push(json!({
@@ -959,112 +999,153 @@ pub fn run_dry_run_check(opts: &DryRunCheckOptions) -> Result<Value> {
                 "parse_status": "NOT_CHECKED",
             }));
         } else {
-            parse_queue.push((key.clone(), member.clone()));
+            let dk = (key.view.clone(), member.path.clone());
+            let idx = *plan_seen.entry(dk).or_insert_with(|| {
+                let i = plan_items.len();
+                plan_items.push((key.view.clone(), member.path.clone(), key.clone(), member.clone()));
+                i
+            });
+            target_plan_links.push((key.clone(), member.version.clone(), idx));
         }
     }
 
-    // Parallel in-memory parsing (ZERO writes to `facts/` pool for strict dry-run hygiene)
-    let workers = opts.max_workers.max(1).min(parse_queue.len().max(1));
-    let queue_idx = std::sync::atomic::AtomicUsize::new(0);
-    let parsed_ok: Mutex<Vec<(FileKey, String, String, String, Arc<Value>)>> =
-        Mutex::new(Vec::new());
-    let parsed_err: Mutex<Vec<(FileKey, String, String)>> = Mutex::new(Vec::new());
-
-    std::thread::scope(|s| {
-        for _ in 0..workers {
-            s.spawn(|| loop {
-                let idx = queue_idx.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if idx >= parse_queue.len() {
-                    break;
-                }
-                let (key, member) = &parse_queue[idx];
-                match parse_file_payload(&member.path, &key.view, opts.allow_pg) {
-                    Ok(parsed) => {
-                        let status = parsed
-                            .facts
-                            .get("parse_status")
-                            .and_then(Value::as_str)
-                            .unwrap_or("COMPLETE")
-                            .to_string();
-                        let slim = Arc::new(project_interface_summary(&parsed.facts));
-                        parsed_ok.lock().unwrap().push((
-                            key.clone(),
-                            member.version.clone(),
-                            parsed.raw_sha256,
-                            status,
-                            slim,
-                        ));
-                    }
-                    Err(e) => {
-                        parsed_err.lock().unwrap().push((
-                            key.clone(),
-                            member.version.clone(),
-                            e.to_string(),
-                        ));
-                    }
-                }
-            });
+    let mut baseline_plan_links: Vec<((String, PathBuf), usize)> = Vec::new();
+    for (key, member) in &baseline_members {
+        if !supported.contains(key.view.as_str()) {
+            continue;
         }
-    });
+        let dk = (key.view.clone(), member.path.clone());
+        let idx = *plan_seen.entry(dk.clone()).or_insert_with(|| {
+            let i = plan_items.len();
+            plan_items.push((key.view.clone(), member.path.clone(), key.clone(), member.clone()));
+            i
+        });
+        baseline_plan_links.push((dk, idx));
+    }
+
+    // Parallel FactResolver read-only pass (ZERO writes to `facts/` pool for strict dry-run hygiene,
+    // while still getting instant hits from process LRU and existing validated disk pool!)
+    let resolve_stats = FactResolveStats::default();
+    let profile = ParseProfile::InterfaceNoLut;
+    let (resolved_slots, workers) = run_parallel_bounded(
+        &plan_items,
+        opts.max_workers,
+        |(_, path, _, _)| path_mem_weight(path),
+        |(_, _, key, member)| {
+            resolve_member_fact(
+                Some(&folder),
+                key,
+                member,
+                opts.allow_pg,
+                profile,
+                false,
+                &resolve_stats,
+            )
+            .map_err(|e| e.to_string())
+        },
+    );
 
     let mut facts_map: BTreeMap<FileKey, LoadedFact> = BTreeMap::new();
     let mut facts_evidence = Map::new();
-    for (key, ver, raw_sha256, parse_status, slim_fact) in parsed_ok.into_inner().unwrap() {
-        let short_hash: String = raw_sha256.chars().take(16).collect();
-        let facts_id = format!("dryrun_{}_{short_hash}", key.view);
-        file_rows.push(json!({
-            "view": key.view,
-            "path": key.path,
-            "version": ver,
-            "parse_status": parse_status,
-            "raw_sha256": raw_sha256,
-            "facts_ref": facts_id,
-        }));
-        facts_evidence.insert(
-            facts_id.clone(),
-            json!({
-                "view": key.view,
-                "path": key.path,
-                "version": ver,
-                "raw_sha256": raw_sha256,
-                "parse_status": parse_status,
-            }),
-        );
-        facts_map.insert(
-            key,
-            LoadedFact {
-                facts_id,
-                fact: slim_fact,
-            },
-        );
-    }
-    for (key, ver, err_msg) in parsed_err.into_inner().unwrap() {
-        file_rows.push(json!({
-            "view": key.view,
-            "path": key.path,
-            "version": ver,
-            "parse_status": "FAILED",
-            "error": err_msg,
-        }));
+    for (key, ver, idx) in &target_plan_links {
+        match &resolved_slots[*idx] {
+            Ok(entry) => {
+                let short_hash: String = entry.raw_sha256.chars().take(16).collect();
+                let facts_id = format!("dryrun_{}_{short_hash}", key.view);
+                file_rows.push(json!({
+                    "view": key.view,
+                    "path": key.path,
+                    "version": ver,
+                    "parse_status": entry.parse_status,
+                    "raw_sha256": entry.raw_sha256,
+                    "facts_ref": facts_id,
+                }));
+                facts_evidence.insert(
+                    facts_id.clone(),
+                    json!({
+                        "view": key.view,
+                        "path": key.path,
+                        "version": ver,
+                        "raw_sha256": entry.raw_sha256,
+                        "parse_status": entry.parse_status,
+                    }),
+                );
+                facts_map.insert(
+                    key.clone(),
+                    LoadedFact {
+                        facts_id,
+                        fact: entry.slim_fact.clone(),
+                    },
+                );
+            }
+            Err(err_msg) => {
+                file_rows.push(json!({
+                    "view": key.view,
+                    "path": key.path,
+                    "version": ver,
+                    "parse_status": "FAILED",
+                    "error": err_msg,
+                }));
+            }
+        }
     }
 
-    let baseline_cache: Mutex<HashMap<(String, String), LoadedFact>> = Mutex::new(HashMap::new());
+    let mut baseline_prefetched: HashMap<(String, PathBuf), std::result::Result<LoadedFact, String>> =
+        HashMap::with_capacity(baseline_plan_links.len());
+    for (dk, idx) in baseline_plan_links {
+        match &resolved_slots[idx] {
+            Ok(entry) => {
+                let short_hash: String = entry.raw_sha256.chars().take(16).collect();
+                let facts_id = format!("dryrun_base_{}_{short_hash}", dk.0);
+                baseline_prefetched.insert(
+                    dk,
+                    Ok(LoadedFact {
+                        facts_id,
+                        fact: entry.slim_fact.clone(),
+                    }),
+                );
+            }
+            Err(err_msg) => {
+                baseline_prefetched.insert(dk, Err(err_msg.clone()));
+            }
+        }
+    }
+
+    let baseline_fallback_cache: Mutex<HashMap<(String, PathBuf), LoadedFact>> =
+        Mutex::new(HashMap::new());
     let baseline_loader = |view: &str,
                            rel_path: &str,
                            member: &TargetMember|
      -> qor_checks::Result<LoadedFact> {
-        let ck = (view.to_string(), format!("{}:{rel_path}", member.version));
-        if let Some(hit) = baseline_cache.lock().unwrap().get(&ck) {
+        let dk = (view.to_string(), member.path.clone());
+        if let Some(prefetched) = baseline_prefetched.get(&dk) {
+            return prefetched
+                .clone()
+                .map_err(qor_checks::ChecksError::Invalid);
+        }
+        if let Some(hit) = baseline_fallback_cache.lock().unwrap().get(&dk) {
             return Ok(hit.clone());
         }
-        let parsed = parse_file_payload(&member.path, view, opts.allow_pg)
-            .map_err(|e| qor_checks::ChecksError::Invalid(e.to_string()))?;
-        let short_hash: String = parsed.raw_sha256.chars().take(16).collect();
+        let key = FileKey::new(view, rel_path);
+        let entry = resolve_member_fact(
+            Some(&folder),
+            &key,
+            member,
+            opts.allow_pg,
+            profile,
+            false,
+            &resolve_stats,
+        )
+        .map_err(|e| qor_checks::ChecksError::Invalid(e.to_string()))?;
+        let short_hash: String = entry.raw_sha256.chars().take(16).collect();
         let loaded = LoadedFact {
             facts_id: format!("dryrun_base_{view}_{short_hash}"),
-            fact: Arc::new(project_interface_summary(&parsed.facts)),
+            fact: entry.slim_fact,
         };
-        baseline_cache.lock().unwrap().insert(ck, loaded.clone());
+        baseline_fallback_cache
+            .lock()
+            .unwrap()
+            .insert(dk, loaded.clone());
         Ok(loaded)
     };
 
@@ -1165,6 +1246,7 @@ pub fn run_dry_run_check(opts: &DryRunCheckOptions) -> Result<Value> {
         "verdict": cli_summary["verdict"],
         "summary": cli_summary,
         "workers_used": workers,
+        "cache_stats": resolve_stats.to_json(),
         "report": report,
     }))
 }

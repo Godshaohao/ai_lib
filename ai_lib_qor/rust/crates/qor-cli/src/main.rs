@@ -125,7 +125,7 @@ enum Commands {
         business_ip: Option<String>,
         #[arg(long = "plugins")]
         plugins: Vec<String>,
-        #[arg(long = "workers", default_value_t = 4)]
+        #[arg(long = "workers", default_value_t = 0)]
         workers: usize,
         #[arg(long = "no-allow-pg")]
         no_allow_pg: bool,
@@ -198,7 +198,7 @@ enum Commands {
         /// 仅自动推演适用规则清单，不执行实际解析检查
         #[arg(long = "infer-only")]
         infer_only: bool,
-        #[arg(long = "workers", default_value_t = 4)]
+        #[arg(long = "workers", default_value_t = 0)]
         workers: usize,
         #[arg(long = "no-allow-pg")]
         no_allow_pg: bool,
@@ -366,7 +366,7 @@ enum Commands {
         business_ip: Option<String>,
         #[arg(long = "plugins")]
         plugins: Vec<String>,
-        #[arg(long = "workers", default_value_t = 4)]
+        #[arg(long = "workers", default_value_t = 0)]
         workers: usize,
         #[arg(long = "no-allow-pg")]
         no_allow_pg: bool,
@@ -445,7 +445,7 @@ enum Commands {
         snapshot_id: Option<String>,
         #[arg(long = "plugins")]
         plugins: Vec<String>,
-        #[arg(long = "workers", default_value_t = 4)]
+        #[arg(long = "workers", default_value_t = 0)]
         workers: usize,
         #[arg(long = "no-allow-pg")]
         no_allow_pg: bool,
@@ -615,7 +615,7 @@ enum FormalCmd {
         snapshot_id: Option<String>,
         #[arg(long = "plugins")]
         plugins: Vec<String>,
-        #[arg(long = "workers", default_value_t = 4)]
+        #[arg(long = "workers", default_value_t = 0)]
         workers: usize,
         #[arg(long = "no-allow-pg")]
         no_allow_pg: bool,
@@ -675,7 +675,7 @@ enum OpsCmd {
         work: PathBuf,
         #[arg(long = "rerun")]
         rerun: bool,
-        #[arg(long = "workers", default_value_t = 4)]
+        #[arg(long = "workers", default_value_t = 0)]
         workers: usize,
     },
     /// 审计全工作区交付排序冲突、多业务 IP 未分配/冲突与索引水位线
@@ -1177,6 +1177,7 @@ fn handle_parse_fact(
                     allow_pg,
                     include_lut_values,
                     allow_multi_library,
+                    skip_lut_summaries: false,
                 },
             )?
         } else {

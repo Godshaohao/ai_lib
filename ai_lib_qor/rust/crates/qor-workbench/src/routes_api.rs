@@ -777,7 +777,7 @@ pub async fn put_composition_plan(
                 business_ip: active_ip.clone(),
                 plugins: Vec::new(),
                 external_plugins: Vec::new(),
-                max_workers: 4,
+                max_workers: qor_application::default_compute_workers(),
                 allow_pg: true,
             })
             .ok()
@@ -852,7 +852,9 @@ pub async fn post_run_check(
             business_ip: payload.business_ip,
             plugins: payload.plugins,
             external_plugins: Vec::new(),
-            max_workers: payload.workers.unwrap_or(4),
+            max_workers: payload
+                .workers
+                .unwrap_or_else(qor_application::default_compute_workers),
             allow_pg: payload.allow_pg.unwrap_or(true),
         })
         .map_err(|e| e.to_string())

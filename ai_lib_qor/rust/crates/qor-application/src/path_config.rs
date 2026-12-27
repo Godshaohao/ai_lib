@@ -63,7 +63,7 @@ pub struct RuntimeConfig {
 impl Default for RuntimeConfig {
     fn default() -> Self {
         Self {
-            max_workers: 4,
+            max_workers: crate::compute_pool::default_compute_workers(),
             trust_raw_stat_for_formal: false,
         }
     }

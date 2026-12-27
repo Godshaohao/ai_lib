@@ -10,10 +10,11 @@ pub mod registry;
 pub mod verilog;
 
 pub use error::{FactsError, Result};
+pub use io::{decode_strict_utf8_bytes, read_raw_with_sha256, read_strict_utf8_with_sha256};
 pub use liberty::LibertyOptions;
 pub use registry::{
-    ParsedFacts, ParserInfo, current_parser_info, parse_file_payload, parser_signature,
-    supported_views,
+    ParseProfile, ParsedFacts, ParserInfo, current_parser_info, parse_file_bytes_payload,
+    parse_file_payload, parser_signature, parser_signature_for_profile, supported_views,
 };
 
 #[cfg(test)]
@@ -102,5 +103,71 @@ END BUF_X1
         let mods = vp.facts["objects"]["modules"].as_array().unwrap();
         assert_eq!(mods[0]["ports"]["a"]["width"], 4);
         assert_eq!(mods[0]["ports"]["z"]["direction"], "output");
+    }
+
+    #[test]
+    fn liberty_interface_nolut_profile_skips_lut_summaries_and_matches_bytes_entry() {
+        let lib_text = r#"
+library(test_lib) {
+  time_unit : "1ns";
+  voltage_unit : "1V";
+  nom_voltage : 0.8;
+  nom_temperature : 25;
+  cell(INV_X1) {
+    area : 1.5;
+    pg_pin(VDD) { pg_type : primary_power; voltage_name : VDD; }
+    pin(A) { direction : input; capacitance : 0.01; }
+    pin(Z) {
+      direction : output;
+      function : "!A";
+      timing() {
+        related_pin : "A";
+        cell_rise(scalar) { values("0.1"); }
+      }
+      internal_power() {
+        related_pin : "A";
+        rise_power(scalar) { values("0.05"); }
+      }
+    }
+  }
+}
+"#;
+        let mut f = tempfile::NamedTempFile::new().unwrap();
+        f.write_all(lib_text.as_bytes()).unwrap();
+        let (raw, sha, _) = read_raw_with_sha256(f.path()).unwrap();
+
+        let full = parse_file_bytes_payload(
+            f.path(),
+            &raw,
+            &sha,
+            "LIBERTY",
+            true,
+            ParseProfile::LegacyFull,
+        )
+        .unwrap();
+        let nolut = parse_file_bytes_payload(
+            f.path(),
+            &raw,
+            &sha,
+            "LIBERTY",
+            true,
+            ParseProfile::InterfaceNoLut,
+        )
+        .unwrap();
+
+        // LegacyFull keeps timing_arcs / internal_power
+        assert!(full.facts["objects"]["cells"][0]["pins"][1].get("timing_arcs").is_some());
+        assert!(full.facts["objects"]["cells"][0]["pins"][1].get("internal_power").is_some());
+        // InterfaceNoLut skips them completely and preserves cells/pins/pg_pins/operating_conditions
+        assert!(nolut.facts["objects"]["cells"][0]["pins"][1].get("timing_arcs").is_none());
+        assert!(nolut.facts["objects"]["cells"][0]["pins"][1].get("internal_power").is_none());
+        assert_eq!(nolut.facts["objects"]["cells"][0]["name"], "INV_X1");
+        assert_eq!(nolut.facts["objects"]["cells"][0]["pins"][1]["direction"], "output");
+        assert_eq!(nolut.facts["objects"]["cells"][0]["pg_pins"][0]["name"], "VDD");
+        // Signatures are cleanly separated for LIBERTY
+        assert_ne!(
+            parser_signature_for_profile("LIBERTY", true, ParseProfile::LegacyFull).unwrap(),
+            parser_signature_for_profile("LIBERTY", true, ParseProfile::InterfaceNoLut).unwrap()
+        );
     }
 }

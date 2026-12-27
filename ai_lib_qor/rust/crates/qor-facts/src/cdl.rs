@@ -128,13 +128,18 @@ struct SubcktRec {
 /// Parse CDL or SPICE file returning `(raw_sha256, facts_payload)`.
 pub fn parse_netlist_file(path: &Path, view_name: &str) -> Result<(String, Value)> {
     let (raw_sha256, text, _) = read_strict_utf8_with_sha256(path)?;
+    let facts = parse_netlist_text(&text, view_name)?;
+    Ok((raw_sha256, facts))
+}
 
+/// Parse decoded CDL or SPICE text directly (zero disk I/O).
+pub fn parse_netlist_text(text: &str, view_name: &str) -> Result<Value> {
     let mut subckts: Vec<SubcktRec> = Vec::new();
     let mut subckt_index: HashMap<String, usize> = HashMap::new();
     let mut includes: Vec<Value> = Vec::new();
     let mut current: Option<usize> = None;
 
-    for (line_no, line) in logical_lines(&text) {
+    for (line_no, line) in logical_lines(text) {
         if let Some(caps) = RE_INCLUDE.captures(&line) {
             includes.push(json!({
                 "file": &caps[1],
@@ -225,5 +230,5 @@ pub fn parse_netlist_file(path: &Path, view_name: &str) -> Result<(String, Value
         },
     });
 
-    Ok((raw_sha256, facts))
+    Ok(facts)
 }

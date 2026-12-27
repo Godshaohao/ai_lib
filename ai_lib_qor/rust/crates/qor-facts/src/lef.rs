@@ -140,7 +140,13 @@ fn normalize_upper_ws(s: &str) -> String {
 /// Parse a LEF file (`.lef` or `.lef.gz`) returning `(raw_sha256, facts_payload)`.
 pub fn parse_lef_file(path: &Path, allow_pg: bool) -> Result<(String, Value)> {
     let (raw_sha256, text, _) = read_strict_utf8_with_sha256(path)?;
-    let stmts = lef_statements(&text);
+    let facts = parse_lef_text(&text, allow_pg)?;
+    Ok((raw_sha256, facts))
+}
+
+/// Parse decoded LEF text directly (zero disk I/O).
+pub fn parse_lef_text(text: &str, allow_pg: bool) -> Result<Value> {
+    let stmts = lef_statements(text);
 
     let mut macros: Vec<ParsedMacro> = Vec::new();
     let mut macro_order: Vec<String> = Vec::new();
@@ -419,5 +425,5 @@ pub fn parse_lef_file(path: &Path, allow_pg: bool) -> Result<(String, Value)> {
         "objects": { "macros": result },
     });
 
-    Ok((raw_sha256, facts))
+    Ok(facts)
 }

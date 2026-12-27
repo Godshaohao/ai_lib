@@ -3,10 +3,12 @@
 //! file-level IP partitioning, unified parallel RAW/Formal CheckRunner, and sqlx SQLite catalog projection.
 
 pub mod catalog_projection;
-mod check_report_contract;
+pub mod check_report_contract;
 pub mod check_runner;
+pub mod compute_pool;
 pub mod error;
 pub mod effective_composition;
+pub mod fact_resolver;
 pub mod facts_pool;
 pub mod file_identity;
 pub mod formal_checks;
@@ -20,17 +22,26 @@ pub use catalog_projection::{
     PROJECTION_VERSION, catalog_db_path, catalog_enabled, query_libraries, query_libraries_async,
     rebuild_catalog, rebuild_catalog_async,
 };
+pub use check_report_contract::{ReportSummaryView, read_check_report_summary};
 pub use check_runner::{
     CheckRunOptions, DRY_RUN_REPORT_HTML, DRY_RUN_REPORT_JSON, DryRunCheckOptions,
     DryRunFileChoice, infer_dry_run_rules, run_dry_run_check, run_effective_check,
+};
+pub use compute_pool::{
+    MAX_COMPUTE_WORKERS, default_compute_workers, file_mem_weight, path_mem_weight,
+    resolve_worker_count, run_parallel_bounded,
 };
 pub use error::{AppError, Result};
 pub use effective_composition::{
     CompositionPlan, DeliveryRule, FileChoice, PackageKind, load_composition_plan,
     save_composition_plan,
 };
+pub use fact_resolver::{
+    FactCacheKey, FactResolveStats, ResolvedFact, clear_process_fact_cache, resolve_member_fact,
+};
 pub use facts_pool::{
-    commit_staged_pool_blob, pool_rel_path, project_interface_summary, read_pool, stage_pool_blob,
+    commit_staged_pool_blob, commit_staged_pool_blob_with_replace, pool_rel_path,
+    project_interface_summary, read_pool, stage_pool_blob, stage_pool_blob_with_replace,
 };
 pub use file_identity::{
     DeliveryIdentityInfo, PathNormPolicy, analyze_delivery_identities, can_basename_relocate,

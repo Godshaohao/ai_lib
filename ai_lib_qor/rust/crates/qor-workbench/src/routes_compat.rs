@@ -391,7 +391,7 @@ pub async fn action_formal_stage_check(
             nl_version: nl_version.clone().unwrap_or_else(|| "NL".to_string()),
             snapshot_id: nl_version,
             plugins: Vec::new(),
-            max_workers: 4,
+            max_workers: qor_application::default_compute_workers(),
             allow_pg: true,
         })
     })
@@ -424,7 +424,7 @@ pub async fn action_facts_run(
             business_ip: ip_c,
             plugins: Vec::new(),
             external_plugins: Vec::new(),
-            max_workers: 4,
+            max_workers: qor_application::default_compute_workers(),
             allow_pg: true,
         })
         .map_err(|e| e.to_string())
@@ -2110,7 +2110,7 @@ pub async fn api_dry_run_check_post(
                 business_ip,
                 plugins,
                 external_plugins: Vec::new(),
-                max_workers: 4,
+                max_workers: qor_application::default_compute_workers(),
                 allow_pg: true,
             })
             .map_err(|e| e.to_string())?;

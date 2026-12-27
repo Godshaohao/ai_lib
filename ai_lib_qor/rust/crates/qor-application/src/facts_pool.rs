@@ -55,10 +55,19 @@ pub fn resolve_pool_target(folder: &Path, pool_rel: &str) -> Result<PathBuf> {
 /// Compress and stage a pool blob to a hidden temp file inside `facts/` immediately
 /// so full JSON ASTs do not accumulate in RAM during parallel parsing.
 pub fn stage_pool_blob(final_path: &Path, payload: &Value) -> Result<Option<PathBuf>> {
+    stage_pool_blob_with_replace(final_path, payload, false)
+}
+
+/// Same as `stage_pool_blob`, with explicit `replace_existing` for corrupt-pool recovery.
+pub fn stage_pool_blob_with_replace(
+    final_path: &Path,
+    payload: &Value,
+    replace_existing: bool,
+) -> Result<Option<PathBuf>> {
     if is_symlink(final_path) {
         return Err(AppError::Invalid("事实共享池文件不能为软链接".into()));
     }
-    if final_path.is_file() {
+    if final_path.is_file() && !replace_existing {
         return Ok(None);
     }
     let parent = final_path
@@ -112,13 +121,22 @@ pub fn stage_pool_blob(final_path: &Path, payload: &Value) -> Result<Option<Path
 
 /// Atomically publish a disk-staged pool blob under `lock_dir(folder)`, or discard if already present.
 pub fn commit_staged_pool_blob(staged: Option<&Path>, final_path: &Path) -> Result<()> {
+    commit_staged_pool_blob_with_replace(staged, final_path, false)
+}
+
+/// Same as `commit_staged_pool_blob`, allowing atomic replacement when recovering from a corrupt blob.
+pub fn commit_staged_pool_blob_with_replace(
+    staged: Option<&Path>,
+    final_path: &Path,
+    replace_existing: bool,
+) -> Result<()> {
     if is_symlink(final_path) {
         return Err(AppError::Invalid("事实共享池文件不能为软链接".into()));
     }
     let Some(staged_path) = staged else {
         return Ok(());
     };
-    if final_path.is_file() {
+    if final_path.is_file() && !replace_existing {
         let _ = fs::remove_file(staged_path);
         return Ok(());
     }
